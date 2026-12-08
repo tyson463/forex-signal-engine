@@ -5,7 +5,7 @@ from strategy import analyse_closes
 
 def rising_series():
     values = [1.0]
-    changes = (0.002, 0.001, -0.001)
+    changes = (0.0015, 0.0015, -0.002)
     for i in range(59):
         values.append(values[-1] + changes[i % len(changes)])
     return values
@@ -13,7 +13,7 @@ def rising_series():
 
 def falling_series():
     values = [1.2]
-    changes = (-0.002, -0.001, 0.001)
+    changes = (-0.0015, -0.0015, 0.002)
     for i in range(59):
         values.append(values[-1] + changes[i % len(changes)])
     return values
