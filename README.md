@@ -10,7 +10,7 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 - No credentials, API tokens, account numbers, or broker secrets belong in source control.
 - A missing stop-loss, stale quote, excessive spread, breached daily-loss limit, invalid price geometry, or excessive risk rejects a trade.
 - A rejected trade must never be retried by silently weakening its controls.
-- The first implementation validates trade intents; it does not connect to a broker or execute orders.
+- The first implementation validates trade intents and includes a transparent EMA/RSI research baseline; it does not connect to a broker or execute orders. The baseline is unvalidated and must pass out-of-sample testing before it can be trusted.
 
 ## Planned architecture
 
