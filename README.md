@@ -10,7 +10,7 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 - No credentials, API tokens, account numbers, or broker secrets belong in source control.
 - A missing stop-loss, stale quote, excessive spread, breached daily-loss limit, invalid price geometry, or excessive risk rejects a trade.
 - A rejected trade must never be retried by silently weakening its controls.
-- The first implementation validates trade intents and includes a transparent EMA/RSI research baseline; it does not connect to a broker or execute orders. The baseline is unvalidated and must pass out-of-sample testing before it can be trusted.
+- The first implementation validates trade intents and includes a transparent EMA/RSI research baseline; it does not connect to a broker or execute orders. The baseline is unvalidated. A first close-to-close backtest harness charges spread, slippage, and commission, but it is not a substitute for tick/MT5 execution simulation or out-of-sample validation.
 
 ## Planned architecture
 
@@ -22,7 +22,7 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 6. Demo execution adapter (isolated from live execution).
 7. Trade journal and immutable decision snapshots.
 8. Backtesting with spread, slippage, commission and time-ordered splits.
-9. Walk-forward and out-of-sample validation.
+9. Cost-aware close-to-close research backtesting, followed by walk-forward and out-of-sample validation.
 10. Monitoring, alerts, model versioning and rollback.
 
 ## Current implementation status
