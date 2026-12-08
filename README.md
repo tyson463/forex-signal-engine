@@ -6,28 +6,37 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 
 - Default mode is `DEMO`; live mode is disabled in code and configuration.
 - Demo performance never automatically enables live trading.
-- Live trading requires a separate, explicit authorization process, separate live credentials, fresh risk-limit confirmation, and independent safety checks.
+- Live trading requires separate explicit authorization, separate live credentials, fresh risk-limit confirmation, and independent safety checks.
 - No credentials, API tokens, account numbers, or broker secrets belong in source control.
 - A missing stop-loss, stale quote, excessive spread, breached daily-loss limit, invalid price geometry, or excessive risk rejects a trade.
-- A rejected trade must never be retried by silently weakening its controls.
-- The first implementation validates trade intents and includes a transparent EMA/RSI research baseline and a combined signal/risk decision gate; it does not connect to a broker or execute orders. The baseline is unvalidated. A first close-to-close backtest harness charges spread, slippage, and commission, but it is not a substitute for tick/MT5 execution simulation or out-of-sample validation.
+- Rejected trades must never be retried by silently weakening controls.
+- The current implementation validates setups; it does not connect to a broker or execute orders.
 
-## Planned architecture
+## Architecture roadmap
 
-1. Market data adapters (read-only first; freshness and source metadata required).
+1. Market-data adapters (read-only first; source and freshness metadata required).
 2. Feature engine (trend, momentum, volatility, session and spread context).
-3. Signal engine (transparent, versioned rules; no opaque confidence claims).
+3. Transparent, versioned signal engine.
 4. Independent signal challenger.
 5. Risk engine and account-level circuit breakers.
-6. Signal-plus-risk decision gate (implemented; still no execution).\n7. Demo execution adapter (isolated from live execution).
+6. Signal-plus-risk decision gate.
+7. Isolated demo execution adapter.
 8. Trade journal and immutable decision snapshots.
-9. Backtesting with spread, slippage, commission and time-ordered splits.
-9. Cost-aware close-to-close research backtesting, followed by walk-forward and out-of-sample validation.
+9. Cost-aware backtesting with time-ordered splits.
+10. Walk-forward and out-of-sample validation.
 11. Monitoring, alerts, model versioning and rollback.
 
-## Current implementation status
+## Implemented foundation
 
-The repository is at foundation stage. The risk-policy module and tests are the first deliverable. No broker integration, market-data feed, strategy edge, or profitability has been validated yet.
+- Fail-closed configuration: `DEMO` default and `LIVE_TRADING_ENABLED = False`.
+- Deterministic pre-trade risk checks for per-trade risk, daily loss, open positions, stop-loss/take-profit geometry, quote freshness and spread.
+- EMA(20/50) plus RSI(14) research baseline. This is a hypothesis, not a validated trading edge.
+- Combined signal/risk gate: the strategy direction and risk engine must both approve before a setup is considered valid.
+- Close-to-close research backtest harness that charges spread, slippage and commission.
+
+## Not yet implemented or validated
+
+There is no broker connection, live market-data adapter, MT5 demo execution, persistent trade journal, independent strategy challenger, or verified profitability. The current backtest is an approximation, not a tick-level MT5 simulation. Strategy performance must be assessed on time-ordered unseen data with realistic execution costs before any deployment decision.
 
 ## Development
 
@@ -36,4 +45,4 @@ python -m pip install -r requirements.txt
 python -m pytest -q
 ```
 
-The automated test workflow runs on pushes and pull requests. Build and validate the demo system before considering any live capability.
+GitHub Actions runs the automated tests on pushes and pull requests. Live trading remains disabled by default and cannot be enabled automatically because demo results look good.
