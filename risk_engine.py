@@ -41,8 +41,16 @@ class RiskDecision:
     reward_risk_ratio: float = 0.0
 
 
+def _finite_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+
+
 def _finite_positive(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and value > 0
+    return _finite_number(value) and value > 0
+
+
+def _finite_nonnegative(value):
+    return _finite_number(value) and value >= 0
 
 
 def validate_trade(
@@ -80,7 +88,7 @@ def validate_trade(
 
     if not _finite_positive(intent.risk_pct) or intent.risk_pct > limits.max_risk_per_trade_pct:
         reasons.append("Risk per trade is invalid or exceeds the configured limit.")
-    if not _finite_positive(account.daily_loss_pct) and account.daily_loss_pct != 0:
+    if not _finite_number(account.daily_loss_pct):
         reasons.append("Daily loss percentage is invalid.")
     elif account.daily_loss_pct >= limits.max_daily_loss_pct:
         reasons.append("Daily loss limit reached; trading is blocked.")
@@ -91,9 +99,9 @@ def validate_trade(
     if not account.connected:
         reasons.append("Account connection is unavailable.")
 
-    if not _finite_positive(quote.age_seconds) or quote.age_seconds > limits.max_quote_age_seconds:
+    if not _finite_nonnegative(quote.age_seconds) or quote.age_seconds > limits.max_quote_age_seconds:
         reasons.append("Market quote is stale or has an invalid timestamp.")
-    if not _finite_positive(quote.spread_pips) or quote.spread_pips > limits.max_spread_pips:
+    if not _finite_nonnegative(quote.spread_pips) or quote.spread_pips > limits.max_spread_pips:
         reasons.append("Spread is invalid or exceeds the configured limit.")
     if _finite_positive(quote.bid) and _finite_positive(quote.ask) and quote.ask < quote.bid:
         reasons.append("Quote is crossed: ask is below bid.")
