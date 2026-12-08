@@ -10,7 +10,7 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 - No credentials, API tokens, account numbers, or broker secrets belong in source control.
 - A missing stop-loss, stale quote, excessive spread, breached daily-loss limit, invalid price geometry, or excessive risk rejects a trade.
 - A rejected trade must never be retried by silently weakening its controls.
-- The first implementation validates trade intents and includes a transparent EMA/RSI research baseline; it does not connect to a broker or execute orders. The baseline is unvalidated. A first close-to-close backtest harness charges spread, slippage, and commission, but it is not a substitute for tick/MT5 execution simulation or out-of-sample validation.
+- The first implementation validates trade intents and includes a transparent EMA/RSI research baseline and a combined signal/risk decision gate; it does not connect to a broker or execute orders. The baseline is unvalidated. A first close-to-close backtest harness charges spread, slippage, and commission, but it is not a substitute for tick/MT5 execution simulation or out-of-sample validation.
 
 ## Planned architecture
 
@@ -19,11 +19,11 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 3. Signal engine (transparent, versioned rules; no opaque confidence claims).
 4. Independent signal challenger.
 5. Risk engine and account-level circuit breakers.
-6. Demo execution adapter (isolated from live execution).
-7. Trade journal and immutable decision snapshots.
-8. Backtesting with spread, slippage, commission and time-ordered splits.
+6. Signal-plus-risk decision gate (implemented; still no execution).\n7. Demo execution adapter (isolated from live execution).
+8. Trade journal and immutable decision snapshots.
+9. Backtesting with spread, slippage, commission and time-ordered splits.
 9. Cost-aware close-to-close research backtesting, followed by walk-forward and out-of-sample validation.
-10. Monitoring, alerts, model versioning and rollback.
+11. Monitoring, alerts, model versioning and rollback.
 
 ## Current implementation status
 
