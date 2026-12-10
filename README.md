@@ -10,7 +10,7 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 - No credentials, API tokens, account numbers, or broker secrets belong in source control.
 - A missing stop-loss, stale quote, excessive spread, breached daily-loss limit, invalid price geometry, or excessive risk rejects a trade.
 - Rejected trades must never be retried by silently weakening controls.
-- The current implementation validates setups; it does not connect to a broker or execute orders.
+- The cTrader OAuth foundation is implemented: consent URL construction, authorization-code exchange, refresh-token rotation handling, and a fail-closed demo-account guard. Broker connectivity and order execution are not yet enabled.
 
 ## Architecture roadmap
 
@@ -47,9 +47,16 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 - Integrated H4/H1/M15 decision path: confluence must reach the candidate threshold, match the proposed direction, and pass the independent risk engine before a setup is approved. This remains analysis-only and does not execute orders.
 - Close-to-close research backtest harness that charges spread, slippage and commission.
 
+## cTrader integration status
+
+- Uses the official cTrader Open API OAuth flow and the dedicated demo endpoint; the account owner must approve the application and grant trading scope.
+- OAuth tokens must be provided and stored only in deployment secrets; never commit tokens or client secrets.
+- The adapter must verify the returned account is demo (`isLive == false`) before account authorisation or any order request.
+- The current cTrader work is an authentication foundation only. It does not yet connect to the broker, retrieve live prices, or submit orders. Demo order execution remains disabled until the complete API session, account identity, symbol metadata, position reconciliation, and risk checks are implemented and tested.
+
 ## Not yet implemented or validated
 
-There is no broker connection, live market-data adapter, MT5 demo execution, persistent trade journal, independent strategy challenger, or verified profitability. The current backtest is an approximation, not a tick-level MT5 simulation. Strategy performance must be assessed on time-ordered unseen data with realistic execution costs before any deployment decision.
+There is no verified broker session, live market-data adapter, demo order execution, persistent trade journal, independent strategy challenger, or verified profitability. The current backtest is an approximation, not a tick-level MT5 simulation. Strategy performance must be assessed on time-ordered unseen data with realistic execution costs before any deployment decision.
 
 ## Development
 
