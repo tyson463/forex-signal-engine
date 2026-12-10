@@ -40,7 +40,9 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 
 - Fail-closed configuration: `DEMO` default and `LIVE_TRADING_ENABLED = False`.
 - Deterministic pre-trade risk checks for per-trade risk (0.5%), daily loss (1.5%), open positions (2), minimum 1:2 reward-to-risk, stop-loss/take-profit geometry, quote freshness and spread.
-- EMA(20/50) plus RSI(14) research baseline. This is a hypothesis, not a validated trading edge.
+- Completed-candle OHLC validation plus EMA(50/200), RSI(14), ATR(14), and recent market-structure features.
+- Transparent H4/H1 trend confluence with M15 trend, momentum and structure scoring. Scores classify as REJECT (<60), WATCH (60–69), CANDIDATE (70–79), or STRONG (80+); candidate scores still require independent risk approval.
+- The first multi-timeframe strategy is a research hypothesis, not a validated trading edge.
 - Combined signal/risk gate: the strategy direction and risk engine must both approve before a setup is considered valid.
 - Close-to-close research backtest harness that charges spread, slippage and commission.
 
