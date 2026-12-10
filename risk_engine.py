@@ -122,7 +122,7 @@ def validate_trade(
             risk_distance = abs(intent.entry - intent.stop_loss)
             reward_distance = abs(intent.take_profit - intent.entry)
             rr = reward_distance / risk_distance
-            if rr < limits.min_reward_risk_ratio:
+            if rr + 1e-9 < limits.min_reward_risk_ratio:
                 reasons.append("Reward-to-risk ratio is below the configured minimum.")
 
     if _finite_positive(account.equity) and _finite_positive(intent.risk_pct):
