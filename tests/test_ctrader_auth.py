@@ -7,6 +7,7 @@ from ctrader_auth import (
     OAuthTokens,
     build_authorization_url,
     require_demo_account,
+    select_demo_account,
 )
 
 
@@ -76,3 +77,30 @@ def test_refresh_uses_documented_post_method_and_rotates_tokens(monkeypatch):
     assert captured["query"]["refresh_token"] == ["old-refresh"]
     assert tokens.access_token == "new-access"
     assert tokens.refresh_token == "new-refresh"
+
+
+
+def test_account_selection_requires_exact_account_and_explicit_demo_flag():
+    accounts = [
+        {"ctidTraderAccountId": 111, "isLive": False},
+        {"ctidTraderAccountId": 222, "isLive": True},
+    ]
+    assert select_demo_account(accounts, 111) == 111
+    with pytest.raises(CTraderAuthError, match="not confirmed DEMO"):
+        select_demo_account(accounts, 222)
+    with pytest.raises(CTraderAuthError, match="not found exactly once"):
+        select_demo_account(accounts, 333)
+
+
+def test_account_selection_rejects_missing_is_live_flag():
+    with pytest.raises(CTraderAuthError, match="did not explicitly provide"):
+        select_demo_account([{"ctidTraderAccountId": 111}], 111)
+
+
+def test_account_selection_rejects_duplicate_account_ids():
+    accounts = [
+        {"ctidTraderAccountId": 111, "isLive": False},
+        {"ctidTraderAccountId": 111, "isLive": False},
+    ]
+    with pytest.raises(CTraderAuthError, match="not found exactly once"):
+        select_demo_account(accounts, 111)
