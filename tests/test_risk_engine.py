@@ -28,7 +28,7 @@ def test_live_mode_is_rejected():
 
 def test_daily_loss_limit_blocks_trade():
     intent, account, quote = valid_inputs()
-    decision = validate_trade(intent, replace(account, daily_loss_pct=2.0), quote)
+    decision = validate_trade(intent, replace(account, daily_loss_pct=1.5), quote)
     assert not decision.approved
     assert any("Daily loss limit" in reason for reason in decision.reasons)
 
@@ -65,3 +65,12 @@ def test_sell_trade_geometry_is_checked():
     assert validate_trade(sell, account, quote).approved
     invalid = replace(sell, stop_loss=1.0900, take_profit=1.1050)
     assert not validate_trade(invalid, account, quote).approved
+
+
+def test_reward_to_risk_below_two_is_rejected():
+    intent, account, quote = valid_inputs()
+    near_miss = replace(intent, take_profit=1.1099)
+    decision = validate_trade(near_miss, account, quote)
+    assert not decision.approved
+    assert decision.reward_risk_ratio < 2.0
+    assert any("Reward-to-risk" in reason for reason in decision.reasons)
