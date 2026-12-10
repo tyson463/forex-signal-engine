@@ -26,10 +26,20 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 10. Walk-forward and out-of-sample validation.
 11. Monitoring, alerts, model versioning and rollback.
 
+## Locked V1 operating profile
+
+- Seven major pairs: EURUSD, GBPUSD, USDJPY, USDCHF, AUDUSD, USDCAD, NZDUSD.
+- Analysis timeframes: H4, H1 and M15.
+- Maximum risk per trade: 0.5% of equity.
+- Daily loss circuit breaker: 1.5%.
+- Maximum simultaneous positions: 2.
+- Minimum planned reward-to-risk ratio: 1:2.
+- No martingale, averaging down, or unprotected positions.
+
 ## Implemented foundation
 
 - Fail-closed configuration: `DEMO` default and `LIVE_TRADING_ENABLED = False`.
-- Deterministic pre-trade risk checks for per-trade risk, daily loss, open positions, stop-loss/take-profit geometry, quote freshness and spread.
+- Deterministic pre-trade risk checks for per-trade risk (0.5%), daily loss (1.5%), open positions (2), minimum 1:2 reward-to-risk, stop-loss/take-profit geometry, quote freshness and spread.
 - EMA(20/50) plus RSI(14) research baseline. This is a hypothesis, not a validated trading edge.
 - Combined signal/risk gate: the strategy direction and risk engine must both approve before a setup is considered valid.
 - Close-to-close research backtest harness that charges spread, slippage and commission.
