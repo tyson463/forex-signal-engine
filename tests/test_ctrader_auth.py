@@ -40,3 +40,39 @@ def test_oauth_token_model_is_typed():
     tokens = OAuthTokens("access", "refresh", 2628000)
     assert tokens.access_token == "access"
     assert tokens.refresh_token == "refresh"
+
+
+def test_refresh_uses_documented_post_method_and_rotates_tokens(monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+
+    import ctrader_auth
+
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"accessToken":"new-access","refreshToken":"new-refresh","expiresIn":2628000,"tokenType":"bearer","errorCode":null}'
+
+    def fake_urlopen(request, timeout):
+        captured["method"] = request.get_method()
+        captured["query"] = parse_qs(urlparse(request.full_url).query)
+        return FakeResponse()
+
+    monkeypatch.setattr(ctrader_auth, "urlopen", fake_urlopen)
+    tokens = ctrader_auth.refresh_access_token(
+        client_id="client",
+        client_secret="secret",
+        refresh_token="old-refresh",
+    )
+
+    assert captured["method"] == "POST"
+    assert captured["query"]["grant_type"] == ["refresh_token"]
+    assert captured["query"]["refresh_token"] == ["old-refresh"]
+    assert tokens.access_token == "new-access"
+    assert tokens.refresh_token == "new-refresh"
