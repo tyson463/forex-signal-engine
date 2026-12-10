@@ -48,11 +48,11 @@ def build_authorization_url(client_id: str, redirect_uri: str, *, scope: str = "
     return f"{AUTHORIZE_URL}?{query}"
 
 
-def _request_token(params: dict, *, timeout: float = 15.0) -> OAuthTokens:
+def _request_token(params: dict, *, method: str = "GET", timeout: float = 15.0) -> OAuthTokens:
     request = Request(
         f"{TOKEN_URL}?{urlencode(params)}",
         headers={"Accept": "application/json"},
-        method="GET",
+        method=method,
     )
     try:
         with urlopen(request, timeout=timeout) as response:
@@ -97,7 +97,7 @@ def refresh_access_token(*, client_id: str, client_secret: str, refresh_token: s
         "refresh_token": refresh_token,
         "client_id": client_id,
         "client_secret": client_secret,
-    })
+    }, method="POST")
 
 
 def require_demo_account(account_is_live: bool, *, mode: str = DEMO_MODE) -> None:
