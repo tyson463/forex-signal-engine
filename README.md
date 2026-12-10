@@ -52,7 +52,7 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 - Uses the official cTrader Open API OAuth flow and the dedicated demo endpoint; the account owner must approve the application and grant trading scope.
 - OAuth tokens must be provided and stored only in deployment secrets; never commit tokens or client secrets.
 - The adapter must verify the returned account is demo (`isLive == false`) before account authorisation or any order request. Account selection requires one explicit account ID and an explicitly present `isLive` field; missing or ambiguous identity fails closed.
-- The current cTrader work is an authentication foundation only. It does not yet connect to the broker, retrieve live prices, or submit orders. Demo order execution remains disabled until the complete API session, account identity, symbol metadata, position reconciliation, and risk checks are implemented and tested.
+- The cTrader foundation now includes OAuth helpers, official-SDK request builders for application auth, granted-account listing and explicitly verified demo-account auth. It does not yet connect to the broker, retrieve live prices, or submit orders. Demo order execution remains disabled until the complete API session, account identity, symbol metadata, position reconciliation, and risk checks are implemented and tested.
 
 ## Not yet implemented or validated
 
