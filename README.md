@@ -44,6 +44,7 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 - Transparent H4/H1 trend confluence with M15 trend, momentum and structure scoring. Scores classify as REJECT (<60), WATCH (60–69), CANDIDATE (70–79), or STRONG (80+); candidate scores still require independent risk approval.
 - The first multi-timeframe strategy is a research hypothesis, not a validated trading edge.
 - Combined signal/risk gate: the strategy direction and risk engine must both approve before a setup is considered valid.
+- Integrated H4/H1/M15 decision path: confluence must reach the candidate threshold, match the proposed direction, and pass the independent risk engine before a setup is approved. This remains analysis-only and does not execute orders.
 - Close-to-close research backtest harness that charges spread, slippage and commission.
 
 ## Not yet implemented or validated
