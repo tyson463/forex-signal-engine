@@ -106,3 +106,38 @@ def require_demo_account(account_is_live: bool, *, mode: str = DEMO_MODE) -> Non
         raise CTraderAuthError("Only DEMO mode is permitted.")
     if account_is_live is not False:
         raise CTraderAuthError("Refusing connection: selected cTrader account is not confirmed DEMO.")
+
+
+def select_demo_account(accounts, account_id):
+    """Select one explicitly identified demo account; missing isLive is not trusted."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise CTraderAuthError("A positive cTrader account ID must be selected explicitly.")
+
+    matches = []
+    for account in accounts:
+        if isinstance(account, dict):
+            candidate_id = account.get("ctidTraderAccountId")
+            has_live_flag = "isLive" in account
+            is_live = account.get("isLive")
+        else:
+            candidate_id = getattr(account, "ctidTraderAccountId", None)
+            has_field = getattr(account, "HasField", None)
+            if callable(has_field):
+                try:
+                    has_live_flag = bool(has_field("isLive"))
+                except (ValueError, TypeError):
+                    has_live_flag = False
+            else:
+                has_live_flag = hasattr(account, "isLive")
+            is_live = getattr(account, "isLive", None)
+
+        if candidate_id == account_id:
+            matches.append((has_live_flag, is_live))
+
+    if len(matches) != 1:
+        raise CTraderAuthError("The selected account ID was not found exactly once in the authorised account list.")
+    has_live_flag, is_live = matches[0]
+    if not has_live_flag:
+        raise CTraderAuthError("Refusing account: cTrader did not explicitly provide the isLive field.")
+    require_demo_account(is_live, mode=DEMO_MODE)
+    return account_id
