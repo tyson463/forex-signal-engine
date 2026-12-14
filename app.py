@@ -1,4 +1,4 @@
-"""Minimal secure cTrader OAuth callback service. Demo-only; no order routes."""
+""""Minimal secure cTrader OAuth callback service. Demo-only; no order routes."""
 from __future__ import annotations
 
 import hashlib
@@ -13,6 +13,7 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code
+from ctrader_accounts import discover_authorized_accounts
 from oauth_security import generate_oauth_state, validate_redirect_uri
 
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
@@ -60,15 +61,92 @@ def _init_schema() -> None:
         """)
 
 
+def _require_start_key(value: str | None) -> None:
+    if not value or not hmac.compare_digest(value, _required("OAUTH_START_KEY")):
+        raise HTTPException(status_code=401, detail="Authorization required")
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "mode": "DEMO", "live_trading_enabled": False}
 
 
+@app.get("/ctrader/credentials/status")
+def ctrader_credentials_status(x_start_key: str | None = Header(default=None)):
+    """Return credential health only; never expose decrypted tokens or account data."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, refresh_token_enc, token_type, expires_at, updated_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            return {
+                "connected": False,
+                "credentials_stored": False,
+                "mode": "DEMO",
+                "live_trading_enabled": False,
+            }
+
+        access_enc, refresh_enc, token_type, expires_at, updated_at = row
+        cipher = _cipher()
+        # Decrypt only to verify that both encrypted values are readable.
+        access_token = cipher.decrypt(access_enc.encode("ascii"))
+        refresh_token = cipher.decrypt(refresh_enc.encode("ascii"))
+        if not access_token or not refresh_token:
+            raise InvalidToken
+        now = datetime.now(timezone.utc)
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        return {
+            "connected": True,
+            "credentials_stored": True,
+            "encryption_valid": True,
+            "access_token_valid": expiry > now,
+            "expires_at": expiry.isoformat(),
+            "updated_at": updated_at.isoformat() if updated_at else None,
+            "token_type": token_type,
+            "mode": "DEMO",
+            "live_trading_enabled": False,
+        }
+    except (InvalidToken, UnicodeError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Stored credentials could not be verified.") from exc
+
+
+@app.get("/ctrader/accounts")
+def ctrader_demo_accounts(x_start_key: str | None = Header(default=None)):
+    """Discover authorised accounts through cTrader DEMO endpoint; never trade."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        result = discover_authorized_accounts(
+            client_id=_required("CTRADER_CLIENT_ID"),
+            client_secret=_required("CTRADER_CLIENT_SECRET"),
+            access_token=access_token,
+        )
+        return result
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Read-only cTrader demo account discovery failed.") from exc
+
+
 @app.get("/oauth/start")
 def oauth_start(x_start_key: str | None = Header(default=None)):
-    if not x_start_key or not hmac.compare_digest(x_start_key, _required("OAUTH_START_KEY")):
-        raise HTTPException(status_code=401, detail="Authorization required")
+    _require_start_key(x_start_key)
     redirect_uri = validate_redirect_uri(_required("CTRADER_REDIRECT_URI"))
     state = generate_oauth_state()
     _init_schema()
