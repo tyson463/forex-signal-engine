@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
@@ -12,7 +13,7 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code
-from oauth_security import generate_oauth_state, validate_oauth_state, validate_redirect_uri
+from oauth_security import generate_oauth_state, validate_redirect_uri
 
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
@@ -66,7 +67,7 @@ def health():
 
 @app.get("/oauth/start")
 def oauth_start(x_start_key: str | None = Header(default=None)):
-    if not x_start_key or not hashlib.sha256(x_start_key.encode()).digest() == hashlib.sha256(_required("OAUTH_START_KEY").encode()).digest():
+    if not x_start_key or not hmac.compare_digest(x_start_key, _required("OAUTH_START_KEY")):
         raise HTTPException(status_code=401, detail="Authorization required")
     redirect_uri = validate_redirect_uri(_required("CTRADER_REDIRECT_URI"))
     state = generate_oauth_state()
@@ -107,8 +108,6 @@ def oauth_callback(
         ).fetchone()
     if not row:
         raise HTTPException(status_code=400, detail="OAuth state expired or already used.")
-    # Constant-time comparison is retained as an explicit second fail-closed check.
-    validate_oauth_state(state, state)
     try:
         tokens = exchange_authorization_code(
             client_id=_required("CTRADER_CLIENT_ID"),
