@@ -5,6 +5,7 @@ from ctrader_session import (
     build_account_list_request,
     build_application_auth_request,
     build_demo_account_auth_request,
+    build_symbols_list_request,
 )
 
 
@@ -55,3 +56,15 @@ def test_auth_request_builders_reject_missing_secrets():
             12345,
             "",
         )
+
+
+def test_symbols_list_request_is_scoped_to_account_and_excludes_archived():
+    request = build_symbols_list_request(49889986)
+    assert request.ctidTraderAccountId == 49889986
+    assert request.includeArchivedSymbols is False
+
+
+def test_symbols_list_request_rejects_invalid_account_ids():
+    for value in (0, -1, True, "49889986"):
+        with pytest.raises(CTraderAuthError):
+            build_symbols_list_request(value)

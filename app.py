@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code
 from ctrader_accounts import discover_authorized_accounts
+from ctrader_market_data import fetch_demo_symbols
 from oauth_security import generate_oauth_state, validate_redirect_uri
 
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
@@ -142,6 +143,39 @@ def ctrader_demo_accounts(x_start_key: str | None = Header(default=None)):
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Read-only cTrader demo account discovery failed.") from exc
+
+
+@app.get("/ctrader/symbols")
+def ctrader_demo_symbols(
+    account_id: int = Query(..., gt=0),
+    x_start_key: str | None = Header(default=None),
+):
+    """Return broker symbol IDs after re-verifying the selected account is DEMO."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        return fetch_demo_symbols(
+            client_id=_required("CTRADER_CLIENT_ID"),
+            client_secret=_required("CTRADER_CLIENT_SECRET"),
+            access_token=access_token,
+            account_id=account_id,
+        )
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Read-only cTrader demo symbol lookup failed.") from exc
 
 
 @app.get("/oauth/start")
