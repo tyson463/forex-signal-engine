@@ -13,6 +13,7 @@ def _messages():
             ProtoOAAccountAuthReq,
             ProtoOAApplicationAuthReq,
             ProtoOAGetAccountListByAccessTokenReq,
+            ProtoOASymbolsListReq,
         )
     except ImportError as exc:
         raise CTraderAuthError(
@@ -22,6 +23,7 @@ def _messages():
         ProtoOAApplicationAuthReq,
         ProtoOAGetAccountListByAccessTokenReq,
         ProtoOAAccountAuthReq,
+        ProtoOASymbolsListReq,
     )
 
 
@@ -43,6 +45,17 @@ def build_account_list_request(access_token: str):
     _, account_list_req, _ = _messages()
     request = account_list_req()
     request.accessToken = access_token
+    return request
+
+
+def build_symbols_list_request(account_id: int):
+    """Request broker symbol metadata for an already authenticated demo account."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise CTraderAuthError("A positive demo account ID is required.")
+    _, _, _, symbols_list_req = _messages()
+    request = symbols_list_req()
+    request.ctidTraderAccountId = account_id
+    request.includeArchivedSymbols = False
     return request
 
 
