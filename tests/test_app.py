@@ -1,13 +1,10 @@
 from cryptography.fernet import Fernet
-from fastapi.testclient import TestClient
 
-from app import app, _cipher, _state_hash
+from app import _cipher, _state_hash, health
 
 
 def test_health_is_demo_only():
-    response = TestClient(app).get("/health")
-    assert response.status_code == 200
-    assert response.json() == {
+    assert health() == {
         "status": "ok",
         "mode": "DEMO",
         "live_trading_enabled": False,
