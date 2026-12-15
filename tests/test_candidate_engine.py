@@ -33,7 +33,7 @@ def fixtures():
     }
     conversion = {
         "mode": "DEMO", "account_id": 99, "source_asset_id": 2,
-        "deposit_asset_id": 2, "conversion_rate": 1.0, "quotes": [],
+        "deposit_asset_id": 2, "conversion_rate": 1.0, "quotes": [], "same_currency": True,
     }
     account = {
         "mode": "DEMO", "account_id": 99, "deposit_asset_id": 2,
@@ -134,7 +134,7 @@ def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
         "symbol": "USDJPY", "bid": 150.000, "ask": 150.010,
         "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000,
     })
-    conversion.update({"source_asset_id": 3, "deposit_asset_id": 3, "conversion_rate": 1.0})
+    conversion.update({"source_asset_id": 3, "deposit_asset_id": 3, "conversion_rate": 1.0, "same_currency": True})
     account.update({"deposit_asset_id": 3})
     features["M15"].update({
         "atr14": 0.2,
