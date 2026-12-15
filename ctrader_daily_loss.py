@@ -219,7 +219,7 @@ def fetch_demo_daily_history(*, client_id, client_secret, access_token, account_
         client.setConnectedCallback(on_connected)
         client.setMessageReceivedCallback(on_message)
         client.startService()
-        reactor.callLater(timeout, finish, None, CTraderAuthError("cTrader DEMO daily-history request timed out."))
+        reactor.callLater(max(timeout, 45.0), finish, None, CTraderAuthError("cTrader DEMO daily-history request timed out."))
 
     reactor.callFromThread(start)
     try:
