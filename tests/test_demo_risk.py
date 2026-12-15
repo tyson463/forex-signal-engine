@@ -1,0 +1,82 @@
+import pytest
+
+from demo_risk import DemoRiskError, size_verified_demo_fx_trade
+
+
+def inputs():
+    contract = {
+        "symbol_id": 1, "symbol_name": "EURUSD", "digits": 5,
+        "base_asset_id": 1, "quote_asset_id": 2,
+        "min_volume": 1000, "max_volume": 10_000_000,
+        "step_volume": 1000, "short_selling_enabled": True,
+        "trading_mode": 0, "volume_unit": "ctrader_protocol_cents",
+    }
+    conversion = {
+        "mode": "DEMO", "source_asset_id": 2, "deposit_asset_id": 2,
+        "conversion_rate": 1.0, "quotes": [], "same_currency": True,
+    }
+    account = {
+        "mode": "DEMO", "account_classification_confirmed": True,
+        "trading_permission_confirmed": True, "token_trade_permission_confirmed": True, "daily_loss_status": "VERIFIED",
+        "risk_ready": True, "daily_loss_pct": 0.1,
+        "balance": 10_000, "equity": 10_000,
+        "open_positions_count": 0, "deposit_asset_id": 2,
+    }
+    kwargs = dict(
+        contract=contract, conversion_snapshot=conversion,
+        account_state=account, side="BUY",
+        entry=1.1001, stop_loss=1.0951, take_profit=1.1101,
+        bid=1.1000, ask=1.1001, quote_age_seconds=1,
+        spread_pips=1.0, risk_pct=0.5,
+    )
+    return kwargs
+
+
+def test_verified_demo_fx_setup_sizes_without_submitting_order():
+    result = size_verified_demo_fx_trade(**inputs())
+    assert result["mode"] == "DEMO"
+    assert result["orders_submitted"] is False
+    assert result["approved_for_sizing"] is True
+    assert result["volume_protocol_units"] > 0
+    assert result["estimated_stop_loss"] <= result["risk_budget"]
+    assert result["strategy_execution_enabled"] is False
+
+
+def test_demo_sizing_requires_verified_daily_loss_and_account_permissions():
+    kwargs = inputs()
+    kwargs["account_state"] = {**kwargs["account_state"], "daily_loss_status": "NOT_ESTABLISHED"}
+    with pytest.raises(DemoRiskError, match="daily-loss"):
+        size_verified_demo_fx_trade(**kwargs)
+    kwargs = inputs()
+    kwargs["account_state"] = {**kwargs["account_state"], "trading_permission_confirmed": False}
+    with pytest.raises(DemoRiskError, match="permission"):
+        size_verified_demo_fx_trade(**kwargs)
+
+
+def test_demo_sizing_rejects_wrong_conversion_asset_and_stale_chain():
+    kwargs = inputs()
+    kwargs["conversion_snapshot"] = {**kwargs["conversion_snapshot"], "source_asset_id": 99}
+    with pytest.raises(DemoRiskError, match="source asset"):
+        size_verified_demo_fx_trade(**kwargs)
+    kwargs = inputs()
+    kwargs["conversion_snapshot"] = {
+        **kwargs["conversion_snapshot"], "quotes": [{"age_seconds": 31}],
+    }
+    with pytest.raises(DemoRiskError, match="stale"):
+        size_verified_demo_fx_trade(**kwargs)
+
+
+def test_demo_sizing_rejects_non_fx_disabled_and_unpermitted_short():
+    kwargs = inputs()
+    kwargs["contract"] = {**kwargs["contract"], "symbol_name": "XAUUSD"}
+    with pytest.raises(DemoRiskError, match="major FX"):
+        size_verified_demo_fx_trade(**kwargs)
+    kwargs = inputs()
+    kwargs["contract"] = {**kwargs["contract"], "trading_mode": 3}
+    with pytest.raises(DemoRiskError, match="ENABLED"):
+        size_verified_demo_fx_trade(**kwargs)
+    kwargs = inputs()
+    kwargs["side"] = "SELL"
+    kwargs["contract"] = {**kwargs["contract"], "short_selling_enabled": False}
+    with pytest.raises(DemoRiskError, match="short selling"):
+        size_verified_demo_fx_trade(**kwargs)
