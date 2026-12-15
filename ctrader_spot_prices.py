@@ -160,9 +160,14 @@ def fetch_demo_symbols(
 
 def fetch_demo_spot_prices(
     *, client_id: str, client_secret: str, access_token: str,
-    account_id: int, timeout: float = 15.0,
+    account_id: int, symbols=None, timeout: float = 15.0,
 ):
     """Return a bounded read-only snapshot; absent broker fields stay unavailable."""
+    selected_symbols = tuple(symbols) if symbols is not None else tuple(MAJOR_PAIRS)
+    if not selected_symbols or any(symbol not in selected_symbols for symbol in selected_symbols):
+        raise CTraderAuthError("Spot snapshot symbols must be selected from the configured DEMO watchlist.")
+    if len(set(selected_symbols)) != len(selected_symbols):
+        raise CTraderAuthError("Spot snapshot symbols must be unique.")
     if not all((client_id, client_secret, access_token)):
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
@@ -206,7 +211,7 @@ def fetch_demo_spot_prices(
         def snapshot():
             retrieved = datetime.now(timezone.utc).isoformat()
             rows = []
-            for pair in WATCH_SYMBOLS:
+            for pair in selected_symbols:
                 symbol_id = symbol_names.get(pair, {}).get("symbol_id")
                 quote = quotes.get(symbol_id) if symbol_id is not None else None
                 if quote and all(key in quote for key in ("bid", "ask", "bid_timestamp", "ask_timestamp")):
@@ -282,10 +287,10 @@ def fetch_demo_spot_prices(
                         name = str(getattr(item, "symbolName", "") or "")
                         symbol_id = int(getattr(item, "symbolId", 0) or 0)
                         pair = _normalise_symbol_name(name)
-                        if pair in WATCH_SYMBOLS and symbol_id:
+                        if pair in selected_symbols and symbol_id:
                             symbol_names[pair] = {"symbol_id": symbol_id, "symbol_name": name}
-                    ids = [symbol_names[pair]["symbol_id"] for pair in WATCH_SYMBOLS if pair in symbol_names]
-                    if len(ids) != len(WATCH_SYMBOLS):
+                    ids = [symbol_names[pair]["symbol_id"] for pair in selected_symbols if pair in symbol_names]
+                    if len(ids) != len(selected_symbols):
                         finish()
                         return
                     stage["value"] = "metadata"
@@ -294,7 +299,7 @@ def fetch_demo_spot_prices(
                     return
                 if stage["value"] == "metadata" and message.payloadType == ProtoOASymbolByIdRes().payloadType:
                     response = Protobuf.extract(message)
-                    ids = [symbol_names[pair]["symbol_id"] for pair in WATCH_SYMBOLS]
+                    ids = [symbol_names[pair]["symbol_id"] for pair in selected_symbols]
                     # The light-symbol response already maps each requested ID to
                     # its pair. Full symbol metadata is keyed by symbolId; do not
                     # require symbolName to be repeated in this response.
@@ -357,7 +362,7 @@ def fetch_demo_spot_prices(
                     if quote is None:
                         return
                     quotes[symbol_id] = quote
-                    if len(quotes) == len(WATCH_SYMBOLS):
+                    if len(quotes) == len(selected_symbols):
                         finish()
             except Exception:
                 logger.exception("Unexpected cTrader market-data response at stage=%s", stage["value"])
