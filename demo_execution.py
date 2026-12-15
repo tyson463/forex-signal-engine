@@ -153,7 +153,15 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             result.set_result(value)
 
         def fail_transport(_failure):
-            if sent["value"]:
+            if stage["value"] == "emergency_close":
+                finish({
+                    "status": "EMERGENCY_CLOSE_UNCONFIRMED",
+                    "orders_submitted": True,
+                    "position_id": close_position["id"],
+                    "requires_manual_intervention": True,
+                    "retry_allowed": False,
+                })
+            elif sent["value"]:
                 finish({
                     "status": "UNKNOWN",
                     "orders_submitted": True,
@@ -245,7 +253,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                     error = Protobuf.extract(message)
                     if int(error.ctidTraderAccountId) != account_id:
                         return
-                    if known_order["id"] is not None and error.HasField("orderId") and int(error.orderId) != known_order["id"]:
+                    if stage["value"] != "emergency_close" and known_order["id"] is not None and error.HasField("orderId") and int(error.orderId) != known_order["id"]:
                         return
                     if stage["value"] == "emergency_close":
                         finish({
