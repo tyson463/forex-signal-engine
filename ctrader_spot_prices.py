@@ -192,6 +192,7 @@ def fetch_demo_spot_prices(
         diagnostic = {"stage": "application_auth", "subscription_ack_received": False,
                       "subscribed_symbol_ids": [], "spot_event_count": 0,
                       "spot_event_symbol_ids": [], "last_payload_type": None,
+                      "metadata_symbol_ids": [], "metadata_missing_symbol_ids": [],
                       "broker_error_code": None, "broker_error_description": None}
 
         def stop_client():
@@ -291,14 +292,23 @@ def fetch_demo_spot_prices(
                     return
                 if stage["value"] == "metadata" and message.payloadType == ProtoOASymbolByIdRes().payloadType:
                     response = Protobuf.extract(message)
+                    ids = [symbol_names[pair]["symbol_id"] for pair in MAJOR_PAIRS]
+                    # The light-symbol response already maps each requested ID to
+                    # its pair. Full symbol metadata is keyed by symbolId; do not
+                    # require symbolName to be repeated in this response.
                     for item in response.symbol:
                         symbol_id = int(getattr(item, "symbolId", 0) or 0)
                         digits = int(getattr(item, "digits", -1))
-                        name = _normalise_symbol_name(str(getattr(item, "symbolName", "") or ""))
-                        if symbol_id and name in MAJOR_PAIRS and 0 <= digits <= 10:
+                        if symbol_id in ids and 0 <= digits <= 10:
                             metadata[symbol_id] = {"digits": digits}
-                    ids = [symbol_names[pair]["symbol_id"] for pair in MAJOR_PAIRS]
+                    diagnostic["metadata_symbol_ids"] = sorted(metadata)
+                    diagnostic["metadata_missing_symbol_ids"] = sorted(set(ids) - set(metadata))
+                    logger.info(
+                        "cTrader symbol metadata received: symbols=%d matched=%d missing_ids=%s",
+                        len(response.symbol), len(metadata), diagnostic["metadata_missing_symbol_ids"],
+                    )
                     if set(metadata) != set(ids):
+                        diagnostic["stage"] = "metadata_incomplete"
                         finish()
                         return
                     stage["value"] = "subscribe_ack"
