@@ -191,6 +191,10 @@ def fetch_demo_daily_history(*, client_id, client_secret, access_token, account_
                             return
                         received[key] = response
                         if len(received) == 2:
+                            received["permission_scope"] = authorised.get("permission_scope")
+                            received["trade_permission_confirmed"] = bool(
+                                authorised.get("trade_permission_confirmed")
+                            )
                             finish(value=received)
             except CTraderAuthError as exc:
                 finish(error=exc)
