@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from demo_execution import DemoExecutionError, _preflight
+from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order
 
 
 def fixtures():
@@ -69,3 +69,14 @@ def test_execution_gate_rejects_live_flag_and_duplicate_positions(monkeypatch):
     account["open_positions"] = [{"symbol_id": 1}]
     with pytest.raises(DemoExecutionError, match="open position"):
         _preflight(candidate=candidate, account_state=account, account_id=99)
+
+
+def test_execution_function_does_not_connect_when_autonomy_switch_is_off(monkeypatch):
+    candidate, account = fixtures()
+    monkeypatch.delenv("DEMO_AUTONOMOUS_TRADING_ENABLED", raising=False)
+    with pytest.raises(DemoExecutionError, match="disabled"):
+        execute_reserved_demo_market_order(
+            client_id="", client_secret="", access_token="",
+            account_id=99, candidate=candidate, account_state=account,
+            intent_state="SENT",
+        )
