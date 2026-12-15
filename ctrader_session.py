@@ -191,3 +191,58 @@ def build_daily_cashflow_request(account_id: int, from_timestamp: int, to_timest
     request.fromTimestamp = from_timestamp
     request.toTimestamp = to_timestamp
     return request
+
+
+def build_demo_market_order_request(*, account_id: int, symbol_id: int, side: str,
+                                    volume: int, entry_price, stop_loss, take_profit,
+                                    client_order_id: str):
+    """Build a protected MARKET request for a DEMO account; caller owns idempotency."""
+    from decimal import Decimal, InvalidOperation
+
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+           for v in (account_id, symbol_id, volume)):
+        raise CTraderAuthError("DEMO order account, symbol and volume must be positive integers.")
+    direction = str(side).upper()
+    if direction not in {"BUY", "SELL"}:
+        raise CTraderAuthError("DEMO order side must be BUY or SELL.")
+    if not isinstance(client_order_id, str) or not client_order_id.strip() or len(client_order_id) > 50:
+        raise CTraderAuthError("A unique client order ID of at most 50 characters is required.")
+    try:
+        entry = Decimal(str(entry_price))
+        stop = Decimal(str(stop_loss))
+        target = Decimal(str(take_profit))
+        if not all(x.is_finite() and x > 0 for x in (entry, stop, target)):
+            raise ValueError
+        if direction == "BUY":
+            valid = stop < entry < target
+            stop_distance, target_distance = entry - stop, target - entry
+        else:
+            valid = target < entry < stop
+            stop_distance, target_distance = stop - entry, entry - target
+        if not valid:
+            raise ValueError
+        stop_units = stop_distance * Decimal(100000)
+        target_units = target_distance * Decimal(100000)
+        if stop_units != stop_units.to_integral_value() or target_units != target_units.to_integral_value():
+            raise ValueError
+        stop_units, target_units = int(stop_units), int(target_units)
+        if stop_units <= 0 or target_units <= 0:
+            raise ValueError
+    except (InvalidOperation, TypeError, ValueError, ArithmeticError) as exc:
+        raise CTraderAuthError("DEMO order prices or protective distances are invalid.") from exc
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOANewOrderReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official ctrader-open-api SDK before building orders.") from exc
+    request = ProtoOANewOrderReq()
+    request.ctidTraderAccountId = account_id
+    request.symbolId = symbol_id
+    request.orderType = 1  # MARKET
+    request.tradeSide = 1 if direction == "BUY" else 2
+    request.volume = volume
+    request.relativeStopLoss = stop_units
+    request.relativeTakeProfit = target_units
+    request.clientOrderId = client_order_id.strip()
+    request.label = "ForexSignalEngine-DEMO"
+    request.comment = "DEMO-only automated strategy; protected market order."
+    return request
