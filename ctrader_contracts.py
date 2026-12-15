@@ -60,6 +60,10 @@ def parse_symbol_contract(light_symbol, full_symbol, *, expected_symbol_id: int)
     step_volume = _required_int(full_symbol, "stepVolume")
     commission = _optional_int(full_symbol, "commission")
     commission_type = _optional_int(full_symbol, "commissionType")
+    precise_commission_rate = _optional_int(full_symbol, "preciseTradingCommissionRate")
+    min_commission = _optional_int(full_symbol, "minCommission")
+    precise_min_commission = _optional_int(full_symbol, "preciseMinCommission")
+    pnl_conversion_fee_rate = _optional_int(full_symbol, "pnlConversionFeeRate")
 
     if base_asset_id <= 0 or quote_asset_id <= 0 or base_asset_id == quote_asset_id:
         raise ContractMetadataError("Broker base/quote asset metadata is invalid.")
@@ -89,6 +93,10 @@ def parse_symbol_contract(light_symbol, full_symbol, *, expected_symbol_id: int)
         "trading_mode": int(full_symbol.tradingMode),
         "commission": commission,
         "commission_type": commission_type,
+        "precise_trading_commission_rate": precise_commission_rate,
+        "min_commission": min_commission,
+        "precise_min_commission": precise_min_commission,
+        "pnl_conversion_fee_rate": pnl_conversion_fee_rate,
         "volume_unit": "ctrader_protocol_cents",
         "account_currency_loss_per_volume_unit": None,
         "risk_sizing_ready": False,
