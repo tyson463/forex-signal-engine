@@ -7,6 +7,7 @@ from math import isfinite
 from config import DEFAULT_RISK_LIMITS, MAJOR_PAIRS
 from demo_risk import DemoRiskError, size_verified_demo_fx_trade
 from multi_timeframe import score_multi_timeframe_setup
+from order_ledger import make_signal_key, make_client_order_id
 
 
 class CandidateError(ValueError):
@@ -87,8 +88,21 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         )
     except DemoRiskError as exc:
         raise CandidateError(str(exc)) from exc
+    signal_key = make_signal_key(
+        account_id=account_state["account_id"],
+        symbol=wanted, side=analysis["direction"],
+        strategy_version=analysis["strategy_version"],
+        h4_timestamp=features_by_timeframe["H4"]["last_timestamp"],
+        h1_timestamp=features_by_timeframe["H1"]["last_timestamp"],
+        m15_timestamp=features_by_timeframe["M15"]["last_timestamp"],
+    )
+    client_order_id = make_client_order_id(
+        account_id=account_state["account_id"], signal_key=signal_key,
+    )
     return {
         **sizing,
+        "signal_key": signal_key,
+        "client_order_id": client_order_id,
         "candidate": True,
         "signal": analysis["direction"],
         "score": analysis["score"],
