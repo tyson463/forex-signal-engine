@@ -165,7 +165,7 @@ def fetch_demo_account_state(
                         if int(response.ctidTraderAccountId) != account_id:
                             finish(error=CTraderAuthError("cTrader returned account data for a different account."))
                             return
-                        received[key] = response
+                        received[key] = response.trader if key == "trader" else response
                         if len(received) == 3:
                             finish(value=summarise_account_state(
                                 received["trader"], received["reconcile"], received["pnl"]
