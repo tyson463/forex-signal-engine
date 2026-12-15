@@ -232,6 +232,8 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                     error = Protobuf.extract(message)
                     if int(error.ctidTraderAccountId) != account_id:
                         return
+                    if known_order["id"] is not None and error.HasField("orderId") and int(error.orderId) != known_order["id"]:
+                        return
                     if stage["value"] == "emergency_close":
                         finish({
                             "status": "EMERGENCY_CLOSE_UNCONFIRMED",
@@ -306,9 +308,13 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                     if stage["value"] not in {"awaiting_execution", "accepted_waiting_fill"}:
                         return
                     if not event.HasField("order"):
+                        if execution_type in (3, 11):
+                            reconcile_for_close()
                         return
                     order = event.order
                     if not order.HasField("clientOrderId") or order.clientOrderId != candidate["client_order_id"]:
+                        if execution_type in (3, 11):
+                            reconcile_for_close()
                         return
                     if order.HasField("orderId"):
                         known_order["id"] = int(order.orderId)
