@@ -463,6 +463,11 @@ def ctrader_demo_daily_loss(
             current_equity=account["equity"],
             net_unrealized_pnl=account["net_unrealized_pnl"],
             money_digits=account["money_digits"],
+            bonus_balances={
+                "manager_bonus": account["manager_bonus"],
+                "ib_bonus": account["ib_bonus"],
+                "non_withdrawable_bonus": account["non_withdrawable_bonus"],
+            },
             from_timestamp=from_ms,
             to_timestamp=to_ms,
         )
@@ -552,6 +557,11 @@ def ctrader_demo_candidate(
             current_equity=account["equity"],
             net_unrealized_pnl=account["net_unrealized_pnl"],
             money_digits=account["money_digits"],
+            bonus_balances={
+                "manager_bonus": account["manager_bonus"],
+                "ib_bonus": account["ib_bonus"],
+                "non_withdrawable_bonus": account["non_withdrawable_bonus"],
+            },
             from_timestamp=from_ms,
             to_timestamp=to_ms,
         )
