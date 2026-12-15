@@ -1,0 +1,93 @@
+"""Strict cTrader DEMO execution-event reconciliation; never submits orders."""
+from __future__ import annotations
+
+from math import isclose, isfinite
+
+
+class ExecutionVerificationError(ValueError):
+    """Raised when broker execution cannot be reconciled safely."""
+
+
+def _has(message, field):
+    try:
+        return bool(message.HasField(field))
+    except (AttributeError, ValueError, TypeError):
+        return getattr(message, field, None) is not None
+
+
+def verify_demo_execution_event(event, *, account_id, client_order_id,
+                                symbol_id, side, requested_volume,
+                                relative_stop_loss, relative_take_profit,
+                                price_tolerance=0.00001):
+    """Only report FILLED when broker order, deal and protected position reconcile."""
+    if int(event.ctidTraderAccountId) != account_id:
+        raise ExecutionVerificationError("Execution event belongs to a different account.")
+    if not _has(event, "order"):
+        raise ExecutionVerificationError("Execution event does not contain the correlated order.")
+    order = event.order
+    if not _has(order, "clientOrderId") or order.clientOrderId != client_order_id:
+        raise ExecutionVerificationError("Execution event client order ID does not match.")
+    execution_type = int(event.executionType)
+    if execution_type == 2:
+        return {"status": "ACCEPTED_NOT_FILLED", "orders_submitted": True}
+    if execution_type == 7:
+        return {"status": "REJECTED", "orders_submitted": True}
+    if execution_type == 11:
+        return {
+            "status": "PARTIAL_FILL_REQUIRES_RECONCILIATION",
+            "orders_submitted": True,
+            "requires_reconciliation": True,
+        }
+    if execution_type != 3:
+        return {"status": "NON_FINAL_EVENT", "orders_submitted": True}
+    if not _has(order, "orderStatus") or int(order.orderStatus) != 2:
+        raise ExecutionVerificationError("Broker fill event does not show a fully filled order.")
+    if not _has(order, "executedVolume") or int(order.executedVolume) != requested_volume:
+        raise ExecutionVerificationError("Filled volume does not equal the requested volume.")
+    if not _has(event, "deal") or int(event.deal.dealStatus) != 2:
+        raise ExecutionVerificationError("Broker filled deal is missing or not fully filled.")
+    if int(event.deal.filledVolume) != requested_volume:
+        raise ExecutionVerificationError("Deal filled volume does not match the requested volume.")
+    if not _has(event, "position"):
+        raise ExecutionVerificationError("Filled order has no reconciled position.")
+    position = event.position
+    if int(position.positionStatus) != 1:
+        raise ExecutionVerificationError("Broker position is not open after the fill.")
+    trade = position.tradeData
+    expected_side = 1 if str(side).upper() == "BUY" else 2
+    if int(trade.symbolId) != symbol_id or int(trade.tradeSide) != expected_side:
+        raise ExecutionVerificationError("Filled position symbol or direction does not match.")
+    if int(trade.volume) != requested_volume:
+        raise ExecutionVerificationError("Open position volume does not match the requested volume.")
+    if not all(_has(position, field) for field in ("price", "stopLoss", "takeProfit")):
+        raise ExecutionVerificationError("Broker position is missing price or protective stop/target.")
+    entry = float(position.price)
+    stop = float(position.stopLoss)
+    target = float(position.takeProfit)
+    if not all(isfinite(x) for x in (entry, stop, target)):
+        raise ExecutionVerificationError("Broker position contains non-finite protection prices.")
+    scale = 100000.0
+    if str(side).upper() == "BUY":
+        expected_stop = entry - relative_stop_loss / scale
+        expected_target = entry + relative_take_profit / scale
+    elif str(side).upper() == "SELL":
+        expected_stop = entry + relative_stop_loss / scale
+        expected_target = entry - relative_take_profit / scale
+    else:
+        raise ExecutionVerificationError("Expected side must be BUY or SELL.")
+    if not isclose(stop, expected_stop, rel_tol=0, abs_tol=price_tolerance):
+        raise ExecutionVerificationError("Broker stop-loss is missing or does not match the requested protection.")
+    if not isclose(target, expected_target, rel_tol=0, abs_tol=price_tolerance):
+        raise ExecutionVerificationError("Broker take-profit is missing or does not match the requested protection.")
+    return {
+        "status": "FILLED_AND_PROTECTED",
+        "orders_submitted": True,
+        "order_id": int(order.orderId),
+        "deal_id": int(event.deal.dealId),
+        "position_id": int(position.positionId),
+        "filled_volume": requested_volume,
+        "entry_price": entry,
+        "stop_loss": stop,
+        "take_profit": target,
+        "protection_verified": True,
+    }
