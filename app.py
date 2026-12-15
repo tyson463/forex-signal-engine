@@ -456,7 +456,7 @@ def ctrader_demo_daily_loss(
             from_timestamp=from_ms,
             to_timestamp=to_ms,
         )
-        return {"mode": "DEMO", "account_id": account_id, **account, **daily}
+        return {"mode": "DEMO", "account_id": account_id, **account, **daily, "token_trade_permission_confirmed": history.get("trade_permission_confirmed"), "token_permission_scope": history.get("permission_scope")}
     except HTTPException:
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
