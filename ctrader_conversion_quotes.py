@@ -70,11 +70,9 @@ def fetch_demo_conversion_quotes(
         def finish(value=None, error=None):
             if result.done():
                 return
-            if subscribed:
-                try:
-                    client.send(build_unsubscribe_spots_request(account_id, subscribed))
-                except Exception:
-                    pass
+            # Closing the cTrader client tears down its spot subscriptions.
+            # Sending unsubscribe immediately before stopService leaves its
+            # Deferred pending and can trigger an unhandled Twisted timeout.
             try:
                 client.stopService()
             except Exception:
