@@ -1,4 +1,5 @@
-from ctrader_market_data import MAJOR_PAIRS, _normalise_symbol_name, _price_from_relative
+from ctrader_market_data import MAJOR_PAIRS, _normalise_symbol_name
+from ctrader_spot_prices import _price_from_relative
 from ctrader_auth import CTraderAuthError
 
 
