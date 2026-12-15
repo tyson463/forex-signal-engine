@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
@@ -33,6 +34,7 @@ from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
 from config import MAJOR_PAIRS
 
+logger = logging.getLogger(__name__)
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
 
@@ -631,6 +633,7 @@ def ctrader_demo_candidate(
     except HTTPException:
         raise
     except (CTraderAuthError, CandidateError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        logger.exception("DEMO candidate verification failed; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="DEMO candidate could not pass complete data and risk verification.") from exc
 
 
