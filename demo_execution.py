@@ -436,6 +436,43 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                             "retry_allowed": False,
                         })
                     return
+                if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile_after_partial_cancel":
+                    snapshot = Protobuf.extract(message)
+                    if int(snapshot.ctidTraderAccountId) != account_id:
+                        finish({
+                            "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                            "orders_submitted": True,
+                            "requires_manual_intervention": True,
+                            "retry_allowed": False,
+                        })
+                        return
+                    expected_side = 1 if candidate["side"] == "BUY" else 2
+                    matches = [
+                        p for p in snapshot.position
+                        if int(p.positionStatus) == 1
+                        and int(p.tradeData.symbolId) == int(candidate["symbol_id"])
+                        and int(p.tradeData.tradeSide) == expected_side
+                        and 0 < int(p.tradeData.volume) <= int(candidate["volume_protocol_units"])
+                        and getattr(p.tradeData, "label", "") == "ForexSignalEngine-DEMO"
+                    ]
+                    if len(matches) == 1:
+                        emergency_close(matches[0])
+                    elif not matches:
+                        finish({
+                            "status": "PARTIAL_CANCELLED_NO_POSITION",
+                            "orders_submitted": True,
+                            "protection_verified": False,
+                            "retry_allowed": False,
+                        })
+                    else:
+                        finish({
+                            "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                            "orders_submitted": True,
+                            "matching_positions": len(matches),
+                            "requires_manual_intervention": True,
+                            "retry_allowed": False,
+                        })
+                    return
                 if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile_after_close":
                     snapshot = Protobuf.extract(message)
                     if int(snapshot.ctidTraderAccountId) != account_id:
