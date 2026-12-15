@@ -143,6 +143,11 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         current_equity=fresh_account["equity"],
         net_unrealized_pnl=fresh_account["net_unrealized_pnl"],
         money_digits=fresh_account["money_digits"],
+        bonus_balances={
+            "manager_bonus": fresh_account["manager_bonus"],
+            "ib_bonus": fresh_account["ib_bonus"],
+            "non_withdrawable_bonus": fresh_account["non_withdrawable_bonus"],
+        },
         from_timestamp=from_ms, to_timestamp=to_ms,
     )
     if fresh_daily["daily_loss_status"] != "VERIFIED" or fresh_daily["daily_loss_pct"] >= DEFAULT_RISK_LIMITS.max_daily_loss_pct:
