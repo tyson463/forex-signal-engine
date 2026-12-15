@@ -650,7 +650,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         client.setConnectedCallback(on_connected)
         client.setMessageReceivedCallback(on_message)
         client.startService()
-        reactor.callLater(timeout, finish, {
+        reactor.callLater(max(timeout, 45.0), finish, {
             "status": "EMERGENCY_CLOSE_UNCONFIRMED" if stage["value"] == "emergency_close" else (
                 "UNKNOWN" if sent["value"] else "NOT_SENT"
             ),
