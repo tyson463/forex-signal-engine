@@ -1,0 +1,63 @@
+from types import SimpleNamespace
+
+import pytest
+
+from ctrader_account_state import _money, summarise_account_state
+from ctrader_auth import CTraderAuthError
+
+
+class Message(SimpleNamespace):
+    def HasField(self, name):
+        return name in self.__dict__ and self.__dict__[name] is not None
+
+
+def test_money_scaling_uses_broker_precision():
+    assert _money(123456789, 2) == 1234567.89
+
+
+def test_account_snapshot_reconciles_balance_equity_and_positions():
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2)
+    position = Message(
+        positionId=77, positionStatus=1, price=1.1, stopLoss=1.09,
+        takeProfit=1.12,
+        tradeData=Message(symbolId=1, tradeSide=1, volume=1000),
+    )
+    reconcile = Message(ctidTraderAccountId=49889986, position=[position])
+    pnl = Message(
+        ctidTraderAccountId=49889986, moneyDigits=2,
+        positionUnrealizedPnL=[Message(positionId=77, netUnrealizedPnL=1250)],
+    )
+
+    result = summarise_account_state(trader, reconcile, pnl)
+
+    assert result["mode"] == "DEMO"
+    assert result["balance"] == 10000.0
+    assert result["equity"] == 10012.5
+    assert result["open_positions_count"] == 1
+    assert result["open_positions"][0]["volume_units"] == 10.0
+    assert result["read_only"] is True
+    assert result["orders_submitted"] is False
+    assert result["risk_ready"] is False
+    assert result["daily_loss_pct"] is None
+
+
+def test_account_snapshot_fails_closed_on_mismatched_account():
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2)
+    reconcile = Message(ctidTraderAccountId=123, position=[])
+    pnl = Message(ctidTraderAccountId=49889986, moneyDigits=2, positionUnrealizedPnL=[])
+
+    with pytest.raises(CTraderAuthError, match="do not match"):
+        summarise_account_state(trader, reconcile, pnl)
+
+
+def test_account_snapshot_fails_closed_when_position_pnl_is_missing():
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2)
+    position = Message(
+        positionId=77, positionStatus=1,
+        tradeData=Message(symbolId=1, tradeSide=1, volume=1000),
+    )
+    reconcile = Message(ctidTraderAccountId=49889986, position=[position])
+    pnl = Message(ctidTraderAccountId=49889986, moneyDigits=2, positionUnrealizedPnL=[])
+
+    with pytest.raises(CTraderAuthError, match="incomplete"):
+        summarise_account_state(trader, reconcile, pnl)
