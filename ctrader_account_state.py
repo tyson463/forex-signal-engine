@@ -61,6 +61,10 @@ def summarise_account_state(trader, reconcile, pnl):
             "orders_submitted": False,
             "balance": round(balance, 8),
             "equity": round(equity, 8),
+            "access_rights": int(trader.accessRights) if trader.HasField("accessRights") else None,
+            "trading_permission_confirmed": (
+                trader.HasField("accessRights") and int(trader.accessRights) == 0
+            ),
             "net_unrealized_pnl": round(net_unrealized, 8),
             "open_positions_count": len(open_positions),
             "open_positions": open_positions,
