@@ -101,3 +101,106 @@ def test_spot_request_builders_reject_invalid_account_ids():
         for account_id in (0, -1, True, "49889986"):
             with pytest.raises(CTraderAuthError):
                 builder(account_id, [1, 2])
+
+
+
+def test_daily_history_requests_are_bounded_and_account_scoped():
+    from ctrader_session import build_daily_cashflow_request, build_daily_deals_request
+
+    deals = build_daily_deals_request(49889986, 1000, 2000)
+    assert deals.ctidTraderAccountId == 49889986
+    assert deals.fromTimestamp == 1000
+    assert deals.toTimestamp == 2000
+    assert deals.maxRows == 1000
+
+    cashflows = build_daily_cashflow_request(49889986, 1000, 2000)
+    assert cashflows.ctidTraderAccountId == 49889986
+    assert cashflows.fromTimestamp == 1000
+    assert cashflows.toTimestamp == 2000
+
+
+def test_daily_history_request_builders_reject_invalid_windows():
+    from ctrader_session import build_daily_cashflow_request, build_daily_deals_request
+
+    for builder in (build_daily_cashflow_request, build_daily_deals_request):
+        with pytest.raises(CTraderAuthError):
+            builder(49889986, 2000, 1000)
+        with pytest.raises(CTraderAuthError):
+            builder(49889986, 1000, 604801001)
+        with pytest.raises(CTraderAuthError):
+            builder(0, 1000, 2000)
+
+
+def test_demo_market_order_request_has_relative_protection_and_idempotency_key():
+    from ctrader_session import build_demo_market_order_request
+
+    request = build_demo_market_order_request(
+        account_id=49889986, symbol_id=1, side="BUY", volume=10000,
+        entry_price="1.10000", stop_loss="1.09500",
+        take_profit="1.11000", client_order_id="demo-test-order-001",
+    )
+    assert request.ctidTraderAccountId == 49889986
+    assert request.symbolId == 1
+    assert request.orderType == 1
+    assert request.tradeSide == 1
+    assert request.volume == 10000
+    assert request.relativeStopLoss == 500
+    assert request.relativeTakeProfit == 1000
+    assert request.clientOrderId == "demo-test-order-001"
+
+
+def test_demo_market_order_request_rejects_unprotected_or_invalid_orders():
+    from ctrader_session import build_demo_market_order_request
+
+    valid = dict(
+        account_id=49889986, symbol_id=1, side="BUY", volume=10000,
+        entry_price="1.10000", stop_loss="1.09500",
+        take_profit="1.11000", client_order_id="demo-test-order-001",
+    )
+    for changes in (
+        {"side": "LIVE"},
+        {"volume": 0},
+        {"client_order_id": ""},
+        {"client_order_id": "x" * 51},
+        {"stop_loss": "1.10100"},
+        {"take_profit": "1.10500"},
+        {"stop_loss": "1.095001"},
+    ):
+        with pytest.raises(CTraderAuthError):
+            build_demo_market_order_request(**{**valid, **changes})
+
+
+def test_demo_reconcile_close_and_order_details_requests_are_account_scoped():
+    from ctrader_session import (
+        build_demo_close_position_request,
+        build_demo_reconcile_request,
+        build_demo_order_details_request,
+    )
+
+    reconcile = build_demo_reconcile_request(49889986)
+    assert reconcile.ctidTraderAccountId == 49889986
+
+    close = build_demo_close_position_request(
+        account_id=49889986, position_id=1234, volume=10000,
+    )
+    assert close.ctidTraderAccountId == 49889986
+    assert close.positionId == 1234
+    assert close.volume == 10000
+
+    details = build_demo_order_details_request(account_id=49889986, order_id=5678)
+    assert details.ctidTraderAccountId == 49889986
+    assert details.orderId == 5678
+
+
+def test_demo_close_and_reconcile_builders_reject_invalid_identifiers():
+    from ctrader_session import build_demo_close_position_request, build_demo_reconcile_request
+
+    for values in (
+        {"account_id": 0, "position_id": 1, "volume": 100},
+        {"account_id": 1, "position_id": 0, "volume": 100},
+        {"account_id": 1, "position_id": 1, "volume": 0},
+    ):
+        with pytest.raises(CTraderAuthError):
+            build_demo_close_position_request(**values)
+    with pytest.raises(CTraderAuthError):
+        build_demo_reconcile_request(True)
