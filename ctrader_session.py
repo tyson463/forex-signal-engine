@@ -150,3 +150,44 @@ def build_conversion_symbols_request(account_id: int, first_asset_id: int, last_
     request.firstAssetId = first_asset_id
     request.lastAssetId = last_asset_id
     return request
+
+
+def build_daily_deals_request(account_id: int, from_timestamp: int, to_timestamp: int, max_rows: int = 1000):
+    """Request the complete UTC-day deal history; caller rejects truncated results."""
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+           for v in (account_id, from_timestamp, to_timestamp, max_rows)):
+        raise CTraderAuthError("Daily deal history parameters must be positive integers.")
+    if to_timestamp <= from_timestamp or to_timestamp - from_timestamp > 604800000:
+        raise CTraderAuthError("Daily deal history window must be within one week.")
+    if to_timestamp > 2147483646000 or max_rows > 10000:
+        raise CTraderAuthError("Daily deal history request exceeds cTrader limits.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOADealListReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official ctrader-open-api SDK.") from exc
+    request = ProtoOADealListReq()
+    request.ctidTraderAccountId = account_id
+    request.fromTimestamp = from_timestamp
+    request.toTimestamp = to_timestamp
+    request.maxRows = max_rows
+    return request
+
+
+def build_daily_cashflow_request(account_id: int, from_timestamp: int, to_timestamp: int):
+    """Request balance movements for a UTC-day window (cTrader limit: one week)."""
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+           for v in (account_id, from_timestamp, to_timestamp)):
+        raise CTraderAuthError("Daily cashflow history parameters must be positive integers.")
+    if to_timestamp <= from_timestamp or to_timestamp - from_timestamp > 604800000:
+        raise CTraderAuthError("Daily cashflow history window must be within one week.")
+    if to_timestamp > 2147483646000:
+        raise CTraderAuthError("Daily cashflow history request exceeds cTrader limits.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOACashFlowHistoryListReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official ctrader-open-api SDK.") from exc
+    request = ProtoOACashFlowHistoryListReq()
+    request.ctidTraderAccountId = account_id
+    request.fromTimestamp = from_timestamp
+    request.toTimestamp = to_timestamp
+    return request
