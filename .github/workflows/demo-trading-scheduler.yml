@@ -15,7 +15,7 @@ concurrency:
 jobs:
   demo-tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 7
     steps:
       - name: Wake and run one guarded DEMO scan
         env:
@@ -31,7 +31,7 @@ jobs:
             echo "::warning::Repository secret OAUTH_START_KEY is not configured."
             exit 0
           fi
-          curl --fail --silent --show-error --max-time 240 \
+          curl --fail --silent --show-error --max-time 320 \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
             "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick"
