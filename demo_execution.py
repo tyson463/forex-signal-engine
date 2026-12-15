@@ -5,7 +5,7 @@ import os
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 
-from ctrader_accounts import _get_reactor, discover_authorized_accounts
+from ctrader_accounts import _configure_response_timeout, _get_reactor, discover_authorized_accounts
 from ctrader_account_state import fetch_demo_account_state
 from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_spot_prices import fetch_demo_spot_prices
@@ -263,6 +263,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             ProtoOAExecutionEvent, ProtoOAOrderErrorEvent, ProtoOAReconcileRes,
         )
         client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+        _configure_response_timeout(client, timeout)
         stage = {"value": "application_auth"}
         sent = {"value": False}
         close_position = {"id": None}
