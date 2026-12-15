@@ -333,7 +333,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                             "status": "UNVERIFIED_POSITION",
                             "orders_submitted": True,
                             "matching_positions": len(matches),
-                            "requires_manual_intervention": len(matches) > 1,
+                            "requires_manual_intervention": True,
                             "retry_allowed": False,
                         })
                     return
