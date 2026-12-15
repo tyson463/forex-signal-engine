@@ -46,14 +46,18 @@ def verify_demo_execution_event(event, *, account_id, client_order_id,
         raise ExecutionVerificationError("Filled volume does not equal the requested volume.")
     if not _has(event, "deal") or int(event.deal.dealStatus) != 2:
         raise ExecutionVerificationError("Broker filled deal is missing or not fully filled.")
-    if int(event.deal.filledVolume) != requested_volume:
-        raise ExecutionVerificationError("Deal filled volume does not match the requested volume.")
+    if int(event.deal.filledVolume) <= 0:
+        raise ExecutionVerificationError("Broker execution deal has no filled volume.")
     if not _has(event, "position"):
         raise ExecutionVerificationError("Filled order has no reconciled position.")
     position = event.position
     if int(position.positionStatus) != 1:
         raise ExecutionVerificationError("Broker position is not open after the fill.")
     trade = position.tradeData
+    if _has(event.deal, "positionId") and int(event.deal.positionId) != int(position.positionId):
+        raise ExecutionVerificationError("Execution deal and open position IDs do not match.")
+    if _has(event.deal, "symbolId") and int(event.deal.symbolId) != symbol_id:
+        raise ExecutionVerificationError("Execution deal symbol does not match.")
     expected_side = 1 if str(side).upper() == "BUY" else 2
     if int(trade.symbolId) != symbol_id or int(trade.tradeSide) != expected_side:
         raise ExecutionVerificationError("Filled position symbol or direction does not match.")
