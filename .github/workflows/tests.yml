@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, feature/demo-account-state]
   pull_request:
-    branches: [main]
+    branches: [main, feature/demo-account-state]
 
 permissions:
   contents: read
