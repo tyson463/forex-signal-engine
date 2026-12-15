@@ -56,13 +56,15 @@ def summarise_daily_loss(*, account_id, deals_response, cashflow_response,
                 raise CTraderAuthError("Closed-deal money precision is unavailable.")
             realized += _money(detail.grossProfit, digits, "gross profit")
             realized += _money(detail.swap, digits, "swap")
-            realized += _money(detail.commission, digits, "close commission")
             if detail.HasField("pnlConversionFee"):
                 realized -= _money(detail.pnlConversionFee, digits, "PnL conversion fee")
-        elif deal.HasField("commission"):
+            if detail.HasField("commission") and not deal.HasField("commission"):
+                if _money(detail.commission, digits, "close commission") != 0:
+                    raise CTraderAuthError("Per-deal commission is missing while close commission is non-zero.")
+        if deal.HasField("commission"):
             if not deal.HasField("moneyDigits"):
                 raise CTraderAuthError("Deal commission precision is unavailable.")
-            realized += _money(deal.commission, int(deal.moneyDigits), "opening commission")
+            realized += _money(deal.commission, int(deal.moneyDigits), "deal commission")
 
     cashflow_net = Decimal("0")
     seen_cashflows = set()
