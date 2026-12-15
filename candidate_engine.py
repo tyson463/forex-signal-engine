@@ -62,6 +62,23 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
             raise CandidateError(f"{frame} candle timestamp is missing or invalid.")
         if not isfinite(bar_age) or bar_age < -5 or bar_age > maximum_age:
             raise CandidateError(f"{frame} completed candle data is stale.")
+    if conversion_snapshot.get("account_id") != account_state.get("account_id"):
+        raise CandidateError("Conversion and account snapshots do not belong to the same DEMO account.")
+    if not conversion_snapshot.get("same_currency"):
+        retrieved_at = conversion_snapshot.get("retrieved_at")
+        try:
+            conversion_time = datetime.fromisoformat(str(retrieved_at).replace("Z", "+00:00"))
+            if conversion_time.tzinfo is None:
+                raise ValueError
+            elapsed = now - conversion_time.astimezone(timezone.utc).timestamp()
+            max_side_age = max(
+                float(item["age_seconds"])
+                for item in conversion_snapshot.get("quotes", [])
+            )
+        except (TypeError, ValueError, KeyError):
+            raise CandidateError("Conversion quote timestamp or chain is incomplete.")
+        if elapsed < 0 or max_side_age + elapsed > DEFAULT_RISK_LIMITS.max_quote_age_seconds:
+            raise CandidateError("Account-currency conversion quotes became stale before evaluation.")
     analysis = score_multi_timeframe_setup(features_by_timeframe)
     if not analysis["ready_for_risk_review"] or analysis["direction"] not in {"BUY", "SELL"}:
         return {
