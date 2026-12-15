@@ -367,7 +367,14 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         def on_message(_client, message):
             try:
                 if message.payloadType == ProtoOAErrorRes().payloadType:
-                    if stage["value"] == "emergency_close":
+                    if stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
+                        finish({
+                            "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                            "orders_submitted": True,
+                            "requires_manual_intervention": True,
+                            "retry_allowed": False,
+                        })
+                    elif stage["value"] == "emergency_close":
                         finish({
                             "status": "EMERGENCY_CLOSE_UNCONFIRMED",
                             "orders_submitted": True,
@@ -404,7 +411,15 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                         return
                     if stage["value"] != "emergency_close" and known_order["id"] is not None and error.HasField("orderId") and int(error.orderId) != known_order["id"]:
                         return
-                    if stage["value"] == "emergency_close":
+                    if stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
+                        finish({
+                            "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                            "orders_submitted": True,
+                            "requires_manual_intervention": True,
+                            "broker_error": str(getattr(error, "errorCode", "unknown")),
+                            "retry_allowed": False,
+                        })
+                    elif stage["value"] == "emergency_close":
                         finish({
                             "status": "EMERGENCY_CLOSE_UNCONFIRMED",
                             "orders_submitted": True,
