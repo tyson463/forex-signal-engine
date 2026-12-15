@@ -169,6 +169,15 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
 
         def emergency_close(position):
             try:
+                if int(position.positionStatus) != 1:
+                    finish({
+                        "status": "FILLED_POSITION_NOT_OPEN",
+                        "orders_submitted": True,
+                        "position_id": int(position.positionId),
+                        "requires_reconciliation": True,
+                        "retry_allowed": False,
+                    })
+                    return
                 position_id = int(position.positionId)
                 volume = int(position.tradeData.volume)
                 if position_id <= 0 or volume <= 0:
@@ -189,6 +198,10 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
 
         def reconcile_for_close():
             stage["value"] = "reconcile_after_fill"
+            client.send(build_demo_reconcile_request(account_id)).addErrback(fail_transport)
+
+        def reconcile_after_close():
+            stage["value"] = "reconcile_after_close"
             client.send(build_demo_reconcile_request(account_id)).addErrback(fail_transport)
 
         def on_connected(_client):
@@ -251,6 +264,38 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                             "retry_allowed": False,
                         })
                     return
+                if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile_after_close":
+                    snapshot = Protobuf.extract(message)
+                    if int(snapshot.ctidTraderAccountId) != account_id:
+                        finish({
+                            "status": "EMERGENCY_CLOSE_UNCONFIRMED",
+                            "orders_submitted": True,
+                            "position_id": close_position["id"],
+                            "requires_manual_intervention": True,
+                            "retry_allowed": False,
+                        })
+                        return
+                    still_open = [
+                        p for p in snapshot.position
+                        if int(p.positionId) == close_position["id"] and int(p.positionStatus) == 1
+                    ]
+                    if not still_open:
+                        finish({
+                            "status": "EMERGENCY_CLOSED",
+                            "orders_submitted": True,
+                            "position_id": close_position["id"],
+                            "protection_verified": False,
+                            "retry_allowed": False,
+                        })
+                    else:
+                        finish({
+                            "status": "EMERGENCY_CLOSE_UNCONFIRMED",
+                            "orders_submitted": True,
+                            "position_id": close_position["id"],
+                            "requires_manual_intervention": True,
+                            "retry_allowed": False,
+                        })
+                    return
                 if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile_after_fill":
                     snapshot = Protobuf.extract(message)
                     if int(snapshot.ctidTraderAccountId) != account_id:
@@ -297,13 +342,9 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                                     "retry_allowed": False,
                                 })
                             elif execution_type in (3, 11):
-                                finish({
-                                    "status": "EMERGENCY_CLOSE_UNCONFIRMED",
-                                    "orders_submitted": True,
-                                    "position_id": close_position["id"],
-                                    "requires_manual_intervention": True,
-                                    "retry_allowed": False,
-                                })
+                                reconcile_after_close()
+                        elif execution_type in (3, 11):
+                            reconcile_after_close()
                         return
                     if stage["value"] not in {"awaiting_execution", "accepted_waiting_fill"}:
                         return
