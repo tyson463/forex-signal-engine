@@ -1,7 +1,7 @@
 """Strict cTrader DEMO execution-event reconciliation; never submits orders."""
 from __future__ import annotations
 
-from math import isclose
+from math import isclose, isfinite
 
 
 class ExecutionVerificationError(ValueError):
@@ -64,7 +64,7 @@ def verify_demo_execution_event(event, *, account_id, client_order_id,
     entry = float(position.price)
     stop = float(position.stopLoss)
     target = float(position.takeProfit)
-    if not all(isclose(x, x, rel_tol=0, abs_tol=0) for x in (entry, stop, target)):
+    if not all(isfinite(x) for x in (entry, stop, target)):
         raise ExecutionVerificationError("Broker position contains non-finite protection prices.")
     scale = 100000.0
     if str(side).upper() == "BUY":
