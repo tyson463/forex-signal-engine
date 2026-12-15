@@ -324,3 +324,37 @@ def oauth_callback(
         "This service is in DEMO-only mode. You may close this page.</p>",
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
     )
+
+
+@app.get("/ctrader/account-state")
+def ctrader_demo_account_state(
+    account_id: int = Query(..., gt=0),
+    x_start_key: str | None = Header(default=None),
+):
+    """Return a read-only DEMO balance, equity and open-position snapshot."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        from ctrader_account_state import fetch_demo_account_state
+        return fetch_demo_account_state(
+            client_id=_required("CTRADER_CLIENT_ID"),
+            client_secret=_required("CTRADER_CLIENT_SECRET"),
+            access_token=access_token,
+            account_id=account_id,
+        )
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Read-only cTrader DEMO account-state retrieval failed.") from exc
