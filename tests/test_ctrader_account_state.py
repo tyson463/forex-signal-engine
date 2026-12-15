@@ -38,6 +38,7 @@ def test_account_snapshot_reconciles_balance_equity_and_positions():
     assert result["read_only"] is True
     assert result["orders_submitted"] is False
     assert result["risk_ready"] is False
+    assert result["trading_permission_confirmed"] is True
     assert result["daily_loss_pct"] is None
 
 
