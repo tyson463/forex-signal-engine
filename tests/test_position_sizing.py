@@ -25,7 +25,7 @@ def test_caps_at_broker_maximum():
 def test_rejects_minimum_volume_that_breaks_budget():
     with pytest.raises(PositionSizingError):
         calculate_protocol_volume(
-            risk_budget=1, loss_per_volume_unit="0.01",
+            risk_budget="0.99", loss_per_volume_unit="0.01",
             min_volume=100, max_volume=10000, volume_step=100,
         )
 
