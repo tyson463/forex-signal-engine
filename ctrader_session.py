@@ -289,3 +289,18 @@ def build_demo_order_details_request(*, account_id: int, order_id: int):
     request.ctidTraderAccountId = account_id
     request.orderId = order_id
     return request
+
+
+def build_demo_cancel_order_request(*, account_id: int, order_id: int):
+    """Cancel the unfilled remainder of a partially filled DEMO market order."""
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+           for v in (account_id, order_id)):
+        raise CTraderAuthError("DEMO cancel account and order IDs must be positive integers.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOACancelOrderReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official ctrader-open-api SDK before building cancel requests.") from exc
+    request = ProtoOACancelOrderReq()
+    request.ctidTraderAccountId = account_id
+    request.orderId = order_id
+    return request
