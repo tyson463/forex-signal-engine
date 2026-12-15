@@ -61,7 +61,7 @@ def _merge_spot_quote(event, digits: int, previous=None):
         if timestamp is not None:
             quote["ask_timestamp"] = timestamp
     if "bid" not in quote or "ask" not in quote:
-        return None
+        return quote or None
     bid, ask = quote["bid"], quote["ask"]
     if bid <= 0 or ask <= 0 or ask < bid:
         return None
@@ -212,7 +212,7 @@ def fetch_demo_spot_prices(
             for pair in MAJOR_PAIRS:
                 symbol_id = symbol_names.get(pair, {}).get("symbol_id")
                 quote = quotes.get(symbol_id) if symbol_id is not None else None
-                if quote:
+                if quote and all(key in quote for key in ("bid", "ask", "bid_timestamp", "ask_timestamp")):
                     rows.append({
                         "symbol": pair, "symbol_id": symbol_id,
                         "symbol_name": symbol_names[pair]["symbol_name"],
