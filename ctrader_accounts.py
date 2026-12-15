@@ -6,7 +6,9 @@ authenticates a trading account, requests prices, or creates/modifies orders.
 from __future__ import annotations
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
+import hashlib
 import threading
+import time
 
 from ctrader_auth import CTraderAuthError
 from ctrader_session import build_application_auth_request, build_account_list_request
@@ -15,6 +17,13 @@ _REACTOR = None
 _REACTOR_THREAD = None
 _REACTOR_LOCK = threading.Lock()
 _REACTOR_READY = threading.Event()
+
+# A short-lived cache avoids repeatedly asking cTrader for the same authorised
+# account list during one read-only scan. The cache key is a one-way token hash;
+# raw access tokens are never retained here.
+_ACCOUNT_CACHE_TTL_SECONDS = 300
+_ACCOUNT_CACHE_LOCK = threading.Lock()
+_ACCOUNT_CACHE = {}
 
 
 def _get_reactor():
@@ -61,6 +70,21 @@ def discover_authorized_accounts(
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Discovery timeout must be between 0 and 60 seconds.")
+
+    cache_key = hashlib.sha256(
+        (str(client_id) + ":" + str(access_token)).encode("utf-8")
+    ).hexdigest()
+    now = time.monotonic()
+    with _ACCOUNT_CACHE_LOCK:
+        cached = _ACCOUNT_CACHE.get(cache_key)
+        if cached and now - cached["stored_at"] < _ACCOUNT_CACHE_TTL_SECONDS:
+            return {
+                **cached["value"],
+                "accounts": [dict(item) for item in cached["value"]["accounts"]],
+                "cache_hit": True,
+            }
+        if cached:
+            _ACCOUNT_CACHE.pop(cache_key, None)
 
     reactor = _get_reactor()
     result = Future()
@@ -112,7 +136,7 @@ def discover_authorized_accounts(
                         int(response.permissionScope)
                         if response.HasField("permissionScope") else None
                     )
-                    finish(value={
+                    value = {
                         "mode": "DEMO",
                         "accounts": accounts,
                         "account_count": len(accounts),
@@ -120,7 +144,16 @@ def discover_authorized_accounts(
                         "trade_permission_confirmed": scope == 1,
                         "live_trading_enabled": False,
                         "orders_submitted": False,
-                    })
+                    }
+                    with _ACCOUNT_CACHE_LOCK:
+                        _ACCOUNT_CACHE[cache_key] = {
+                            "stored_at": time.monotonic(),
+                            "value": {
+                                **value,
+                                "accounts": [dict(item) for item in accounts],
+                            },
+                        }
+                    finish(value=value)
             except Exception:
                 finish(error=CTraderAuthError("cTrader returned an unreadable account-list response."))
 
