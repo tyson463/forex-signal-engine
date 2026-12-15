@@ -48,7 +48,7 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
     ask_age = now - float(ask_stamp) / 1000.0
     age = max(bid_age, ask_age)
     if any(
-        not isfinite(value) or value < -5 or value > DEFAULT_RISK_LIMITS.max_quote_age_seconds
+        not isfinite(value) or value < 0 or value > DEFAULT_RISK_LIMITS.max_quote_age_seconds
         for value in (bid_age, ask_age)
     ):
         raise CandidateError("Broker bid or ask quote is stale or timestamp is invalid.")
