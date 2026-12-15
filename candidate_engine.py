@@ -92,7 +92,8 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         raise CandidateError("An open position already exists for this symbol.")
 
     pip_position = int(contract["pip_position"])
-    if not 0 <= pip_position <= 10:
+    digits = int(contract["digits"])
+    if not 1 <= pip_position <= digits <= 10:
         raise CandidateError("Broker pip precision is invalid.")
     pip_size = 10 ** (-pip_position)
     spread_pips = (ask - bid) / pip_size
