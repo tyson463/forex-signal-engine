@@ -88,3 +88,38 @@ def test_fill_is_rejected_when_execution_deal_position_does_not_match():
     event.deal.positionId = 999
     with pytest.raises(ExecutionVerificationError, match="deal and open position"):
         verify_demo_execution_event(event, **kwargs())
+
+
+def test_reconciled_open_position_is_accepted_only_when_protection_matches():
+    from ctrader_execution_verify import verify_demo_reconciled_position
+    position = Message(
+        positionStatus=1, positionId=701, price=1.1001,
+        stopLoss=1.0951, takeProfit=1.1101,
+        tradeData=Message(symbolId=1, tradeSide=1, volume=1000),
+    )
+    result = verify_demo_reconciled_position(
+        position, symbol_id=1, side="BUY", requested_volume=1000,
+        relative_stop_loss=500, relative_take_profit=1000,
+    )
+    assert result["status"] == "FILLED_AND_PROTECTED"
+    assert result["protection_verified"] is True
+
+
+def test_reconciled_open_position_with_missing_or_wrong_protection_is_rejected():
+    from ctrader_execution_verify import verify_demo_reconciled_position
+    position = Message(
+        positionStatus=1, positionId=701, price=1.1001,
+        stopLoss=None, takeProfit=1.1101,
+        tradeData=Message(symbolId=1, tradeSide=1, volume=1000),
+    )
+    with pytest.raises(ExecutionVerificationError, match="protective"):
+        verify_demo_reconciled_position(
+            position, symbol_id=1, side="BUY", requested_volume=1000,
+            relative_stop_loss=500, relative_take_profit=1000,
+        )
+    position.stopLoss = 1.099
+    with pytest.raises(ExecutionVerificationError, match="stop-loss"):
+        verify_demo_reconciled_position(
+            position, symbol_id=1, side="BUY", requested_volume=1000,
+            relative_stop_loss=500, relative_take_profit=1000,
+        )
