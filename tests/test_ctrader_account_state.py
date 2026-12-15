@@ -44,7 +44,7 @@ def test_account_snapshot_reconciles_balance_equity_and_positions():
 
 
 def test_account_snapshot_fails_closed_on_mismatched_account():
-    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0)
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0, depositAssetId=1)
     reconcile = Message(ctidTraderAccountId=123, position=[])
     pnl = Message(ctidTraderAccountId=49889986, moneyDigits=2, positionUnrealizedPnL=[])
 
@@ -53,7 +53,7 @@ def test_account_snapshot_fails_closed_on_mismatched_account():
 
 
 def test_account_snapshot_fails_closed_when_position_pnl_is_missing():
-    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0)
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0, depositAssetId=1)
     position = Message(
         positionId=77, positionStatus=1,
         tradeData=Message(symbolId=1, tradeSide=1, volume=1000),
