@@ -119,3 +119,34 @@ def build_demo_account_auth_request(accounts, account_id: int, access_token: str
     request.ctidTraderAccountId = selected_id
     request.accessToken = access_token
     return request
+
+
+def build_asset_list_request(account_id: int):
+    """Request the broker's account asset catalogue for currency identification."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise CTraderAuthError("A positive demo account ID is required.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAAssetListReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official ctrader-open-api SDK before creating API requests.") from exc
+    request = ProtoOAAssetListReq()
+    request.ctidTraderAccountId = account_id
+    return request
+
+
+def build_conversion_symbols_request(account_id: int, first_asset_id: int, last_asset_id: int):
+    """Ask cTrader for the broker-defined shortest conversion symbol chain."""
+    values = (account_id, first_asset_id, last_asset_id)
+    if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in values):
+        raise CTraderAuthError("Account and conversion asset IDs must be positive integers.")
+    if first_asset_id == last_asset_id:
+        raise CTraderAuthError("A conversion chain is unnecessary for identical assets.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOASymbolsForConversionReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official ctrader-open-api SDK before creating API requests.") from exc
+    request = ProtoOASymbolsForConversionReq()
+    request.ctidTraderAccountId = account_id
+    request.firstAssetId = first_asset_id
+    request.lastAssetId = last_asset_id
+    return request
