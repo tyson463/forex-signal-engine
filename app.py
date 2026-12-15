@@ -596,3 +596,142 @@ def ctrader_demo_candidate(
         raise
     except (CTraderAuthError, CandidateError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=503, detail="DEMO candidate could not pass complete data and risk verification.") from exc
+
+
+@app.post("/ctrader/execute-candidate")
+def ctrader_execute_demo_candidate(
+    account_id: int = Query(..., gt=0),
+    symbol: str = Query(..., min_length=6, max_length=12),
+    x_start_key: str | None = Header(default=None),
+):
+    """Evaluate and, only when explicitly enabled, submit one idempotent DEMO candidate."""
+    _require_start_key(x_start_key)
+    if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
+        raise HTTPException(status_code=409, detail="Autonomous DEMO execution is disabled.")
+    try:
+        evaluated = ctrader_demo_candidate(
+            account_id=account_id, symbol=symbol, x_start_key=x_start_key,
+        )
+        candidate = evaluated["candidate"]
+        if not candidate.get("candidate"):
+            return {
+                "mode": "DEMO", "status": "NO_TRADE",
+                "orders_submitted": False, "candidate": candidate,
+            }
+        account_state = evaluated["verified_account"]
+        _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        request = build_demo_market_order_request(
+            account_id=account_id,
+            symbol_id=int(candidate["symbol_id"]),
+            side=candidate["side"],
+            volume=int(candidate["volume_protocol_units"]),
+            entry_price=candidate["entry_price"],
+            stop_loss=candidate["stop_loss"],
+            take_profit=candidate["take_profit"],
+            client_order_id=candidate["client_order_id"],
+        )
+        fingerprint = order_fingerprint(
+            account_id=account_id, symbol_id=int(candidate["symbol_id"]),
+            side=candidate["side"], volume=int(candidate["volume_protocol_units"]),
+            relative_stop_loss=int(request.relativeStopLoss),
+            relative_take_profit=int(request.relativeTakeProfit),
+            client_order_id=candidate["client_order_id"],
+        )
+        with _connect() as conn:
+            reservation = reserve_order_intent(
+                conn, account_id=account_id,
+                signal_key=candidate["signal_key"],
+                client_order_id=candidate["client_order_id"],
+                request_fingerprint=fingerprint,
+            )
+            if not reservation["created"]:
+                return {
+                    "mode": "DEMO", "status": "DUPLICATE_INTENT_NOT_RESENT",
+                    "orders_submitted": reservation["state"] not in ("PREPARED", "ABORTED"),
+                    "ledger_state": reservation["state"],
+                    "client_order_id": reservation["client_order_id"],
+                    "retry_allowed": False,
+                }
+            transition_order_intent(
+                conn, account_id=account_id,
+                client_order_id=candidate["client_order_id"],
+                target_state="SENT",
+                details={"symbol": candidate["symbol"], "side": candidate["side"]},
+            )
+
+        with _connect() as conn:
+            token_row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not token_row:
+            raise DemoExecutionError("cTrader authorization is no longer connected.")
+        access_enc, expires_at = token_row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise DemoExecutionError("cTrader access token expired before execution.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        try:
+            result = execute_reserved_demo_market_order(
+                client_id=_required("CTRADER_CLIENT_ID"),
+                client_secret=_required("CTRADER_CLIENT_SECRET"),
+                access_token=access_token,
+                account_id=account_id,
+                candidate=candidate,
+                account_state=account_state,
+                intent_state="SENT",
+            )
+        except (DemoExecutionError, CTraderAuthError, RuntimeError, ValueError) as exc:
+            unknown = isinstance(exc, DemoExecutionError) and "unknown" in str(exc).lower()
+            target = "UNKNOWN" if unknown else "ABORTED"
+            with _connect() as conn:
+                transition_order_intent(
+                    conn, account_id=account_id,
+                    client_order_id=candidate["client_order_id"],
+                    target_state=target,
+                    details={"error": type(exc).__name__},
+                )
+            return {
+                "mode": "DEMO", "status": target,
+                "orders_submitted": unknown,
+                "client_order_id": candidate["client_order_id"],
+                "retry_allowed": False,
+            }
+
+        status = result.get("status")
+        if status == "FILLED_AND_PROTECTED":
+            transitions = ("FILLED_UNVERIFIED", "PROTECTED")
+        elif status == "REJECTED":
+            transitions = ("REJECTED",)
+        elif status == "NOT_SENT":
+            transitions = ("ABORTED",)
+        elif status == "EMERGENCY_CLOSED":
+            transitions = ("PARTIAL", "CLOSED")
+        elif status == "FILLED_POSITION_NOT_OPEN":
+            transitions = ("FILLED_UNVERIFIED", "UNKNOWN")
+        elif status == "EMERGENCY_CLOSE_UNCONFIRMED":
+            transitions = ("PARTIAL", "UNKNOWN")
+        else:
+            transitions = ("UNKNOWN",)
+        with _connect() as conn:
+            for state in transitions:
+                transition_order_intent(
+                    conn, account_id=account_id,
+                    client_order_id=candidate["client_order_id"],
+                    target_state=state, details=result,
+                )
+        return {
+            "mode": "DEMO",
+            "status": status,
+            "orders_submitted": bool(result.get("orders_submitted")),
+            "client_order_id": candidate["client_order_id"],
+            "ledger_state": transitions[-1],
+            "result": result,
+            "retry_allowed": False,
+        }
+    except HTTPException:
+        raise
+    except (DemoExecutionError, OrderLedgerError, CTraderAuthError,
+            InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="DEMO execution was blocked by a safety check.") from exc
