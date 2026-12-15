@@ -252,11 +252,10 @@ def fetch_demo_spot_prices(
         def finish(error=None):
             if result.done():
                 return
-            if subscribed_ids:
-                try:
-                    client.send(build_unsubscribe_spots_request(account_id, subscribed_ids))
-                except Exception:
-                    pass
+            # Closing the cTrader client tears down its spot subscriptions.
+            # Do not send an asynchronous unsubscribe and immediately stop the
+            # service: that cancels the unsubscribe Deferred and produces an
+            # unhandled Twisted timeout during normal snapshot cleanup.
             stop_client()
             if error is not None:
                 result.set_exception(error)
