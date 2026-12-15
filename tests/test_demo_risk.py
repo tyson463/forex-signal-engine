@@ -84,7 +84,8 @@ def test_demo_sizing_rejects_non_fx_disabled_and_unpermitted_short():
 
 def test_sizing_rejects_unknown_or_nonzero_broker_commission():
     kwargs = inputs()
-    kwargs["contract"]["commission"] = None
+    for field in ("commission", "precise_trading_commission_rate", "min_commission", "precise_min_commission", "pnl_conversion_fee_rate"):
+        kwargs["contract"][field] = None
     with pytest.raises(DemoRiskError, match="commission metadata is unavailable"):
         size_verified_demo_fx_trade(**kwargs)
     kwargs = inputs()
