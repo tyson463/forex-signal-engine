@@ -129,3 +129,42 @@ def test_daily_history_request_builders_reject_invalid_windows():
             builder(49889986, 1000, 604801001)
         with pytest.raises(CTraderAuthError):
             builder(0, 1000, 2000)
+
+
+def test_demo_market_order_request_has_relative_protection_and_idempotency_key():
+    from ctrader_session import build_demo_market_order_request
+
+    request = build_demo_market_order_request(
+        account_id=49889986, symbol_id=1, side="BUY", volume=10000,
+        entry_price="1.10000", stop_loss="1.09500",
+        take_profit="1.11000", client_order_id="demo-test-order-001",
+    )
+    assert request.ctidTraderAccountId == 49889986
+    assert request.symbolId == 1
+    assert request.orderType == 1
+    assert request.tradeSide == 1
+    assert request.volume == 10000
+    assert request.relativeStopLoss == 500
+    assert request.relativeTakeProfit == 1000
+    assert request.clientOrderId == "demo-test-order-001"
+
+
+def test_demo_market_order_request_rejects_unprotected_or_invalid_orders():
+    from ctrader_session import build_demo_market_order_request
+
+    valid = dict(
+        account_id=49889986, symbol_id=1, side="BUY", volume=10000,
+        entry_price="1.10000", stop_loss="1.09500",
+        take_profit="1.11000", client_order_id="demo-test-order-001",
+    )
+    for changes in (
+        {"side": "LIVE"},
+        {"volume": 0},
+        {"client_order_id": ""},
+        {"client_order_id": "x" * 51},
+        {"stop_loss": "1.10100"},
+        {"take_profit": "1.10500"},
+        {"stop_loss": "1.095001"},
+    ):
+        with pytest.raises(CTraderAuthError):
+            build_demo_market_order_request(**{**valid, **changes})
