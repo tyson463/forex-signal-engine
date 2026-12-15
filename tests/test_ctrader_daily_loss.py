@@ -105,3 +105,13 @@ def test_daily_loss_rejects_out_of_window_duplicate_history_and_missing_precisio
             current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
             money_digits=2, from_timestamp=1000, to_timestamp=2000,
         )
+
+
+def test_daily_loss_requires_account_currency_precision():
+    deals, cashflow = fixtures()
+    with pytest.raises(CTraderAuthError, match="precision"):
+        summarise_daily_loss(
+            account_id=99, deals_response=deals, cashflow_response=cashflow,
+            current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
+            money_digits=None, from_timestamp=1000, to_timestamp=2000,
+        )
