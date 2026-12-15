@@ -90,7 +90,7 @@ def test_sizing_rejects_unknown_or_nonzero_broker_commission():
         size_verified_demo_fx_trade(**kwargs)
     kwargs = inputs()
     kwargs["contract"]["commission"] = 25
-    with pytest.raises(DemoRiskError, match="Non-zero broker commission"):
+    with pytest.raises(DemoRiskError, match="not modeled in stop-loss sizing"):
         size_verified_demo_fx_trade(**kwargs)
 
 
