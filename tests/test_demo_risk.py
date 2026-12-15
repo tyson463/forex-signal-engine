@@ -9,7 +9,7 @@ def inputs():
         "base_asset_id": 1, "quote_asset_id": 2,
         "min_volume": 1000, "max_volume": 10_000_000,
         "step_volume": 1000, "short_selling_enabled": True,
-        "trading_mode": 0, "volume_unit": "ctrader_protocol_cents",
+        "trading_mode": 0, "volume_unit": "ctrader_protocol_cents", "commission": 0,
     }
     conversion = {
         "mode": "DEMO", "source_asset_id": 2, "deposit_asset_id": 2,
@@ -80,3 +80,20 @@ def test_demo_sizing_rejects_non_fx_disabled_and_unpermitted_short():
     kwargs["contract"] = {**kwargs["contract"], "short_selling_enabled": False}
     with pytest.raises(DemoRiskError, match="short selling"):
         size_verified_demo_fx_trade(**kwargs)
+
+
+def test_sizing_rejects_unknown_or_nonzero_broker_commission():
+    contract, conversion, account, kwargs = inputs()
+    contract["commission"] = None
+    with pytest.raises(DemoRiskError, match="commission metadata is unavailable"):
+        size_verified_demo_fx_trade(
+            contract=contract, conversion_snapshot=conversion,
+            account_state=account, **kwargs,
+        )
+    contract, conversion, account, kwargs = inputs()
+    contract["commission"] = 25
+    with pytest.raises(DemoRiskError, match="Non-zero broker commission"):
+        size_verified_demo_fx_trade(
+            contract=contract, conversion_snapshot=conversion,
+            account_state=account, **kwargs,
+        )
