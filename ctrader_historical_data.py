@@ -11,7 +11,8 @@ from ctrader_session import (
     build_symbols_list_request,
     build_symbols_by_id_request,
 )
-from ctrader_spot_prices import MAJOR_PAIRS, _normalise_symbol_name
+from ctrader_spot_prices import _normalise_symbol_name
+from config import WATCH_SYMBOLS
 from ctrader_trendbars import build_trendbars_request, decode_trendbars
 
 
@@ -23,7 +24,7 @@ def fetch_demo_historical_candles(
     """Fetch completed historical candles for one major pair; never submits orders."""
     if not all((client_id, client_secret, access_token)):
         raise CTraderAuthError("cTrader application credentials and access token are required.")
-    if _normalise_symbol_name(symbol) not in MAJOR_PAIRS:
+    if _normalise_symbol_name(symbol) not in WATCH_SYMBOLS:
         raise CTraderAuthError("Only configured major FX pairs are supported.")
     if period not in {"M15", "H1", "H4"}:
         raise CTraderAuthError("Only M15, H1 and H4 candles are supported.")
