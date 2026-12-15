@@ -70,6 +70,7 @@ def summarise_account_state(trader, reconcile, pnl):
             "read_only": True,
             "orders_submitted": False,
             "balance": round(balance, 8),
+            "balance_version": int(trader.balanceVersion) if trader.HasField("balanceVersion") else None,
             "equity": round(equity, 8),
             "access_rights": int(trader.accessRights) if trader.HasField("accessRights") else None,
             "trading_permission_confirmed": (
