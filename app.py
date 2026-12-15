@@ -445,9 +445,11 @@ def ctrader_demo_daily_loss(
             "access_token": access_token,
             "account_id": account_id,
         }
-        account = fetch_demo_account_state(**common)
-        if account.get("mode") != "DEMO" or not account.get("account_classification_confirmed"):
+        account_before = fetch_demo_account_state(**common)
+        if account_before.get("mode") != "DEMO" or not account_before.get("account_classification_confirmed"):
             raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        if account_before.get("balance_version") is None:
+            raise HTTPException(status_code=409, detail="Broker balance version is unavailable; daily risk cannot be reconciled.")
         now = datetime.now(timezone.utc)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         from_ms = int(day_start.timestamp() * 1000)
@@ -455,23 +457,32 @@ def ctrader_demo_daily_loss(
         history = fetch_demo_daily_history(
             **common, from_timestamp=from_ms, to_timestamp=to_ms,
         )
+        account_after = fetch_demo_account_state(**common)
+        if (
+            account_after.get("balance_version") != account_before.get("balance_version")
+            or account_after.get("balance") != account_before.get("balance")
+        ):
+            raise HTTPException(status_code=409, detail="Account balance changed during daily-history reconciliation; retry after a fresh snapshot.")
+        if account_after.get("mode") != "DEMO" or not account_after.get("account_classification_confirmed"):
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
         daily = summarise_daily_loss(
             account_id=account_id,
             deals_response=history["deals"],
             cashflow_response=history["cashflows"],
-            current_balance=account["balance"],
-            current_equity=account["equity"],
-            net_unrealized_pnl=account["net_unrealized_pnl"],
-            money_digits=account["money_digits"],
+            current_balance=account_after["balance"],
+            current_equity=account_after["equity"],
+            net_unrealized_pnl=account_after["net_unrealized_pnl"],
+            money_digits=account_after["money_digits"],
             bonus_balances={
-                "manager_bonus": account["manager_bonus"],
-                "ib_bonus": account["ib_bonus"],
-                "non_withdrawable_bonus": account["non_withdrawable_bonus"],
+                "manager_bonus": account_after["manager_bonus"],
+                "ib_bonus": account_after["ib_bonus"],
+                "non_withdrawable_bonus": account_after["non_withdrawable_bonus"],
             },
             from_timestamp=from_ms,
             to_timestamp=to_ms,
         )
-        return {"mode": "DEMO", "account_id": account_id, **account, **daily, "token_trade_permission_confirmed": history.get("trade_permission_confirmed"), "token_permission_scope": history.get("permission_scope")}
+        daily["as_of_utc"] = datetime.now(timezone.utc).isoformat()
+        return {"mode": "DEMO", "account_id": account_id, **account_after, **daily, "token_trade_permission_confirmed": history.get("trade_permission_confirmed"), "token_permission_scope": history.get("permission_scope")}
     except HTTPException:
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
@@ -539,9 +550,11 @@ def ctrader_demo_candidate(
             "access_token": access_token,
             "account_id": account_id,
         }
-        account = fetch_demo_account_state(**common)
-        if account.get("mode") != "DEMO" or not account.get("account_classification_confirmed"):
+        account_before = fetch_demo_account_state(**common)
+        if account_before.get("mode") != "DEMO" or not account_before.get("account_classification_confirmed"):
             raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        if account_before.get("balance_version") is None:
+            raise HTTPException(status_code=409, detail="Broker balance version is unavailable; daily risk cannot be reconciled.")
         now = datetime.now(timezone.utc)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         from_ms = int(day_start.timestamp() * 1000)
@@ -549,24 +562,33 @@ def ctrader_demo_candidate(
         history = fetch_demo_daily_history(
             **common, from_timestamp=from_ms, to_timestamp=to_ms,
         )
+        account_after = fetch_demo_account_state(**common)
+        if (
+            account_after.get("balance_version") != account_before.get("balance_version")
+            or account_after.get("balance") != account_before.get("balance")
+        ):
+            raise HTTPException(status_code=409, detail="Account balance changed during daily-history reconciliation; retry with a fresh candidate.")
+        if account_after.get("mode") != "DEMO" or not account_after.get("account_classification_confirmed"):
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
         daily = summarise_daily_loss(
             account_id=account_id,
             deals_response=history["deals"],
             cashflow_response=history["cashflows"],
-            current_balance=account["balance"],
-            current_equity=account["equity"],
-            net_unrealized_pnl=account["net_unrealized_pnl"],
-            money_digits=account["money_digits"],
+            current_balance=account_after["balance"],
+            current_equity=account_after["equity"],
+            net_unrealized_pnl=account_after["net_unrealized_pnl"],
+            money_digits=account_after["money_digits"],
             bonus_balances={
-                "manager_bonus": account["manager_bonus"],
-                "ib_bonus": account["ib_bonus"],
-                "non_withdrawable_bonus": account["non_withdrawable_bonus"],
+                "manager_bonus": account_after["manager_bonus"],
+                "ib_bonus": account_after["ib_bonus"],
+                "non_withdrawable_bonus": account_after["non_withdrawable_bonus"],
             },
             from_timestamp=from_ms,
             to_timestamp=to_ms,
         )
+        daily["as_of_utc"] = datetime.now(timezone.utc).isoformat()
         verified_account = {
-            **account, **daily,
+            **account_after, **daily,
             "token_trade_permission_confirmed": history.get("trade_permission_confirmed"),
             "token_permission_scope": history.get("permission_scope"),
         }
@@ -576,7 +598,7 @@ def ctrader_demo_candidate(
         conversion = fetch_demo_conversion_quotes(
             **common,
             source_asset_id=contract_response["contract"]["quote_asset_id"],
-            deposit_asset_id=account["deposit_asset_id"],
+            deposit_asset_id=account_after["deposit_asset_id"],
         )
         feature_sets = {}
         for timeframe in ("H4", "H1", "M15"):
