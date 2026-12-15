@@ -17,7 +17,7 @@ def fixtures():
     )
     deal = Message(
         dealId=10, dealStatus=2, executionTimestamp=1500,
-        closePositionDetail=detail,
+        commission=-100, moneyDigits=2, closePositionDetail=detail,
     )
     deals = Message(ctidTraderAccountId=99, deal=[deal], hasMore=False)
     cashflow = Message(
