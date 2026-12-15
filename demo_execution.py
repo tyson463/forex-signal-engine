@@ -116,10 +116,32 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
     account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
 
     # Re-check broker access rights and open-position limits immediately before send.
+    fresh_account_before = fetch_demo_account_state(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, account_id=account_id, timeout=timeout,
+    )
+    if fresh_account_before.get("balance_version") is None:
+        raise DemoExecutionError("Broker balance version is unavailable for final risk reconciliation.")
+    now = datetime.now(timezone.utc)
+    utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    from_ms = int(utc_start.timestamp() * 1000)
+    to_ms = int(now.timestamp() * 1000)
+    daily_history = fetch_demo_daily_history(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, account_id=account_id,
+        from_timestamp=from_ms, to_timestamp=to_ms, timeout=timeout,
+    )
+    if not daily_history.get("trade_permission_confirmed"):
+        raise DemoExecutionError("Fresh cTrader token trade permission is unconfirmed.")
     fresh_account = fetch_demo_account_state(
         client_id=client_id, client_secret=client_secret,
         access_token=access_token, account_id=account_id, timeout=timeout,
     )
+    if (
+        fresh_account.get("balance_version") != fresh_account_before.get("balance_version")
+        or fresh_account.get("balance") != fresh_account_before.get("balance")
+    ):
+        raise DemoExecutionError("Account balance changed during final daily-risk reconciliation.")
     if not fresh_account.get("account_classification_confirmed") or not fresh_account.get("trading_permission_confirmed"):
         raise DemoExecutionError("Broker DEMO classification or FULL_ACCESS permission is no longer confirmed.")
     if fresh_account.get("account_id") != account_id or fresh_account.get("mode") != "DEMO":
@@ -133,17 +155,11 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             raise DemoExecutionError("Account equity changed; regenerate the position size before execution.")
     except (KeyError, TypeError, ValueError):
         raise DemoExecutionError("Candidate equity basis is unavailable.")
-    now = datetime.now(timezone.utc)
-    utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    from_ms = int(utc_start.timestamp() * 1000)
-    to_ms = int(now.timestamp() * 1000)
-    daily_history = fetch_demo_daily_history(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, account_id=account_id,
-        from_timestamp=from_ms, to_timestamp=to_ms, timeout=timeout,
-    )
-    if not daily_history.get("trade_permission_confirmed"):
-        raise DemoExecutionError("Fresh cTrader token trade permission is unconfirmed.")
+    if fresh_account.get("open_positions_count", 999) >= DEFAULT_RISK_LIMITS.max_open_positions:
+        raise DemoExecutionError("Maximum open positions reached before execution.")
+    if any(row.get("symbol_id") == int(candidate["symbol_id"])
+           for row in fresh_account.get("open_positions", [])):
+        raise DemoExecutionError("A position for this symbol appeared before execution.")
     fresh_daily = summarise_daily_loss(
         account_id=account_id,
         deals_response=daily_history["deals"],
