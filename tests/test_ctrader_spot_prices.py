@@ -6,10 +6,10 @@ from ctrader_spot_prices import _merge_spot_quote
 def test_bid_and_ask_can_arrive_in_separate_spot_events():
     bid_event = SimpleNamespace(bid=110000)
     first = _merge_spot_quote(bid_event, 5)
-    assert first is None
+    assert first == {"bid": 1.1}
 
     ask_event = SimpleNamespace(ask=110010)
-    merged = _merge_spot_quote(ask_event, 5, {"bid": 1.1})
+    merged = _merge_spot_quote(ask_event, 5, first)
 
     assert merged == {
         "bid": 1.1,
