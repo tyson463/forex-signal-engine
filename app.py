@@ -24,6 +24,12 @@ from market_features import calculate_features
 from candidate_engine import CandidateError, build_demo_candidate
 from ctrader_historical_data import fetch_demo_historical_candles
 from oauth_security import generate_oauth_state, validate_redirect_uri
+from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order
+from order_ledger import (
+    OrderLedgerError, ensure_order_ledger, reserve_order_intent,
+    transition_order_intent, order_fingerprint,
+)
+from ctrader_session import build_demo_market_order_request
 
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
@@ -582,6 +588,7 @@ def ctrader_demo_candidate(
             "read_only": True,
             "orders_submitted": False,
             "candidate": candidate,
+            "verified_account": verified_account,
             "daily_risk": daily,
             "strategy_execution_enabled": False,
         }
