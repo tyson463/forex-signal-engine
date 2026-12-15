@@ -274,7 +274,6 @@ def build_demo_reconcile_request(account_id: int):
         raise CTraderAuthError("Install the official ctrader-open-api SDK before building reconcile requests.") from exc
     request = ProtoOAReconcileReq()
     request.ctidTraderAccountId = account_id
-    request.returnProtectionOrders = True
     return request
 
 
