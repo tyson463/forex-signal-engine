@@ -1,0 +1,108 @@
+import pytest
+
+from candidate_engine import CandidateError, build_demo_candidate
+
+
+def fixtures():
+    features = {
+        "H4": {"ema50": 1.11, "ema200": 1.10},
+        "H1": {"ema50": 1.11, "ema200": 1.10},
+        "M15": {
+            "ema50": 1.11, "ema200": 1.10, "rsi14": 60,
+            "atr14": 0.002,
+            "market_structure": {"direction": "BULLISH", "recent_high": 1.12, "recent_low": 1.09},
+            "feature_version": "ohlc-features-0.1",
+        },
+    }
+    quote = {
+        "mode": "DEMO", "account_id": 99,
+        "prices": [{
+            "symbol": "EURUSD", "status": "available",
+            "bid": 1.1000, "ask": 1.1001, "event_timestamp": 1_000_000,
+        }],
+    }
+    contract = {
+        "mode": "DEMO", "contract": {
+            "symbol_id": 1, "symbol_name": "EURUSD",
+            "base_asset_id": 1, "quote_asset_id": 2,
+            "pip_position": 4, "min_volume": 1000,
+            "max_volume": 10_000_000, "step_volume": 1000,
+            "short_selling_enabled": True, "trading_mode": 0,
+            "volume_unit": "ctrader_protocol_cents",
+        },
+    }
+    conversion = {
+        "mode": "DEMO", "source_asset_id": 2,
+        "deposit_asset_id": 2, "conversion_rate": 1.0, "quotes": [],
+    }
+    account = {
+        "mode": "DEMO", "account_id": 99, "deposit_asset_id": 2,
+        "account_classification_confirmed": True,
+        "trading_permission_confirmed": True, "daily_loss_status": "VERIFIED",
+        "risk_ready": True, "daily_loss_pct": 0.1,
+        "balance": 10_000, "equity": 10_000,
+        "open_positions_count": 0, "open_positions": [],
+    }
+    return features, quote, contract, conversion, account
+
+
+def test_candidate_engine_builds_a_sized_demo_candidate_without_orders():
+    features, quote, contract, conversion, account = fixtures()
+    result = build_demo_candidate(
+        symbol="EURUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1000,
+    )
+    assert result["candidate"] is True
+    assert result["signal"] == "BUY"
+    assert result["orders_submitted"] is False
+    assert result["volume_protocol_units"] > 0
+    assert result["estimated_stop_loss"] <= result["risk_budget"]
+    assert result["reward_risk_ratio"] >= 2
+
+
+def test_candidate_engine_returns_wait_without_a_confluent_signal():
+    features, quote, contract, conversion, account = fixtures()
+    features["H1"] = {"ema50": 1.09, "ema200": 1.10}
+    result = build_demo_candidate(
+        symbol="EURUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1000,
+    )
+    assert result["candidate"] is False
+    assert result["signal"] == "WAIT"
+    assert result["orders_submitted"] is False
+
+
+def test_candidate_engine_rejects_stale_quote_and_wrong_account():
+    features, quote, contract, conversion, account = fixtures()
+    with pytest.raises(CandidateError, match="stale"):
+        build_demo_candidate(
+            symbol="EURUSD", features_by_timeframe=features,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1100,
+        )
+    features, quote, contract, conversion, account = fixtures()
+    quote["account_id"] = 100
+    with pytest.raises(CandidateError, match="same account"):
+        build_demo_candidate(
+            symbol="EURUSD", features_by_timeframe=features,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1000,
+        )
+
+
+def test_candidate_engine_blocks_duplicate_symbol_position():
+    features, quote, contract, conversion, account = fixtures()
+    account["open_positions"] = [{"symbol_id": 1}]
+    with pytest.raises(CandidateError, match="already exists"):
+        build_demo_candidate(
+            symbol="EURUSD", features_by_timeframe=features,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1000,
+        )
