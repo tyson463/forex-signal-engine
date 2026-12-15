@@ -44,7 +44,7 @@ def summarise_daily_loss(*, account_id, deals_response, cashflow_response,
         if deal_id in seen_deals:
             raise CTraderAuthError("Duplicate deal in daily trading history.")
         seen_deals.add(deal_id)
-        if int(deal.dealStatus) != 2:  # FILLED only
+        if int(deal.dealStatus) not in (2, 3):  # FILLED or PARTIALLY_FILLED executions
             continue
         stamp = int(deal.executionTimestamp)
         if stamp < from_timestamp or stamp > to_timestamp:
