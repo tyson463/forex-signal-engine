@@ -151,3 +151,15 @@ def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
     assert result["stop_loss"] == pytest.approx(149.579)
     assert result["take_profit"] == pytest.approx(150.872)
     assert result["estimated_stop_loss"] <= result["risk_budget"]
+
+
+def test_candidate_engine_rejects_one_stale_side_even_when_other_side_is_fresh():
+    features, quote, contract, conversion, account = fixtures()
+    quote["prices"][0]["bid_timestamp"] = 900_000
+    with pytest.raises(CandidateError, match="bid or ask quote is stale"):
+        build_demo_candidate(
+            symbol="EURUSD", features_by_timeframe=features,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1000,
+        )
