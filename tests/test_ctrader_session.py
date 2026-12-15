@@ -101,3 +101,31 @@ def test_spot_request_builders_reject_invalid_account_ids():
         for account_id in (0, -1, True, "49889986"):
             with pytest.raises(CTraderAuthError):
                 builder(account_id, [1, 2])
+
+
+
+def test_daily_history_requests_are_bounded_and_account_scoped():
+    from ctrader_session import build_daily_cashflow_request, build_daily_deals_request
+
+    deals = build_daily_deals_request(49889986, 1000, 2000)
+    assert deals.ctidTraderAccountId == 49889986
+    assert deals.fromTimestamp == 1000
+    assert deals.toTimestamp == 2000
+    assert deals.maxRows == 1000
+
+    cashflows = build_daily_cashflow_request(49889986, 1000, 2000)
+    assert cashflows.ctidTraderAccountId == 49889986
+    assert cashflows.fromTimestamp == 1000
+    assert cashflows.toTimestamp == 2000
+
+
+def test_daily_history_request_builders_reject_invalid_windows():
+    from ctrader_session import build_daily_cashflow_request, build_daily_deals_request
+
+    for builder in (build_daily_cashflow_request, build_daily_deals_request):
+        with pytest.raises(CTraderAuthError):
+            builder(49889986, 2000, 1000)
+        with pytest.raises(CTraderAuthError):
+            builder(49889986, 1000, 604801001)
+        with pytest.raises(CTraderAuthError):
+            builder(0, 1000, 2000)
