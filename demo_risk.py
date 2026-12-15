@@ -45,9 +45,16 @@ def size_verified_demo_fx_trade(*, contract, conversion_snapshot, account_state,
     commission = contract.get("commission")
     if commission is None:
         raise DemoRiskError("Broker commission metadata is unavailable.")
+    cost_fields = (
+        commission,
+        contract.get("precise_trading_commission_rate"),
+        contract.get("min_commission"),
+        contract.get("precise_min_commission"),
+        contract.get("pnl_conversion_fee_rate"),
+    )
     try:
-        if Decimal(str(commission)) != 0:
-            raise DemoRiskError("Non-zero broker commission is not yet modeled in stop-loss sizing.")
+        if any(value is not None and Decimal(str(value)) != 0 for value in cost_fields):
+            raise DemoRiskError("Broker commission or PnL conversion fee is not modeled in stop-loss sizing.")
     except (InvalidOperation, TypeError, ValueError) as exc:
         raise DemoRiskError("Broker commission metadata is invalid.") from exc
     pair = _normalise_pair(contract.get("symbol_name", ""))
