@@ -160,7 +160,6 @@ def fetch_demo_account_state(
                     trader_req.ctidTraderAccountId = account_id
                     reconcile_req = ProtoOAReconcileReq()
                     reconcile_req.ctidTraderAccountId = account_id
-                    reconcile_req.returnProtectionOrders = False
                     pnl_req = ProtoOAGetPositionUnrealizedPnLReq()
                     pnl_req.ctidTraderAccountId = account_id
                     stage["value"] = "snapshot"
