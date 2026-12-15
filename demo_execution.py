@@ -182,7 +182,8 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
     # Recheck both executable price sides and the account-currency conversion immediately before send.
     spot_snapshot = fetch_demo_spot_prices(
         client_id=client_id, client_secret=client_secret,
-        access_token=access_token, account_id=account_id, timeout=timeout,
+        access_token=access_token, account_id=account_id,
+        symbols=(candidate["symbol"],), timeout=timeout,
     )
     if spot_snapshot.get("mode") != "DEMO" or spot_snapshot.get("account_id") != account_id:
         raise DemoExecutionError("Fresh market quote snapshot is not from the selected DEMO account.")
