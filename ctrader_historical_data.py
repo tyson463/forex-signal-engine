@@ -1,0 +1,155 @@
+"""Read-only historical OHLC retrieval from a verified cTrader DEMO account."""
+from __future__ import annotations
+
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+
+from ctrader_accounts import _get_reactor, discover_authorized_accounts
+from ctrader_auth import CTraderAuthError, select_demo_account
+from ctrader_session import (
+    build_application_auth_request,
+    build_demo_account_auth_request,
+    build_symbols_list_request,
+    build_symbols_by_id_request,
+)
+from ctrader_spot_prices import MAJOR_PAIRS, _normalise_symbol_name
+from ctrader_trendbars import build_trendbars_request, decode_trendbars
+
+
+def fetch_demo_historical_candles(
+    *, client_id: str, client_secret: str, access_token: str,
+    account_id: int, symbol: str, period: str, count: int = 250,
+    timeout: float = 25.0,
+):
+    """Fetch completed historical candles for one major pair; never submits orders."""
+    if not all((client_id, client_secret, access_token)):
+        raise CTraderAuthError("cTrader application credentials and access token are required.")
+    if _normalise_symbol_name(symbol) not in MAJOR_PAIRS:
+        raise CTraderAuthError("Only configured major FX pairs are supported.")
+    if period not in {"M15", "H1", "H4"}:
+        raise CTraderAuthError("Only M15, H1 and H4 candles are supported.")
+    if isinstance(count, bool) or not isinstance(count, int) or not 200 <= count <= 500:
+        raise CTraderAuthError("Candle count must be between 200 and 500.")
+    if timeout <= 0 or timeout > 60:
+        raise CTraderAuthError("Historical-data timeout must be between 0 and 60 seconds.")
+
+    account_result = discover_authorized_accounts(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, timeout=timeout,
+    )
+    accounts = account_result.get("accounts", [])
+    select_demo_account(accounts, account_id)
+    account_auth_request = build_demo_account_auth_request(accounts, account_id, access_token)
+    wanted = _normalise_symbol_name(symbol)
+    reactor = _get_reactor()
+    result = Future()
+
+    def start():
+        from ctrader_open_api import Client, Protobuf, TcpProtocol
+        from ctrader_open_api.endpoints import EndPoints
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+            ProtoOAAccountAuthRes, ProtoOAApplicationAuthRes, ProtoOAErrorRes,
+            ProtoOASymbolsListRes, ProtoOASymbolByIdRes, ProtoOAGetTrendbarsRes,
+        )
+        client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+        stage = {"value": "application_auth"}
+        selected = {"symbol_id": None, "digits": None}
+
+        def finish(value=None, error=None):
+            if result.done():
+                return
+            try:
+                client.stopService()
+            except Exception:
+                pass
+            if error is not None:
+                result.set_exception(error)
+            else:
+                result.set_result(value)
+
+        def on_error(_failure):
+            finish(error=CTraderAuthError("cTrader DEMO historical-data transport failed."))
+
+        def on_connected(_client):
+            client.send(build_application_auth_request(client_id, client_secret)).addErrback(on_error)
+
+        def on_message(_client, message):
+            try:
+                if message.payloadType == ProtoOAErrorRes().payloadType:
+                    finish(error=CTraderAuthError("cTrader rejected the DEMO historical-data request."))
+                    return
+                if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
+                    stage["value"] = "account_auth"
+                    client.send(account_auth_request).addErrback(on_error)
+                    return
+                if stage["value"] == "account_auth" and message.payloadType == ProtoOAAccountAuthRes().payloadType:
+                    stage["value"] = "symbols"
+                    client.send(build_symbols_list_request(account_id)).addErrback(on_error)
+                    return
+                if stage["value"] == "symbols" and message.payloadType == ProtoOASymbolsListRes().payloadType:
+                    response = Protobuf.extract(message)
+                    matches = [
+                        int(item.symbolId) for item in response.symbol
+                        if _normalise_symbol_name(str(getattr(item, "symbolName", "") or "")) == wanted
+                        and int(getattr(item, "symbolId", 0) or 0) > 0
+                    ]
+                    if len(matches) != 1:
+                        finish(error=CTraderAuthError("The requested major pair was not found uniquely in broker symbols."))
+                        return
+                    selected["symbol_id"] = matches[0]
+                    stage["value"] = "metadata"
+                    client.send(build_symbols_by_id_request(account_id, matches)).addErrback(on_error)
+                    return
+                if stage["value"] == "metadata" and message.payloadType == ProtoOASymbolByIdRes().payloadType:
+                    response = Protobuf.extract(message)
+                    rows = [item for item in response.symbol
+                            if int(getattr(item, "symbolId", 0) or 0) == selected["symbol_id"]]
+                    if len(rows) != 1:
+                        finish(error=CTraderAuthError("Broker price precision for the selected pair is unavailable."))
+                        return
+                    digits = int(getattr(rows[0], "digits", -1))
+                    if not 0 <= digits <= 10:
+                        finish(error=CTraderAuthError("Broker returned invalid price precision."))
+                        return
+                    selected["digits"] = digits
+                    stage["value"] = "trendbars"
+                    request = build_trendbars_request(
+                        account_id, selected["symbol_id"], period, count=count
+                    )
+                    client.send(request).addErrback(on_error)
+                    return
+                if stage["value"] == "trendbars" and message.payloadType == ProtoOAGetTrendbarsRes().payloadType:
+                    response = Protobuf.extract(message)
+                    if int(getattr(response, "ctidTraderAccountId", 0)) != account_id:
+                        finish(error=CTraderAuthError("Historical response belongs to a different account."))
+                        return
+                    if int(getattr(response, "period", 0)) != build_trendbars_request(
+                        account_id, selected["symbol_id"], period, count=count
+                    ).period:
+                        finish(error=CTraderAuthError("Historical response timeframe did not match the request."))
+                        return
+                    candles = decode_trendbars(
+                        response, digits=selected["digits"], period=period
+                    )
+                    finish(value={
+                        "mode": "DEMO", "account_id": account_id,
+                        "account_classification_confirmed": True,
+                        "read_only": True, "orders_submitted": False,
+                        "symbol": wanted, "symbol_id": selected["symbol_id"],
+                        "digits": selected["digits"], "timeframe": period,
+                        "requested_count": count, "returned_count": len(candles),
+                        "has_more": bool(getattr(response, "hasMore", False)),
+                        "candles": candles,
+                    })
+            except Exception:
+                finish(error=CTraderAuthError("cTrader returned an unreadable DEMO historical-data response."))
+
+        client.setConnectedCallback(on_connected)
+        client.setMessageReceivedCallback(on_message)
+        client.startService()
+        reactor.callLater(timeout, finish, None, CTraderAuthError("cTrader DEMO historical-data request timed out."))
+
+    reactor.callFromThread(start)
+    try:
+        return result.result(timeout=timeout + 5)
+    except FutureTimeout as exc:
+        raise CTraderAuthError("cTrader DEMO historical-data request timed out.") from exc
