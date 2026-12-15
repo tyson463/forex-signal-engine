@@ -37,7 +37,7 @@ def build_application_auth_request(client_id: str, client_secret: str):
     """Create the application-level handshake request from runtime secrets."""
     if not client_id or not client_secret:
         raise CTraderAuthError("cTrader application credentials are required.")
-    application_req, _, _, _ = _messages()
+    application_req = _messages()[0]
     request = application_req()
     request.clientId = client_id
     request.clientSecret = client_secret
@@ -48,7 +48,7 @@ def build_account_list_request(access_token: str):
     """Request only accounts explicitly granted by the cTrader account owner."""
     if not access_token:
         raise CTraderAuthError("A cTrader access token is required.")
-    _, account_list_req, _, _ = _messages()
+    account_list_req = _messages()[1]
     request = account_list_req()
     request.accessToken = access_token
     return request
@@ -114,7 +114,7 @@ def build_demo_account_auth_request(accounts, account_id: int, access_token: str
     if not access_token:
         raise CTraderAuthError("A cTrader access token is required.")
     selected_id = select_demo_account(accounts, account_id)
-    _, _, account_auth_req, _ = _messages()
+    account_auth_req = _messages()[2]
     request = account_auth_req()
     request.ctidTraderAccountId = selected_id
     request.accessToken = access_token
