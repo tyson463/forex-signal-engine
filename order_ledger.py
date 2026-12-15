@@ -1,0 +1,140 @@
+"""Persistent idempotency ledger for DEMO order execution."""
+from __future__ import annotations
+
+import hashlib
+import json
+
+
+class OrderLedgerError(ValueError):
+    """Raised when an order intent is duplicated or its state is unsafe."""
+
+
+_ALLOWED = {
+    "PREPARED": {"SENT", "ABORTED"},
+    "SENT": {"ACCEPTED", "FILLED_UNVERIFIED", "REJECTED", "PARTIAL", "UNKNOWN"},
+    "ACCEPTED": {"FILLED_UNVERIFIED", "REJECTED", "PARTIAL", "UNKNOWN"},
+    "FILLED_UNVERIFIED": {"PROTECTED", "UNKNOWN"},
+    "PARTIAL": {"CLOSED", "UNKNOWN"},
+    "PROTECTED": {"CLOSED", "UNKNOWN"},
+    "UNKNOWN": set(),
+    "REJECTED": set(),
+    "ABORTED": set(),
+    "CLOSED": set(),
+}
+
+
+def make_signal_key(*, account_id, symbol, side, strategy_version, h4_timestamp, h1_timestamp, m15_timestamp):
+    values = (account_id, symbol, side, strategy_version, h4_timestamp, h1_timestamp, m15_timestamp)
+    if any(value is None or str(value).strip() == "" for value in values):
+        raise OrderLedgerError("A complete signal identity is required for idempotency.")
+    return "|".join(str(value) for value in values)
+
+
+def make_client_order_id(*, account_id, signal_key):
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise OrderLedgerError("A positive DEMO account ID is required.")
+    if not isinstance(signal_key, str) or not signal_key:
+        raise OrderLedgerError("A signal key is required.")
+    digest = hashlib.sha256(f"{account_id}:{signal_key}".encode("utf-8")).hexdigest()
+    return "FSE-" + digest[:44]
+
+
+def order_fingerprint(*, account_id, symbol_id, side, volume, relative_stop_loss,
+                      relative_take_profit, client_order_id):
+    payload = {
+        "account_id": account_id, "symbol_id": symbol_id, "side": side,
+        "volume": volume, "relative_stop_loss": relative_stop_loss,
+        "relative_take_profit": relative_take_profit,
+        "client_order_id": client_order_id,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def transition_allowed(current, target):
+    return target in _ALLOWED.get(current, set())
+
+
+def can_send_order(state):
+    """A network send is permitted only before the first send attempt."""
+    return state == "PREPARED"
+
+
+def ensure_order_ledger(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS demo_order_intents (
+            id BIGSERIAL PRIMARY KEY,
+            account_id BIGINT NOT NULL,
+            signal_key TEXT NOT NULL,
+            client_order_id VARCHAR(50) NOT NULL,
+            request_fingerprint CHAR(64) NOT NULL,
+            state TEXT NOT NULL CHECK (state IN (
+                'PREPARED','SENT','ACCEPTED','FILLED_UNVERIFIED',
+                'PROTECTED','PARTIAL','REJECTED','UNKNOWN','ABORTED','CLOSED'
+            )),
+            order_id BIGINT,
+            position_id BIGINT,
+            result_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (account_id, signal_key),
+            UNIQUE (account_id, client_order_id)
+        )
+    """)
+
+
+def reserve_order_intent(conn, *, account_id, signal_key, client_order_id, request_fingerprint):
+    """Persist PREPARED before network I/O; never silently reuse a changed signal."""
+    ensure_order_ledger(conn)
+    inserted = conn.execute("""
+        INSERT INTO demo_order_intents
+            (account_id, signal_key, client_order_id, request_fingerprint, state)
+        VALUES (%s, %s, %s, %s, 'PREPARED')
+        ON CONFLICT (account_id, signal_key) DO NOTHING
+        RETURNING state, request_fingerprint, client_order_id
+    """, (account_id, signal_key, client_order_id, request_fingerprint)).fetchone()
+    if inserted:
+        return {"created": True, "state": "PREPARED", "client_order_id": client_order_id}
+    existing = conn.execute("""
+        SELECT state, request_fingerprint, client_order_id
+        FROM demo_order_intents
+        WHERE account_id = %s AND signal_key = %s
+        FOR UPDATE
+    """, (account_id, signal_key)).fetchone()
+    if not existing:
+        raise OrderLedgerError("Order intent reservation could not be reconciled.")
+    state, fingerprint, existing_client_id = existing
+    if fingerprint != request_fingerprint or existing_client_id != client_order_id:
+        raise OrderLedgerError("Signal key already exists with a different order request.")
+    return {"created": False, "state": state, "client_order_id": existing_client_id}
+
+
+def transition_order_intent(conn, *, account_id, client_order_id, target_state, details=None):
+    """Apply a legal state transition under row lock; SENT/UNKNOWN are never resent."""
+    row = conn.execute("""
+        SELECT state FROM demo_order_intents
+        WHERE account_id = %s AND client_order_id = %s
+        FOR UPDATE
+    """, (account_id, client_order_id)).fetchone()
+    if not row:
+        raise OrderLedgerError("Order intent does not exist.")
+    current = row[0]
+    if not transition_allowed(current, target_state):
+        raise OrderLedgerError(f"Unsafe order state transition: {current} -> {target_state}.")
+    payload = json.dumps(details or {}, sort_keys=True)
+    conn.execute("""
+        UPDATE demo_order_intents
+        SET state = %s,
+            order_id = COALESCE(%s, order_id),
+            position_id = COALESCE(%s, position_id),
+            result_json = result_json || %s::jsonb,
+            updated_at = NOW()
+        WHERE account_id = %s AND client_order_id = %s
+    """, (
+        target_state,
+        (details or {}).get("order_id"),
+        (details or {}).get("position_id"),
+        payload, account_id, client_order_id,
+    ))
+    return {"previous_state": current, "state": target_state}
