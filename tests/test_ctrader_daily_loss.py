@@ -113,7 +113,7 @@ def test_daily_loss_requires_account_currency_precision():
         summarise_daily_loss(
             account_id=99, deals_response=deals, cashflow_response=cashflow,
             current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
-            money_digits=None, from_timestamp=1000, to_timestamp=2000,
+            money_digits=None, bonus_balances={"manager_bonus": 0, "ib_bonus": 0, "non_withdrawable_bonus": 0}, from_timestamp=1000, to_timestamp=2000,
         )
 
 
