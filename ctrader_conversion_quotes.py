@@ -238,6 +238,6 @@ def fetch_demo_conversion_quotes(
 
     reactor.callFromThread(start)
     try:
-        return result.result(timeout=timeout + 5)
+        return result.result(timeout=max(timeout + 5, 50))
     except FutureTimeout as exc:
         raise CTraderAuthError("DEMO conversion quote request timed out.") from exc
