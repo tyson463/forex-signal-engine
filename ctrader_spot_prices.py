@@ -51,10 +51,15 @@ def _price_from_relative(value, digits: int) -> float:
 def _merge_spot_quote(event, digits: int, previous=None):
     """Merge optional bid/ask fields across spot events for one symbol."""
     quote = dict(previous or {})
+    timestamp = int(event.timestamp) if _has_field(event, "timestamp") else None
     if _has_field(event, "bid"):
         quote["bid"] = _price_from_relative(event.bid, digits)
+        if timestamp is not None:
+            quote["bid_timestamp"] = timestamp
     if _has_field(event, "ask"):
         quote["ask"] = _price_from_relative(event.ask, digits)
+        if timestamp is not None:
+            quote["ask_timestamp"] = timestamp
     if "bid" not in quote or "ask" not in quote:
         return None
     bid, ask = quote["bid"], quote["ask"]
