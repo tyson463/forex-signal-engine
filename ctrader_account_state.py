@@ -18,6 +18,9 @@ def summarise_account_state(trader, reconcile, pnl):
     """Convert broker account, open-position and PnL responses into safe numbers."""
     try:
         account_id = int(trader.ctidTraderAccountId)
+        if not trader.HasField("depositAssetId") or int(trader.depositAssetId) <= 0:
+            raise CTraderAuthError("Account deposit currency is unavailable.")
+        deposit_asset_id = int(trader.depositAssetId)
         if int(reconcile.ctidTraderAccountId) != account_id or int(pnl.ctidTraderAccountId) != account_id:
             raise CTraderAuthError("cTrader account-state responses do not match.")
         if not trader.HasField("moneyDigits"):
@@ -56,6 +59,7 @@ def summarise_account_state(trader, reconcile, pnl):
         return {
             "mode": "DEMO",
             "account_id": account_id,
+            "deposit_asset_id": deposit_asset_id,
             "account_classification_confirmed": True,
             "read_only": True,
             "orders_submitted": False,
