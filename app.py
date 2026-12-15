@@ -20,6 +20,8 @@ from ctrader_account_state import fetch_demo_account_state
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_contract_data import fetch_demo_symbol_contract
+from market_features import calculate_features
+from candidate_engine import CandidateError, build_demo_candidate
 from ctrader_historical_data import fetch_demo_historical_candles
 from oauth_security import generate_oauth_state, validate_redirect_uri
 
@@ -494,3 +496,96 @@ def ctrader_demo_contract(
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="DEMO broker contract metadata could not be verified.") from exc
+
+
+@app.get("/ctrader/candidate")
+def ctrader_demo_candidate(
+    account_id: int = Query(..., gt=0),
+    symbol: str = Query(..., min_length=6, max_length=12),
+    x_start_key: str | None = Header(default=None),
+):
+    """Run a read-only DEMO data/risk pipeline and return a sized candidate, never an order."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        common = {
+            "client_id": _required("CTRADER_CLIENT_ID"),
+            "client_secret": _required("CTRADER_CLIENT_SECRET"),
+            "access_token": access_token,
+            "account_id": account_id,
+        }
+        account = fetch_demo_account_state(**common)
+        if account.get("mode") != "DEMO" or not account.get("account_classification_confirmed"):
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        now = datetime.now(timezone.utc)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        from_ms = int(day_start.timestamp() * 1000)
+        to_ms = int(now.timestamp() * 1000)
+        history = fetch_demo_daily_history(
+            **common, from_timestamp=from_ms, to_timestamp=to_ms,
+        )
+        daily = summarise_daily_loss(
+            account_id=account_id,
+            deals_response=history["deals"],
+            cashflow_response=history["cashflows"],
+            current_balance=account["balance"],
+            current_equity=account["equity"],
+            net_unrealized_pnl=account["net_unrealized_pnl"],
+            money_digits=account["money_digits"],
+            from_timestamp=from_ms,
+            to_timestamp=to_ms,
+        )
+        verified_account = {
+            **account, **daily,
+            "token_trade_permission_confirmed": history.get("trade_permission_confirmed"),
+            "token_permission_scope": history.get("permission_scope"),
+        }
+        contract_response = fetch_demo_symbol_contract(
+            **common, symbol=symbol,
+        )
+        conversion = fetch_demo_conversion_quotes(
+            **common,
+            source_asset_id=contract_response["contract"]["quote_asset_id"],
+            deposit_asset_id=account["deposit_asset_id"],
+        )
+        spot_snapshot = fetch_demo_spot_prices(**common)
+        feature_sets = {}
+        for timeframe in ("H4", "H1", "M15"):
+            history_response = fetch_demo_historical_candles(
+                **common, symbol=symbol, period=timeframe, count=250,
+            )
+            feature_sets[timeframe] = calculate_features(history_response["candles"])
+        candidate = build_demo_candidate(
+            symbol=symbol,
+            features_by_timeframe=feature_sets,
+            quote_snapshot=spot_snapshot,
+            contract_response=contract_response,
+            conversion_snapshot=conversion,
+            account_state=verified_account,
+            now_timestamp=now.timestamp(),
+        )
+        return {
+            "mode": "DEMO",
+            "account_id": account_id,
+            "read_only": True,
+            "orders_submitted": False,
+            "candidate": candidate,
+            "daily_risk": daily,
+            "strategy_execution_enabled": False,
+        }
+    except HTTPException:
+        raise
+    except (CTraderAuthError, CandidateError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="DEMO candidate could not pass complete data and risk verification.") from exc
