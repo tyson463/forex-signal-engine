@@ -219,7 +219,7 @@ def build_demo_market_order_request(*, account_id: int, symbol_id: int, side: st
         else:
             valid = target < entry < stop
             stop_distance, target_distance = stop - entry, entry - target
-        if not valid:
+        if not valid or target_distance < stop_distance * Decimal("2"):
             raise ValueError
         stop_units = stop_distance * Decimal(100000)
         target_units = target_distance * Decimal(100000)
