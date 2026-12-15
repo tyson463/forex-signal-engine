@@ -12,10 +12,7 @@ from ctrader_session import (
     build_symbols_list_request,
 )
 
-MAJOR_PAIRS = (
-    "EURUSD", "GBPUSD", "USDJPY", "USDCHF",
-    "AUDUSD", "USDCAD", "NZDUSD",
-)
+from config import MAJOR_PAIRS, WATCH_SYMBOLS
 
 
 def _normalise_symbol_name(value: str) -> str:
@@ -97,7 +94,7 @@ def fetch_demo_symbols(
                     response = Protobuf.extract(message)
                     available = []
                     matched = []
-                    wanted = set(MAJOR_PAIRS)
+                    wanted = set(WATCH_SYMBOLS)
                     for item in response.symbol:
                         name = str(getattr(item, "symbolName", "") or "")
                         symbol_id = getattr(item, "symbolId", None)
