@@ -47,6 +47,8 @@ def _preflight(*, candidate, account_state, account_id):
         raise DemoExecutionError("A verified DEMO account state is required.")
     if account_state.get("account_id") != account_id:
         raise DemoExecutionError("Candidate and account IDs do not match.")
+    if account_state.get("balance_version") is None:
+        raise DemoExecutionError("Broker balance version is required for consistent daily risk.")
     if not account_state.get("account_classification_confirmed"):
         raise DemoExecutionError("DEMO account classification is unconfirmed.")
     if not account_state.get("trading_permission_confirmed"):
