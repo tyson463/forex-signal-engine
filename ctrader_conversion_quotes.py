@@ -14,6 +14,7 @@ from ctrader_session import (
 )
 from conversion_chain import validate_conversion_chain
 from ctrader_spot_prices import _merge_spot_quote
+from currency_conversion import ConversionQuote, conversion_rate
 
 
 def fetch_demo_conversion_quotes(
@@ -164,10 +165,27 @@ def fetch_demo_conversion_quotes(
                         if any(row["age_seconds"] < -5 or row["age_seconds"] > 30 for row in rows):
                             finish(error=CTraderAuthError("A conversion quote is stale or has an invalid broker timestamp."))
                             return
+                        rate_quotes = [
+                            ConversionQuote(
+                                symbol_id=row["symbol_id"],
+                                base_asset_id=row["base_asset_id"],
+                                quote_asset_id=row["quote_asset_id"],
+                                bid=row["bid"], ask=row["ask"],
+                                age_seconds=row["age_seconds"],
+                            )
+                            for row in rows
+                        ]
+                        rate = conversion_rate(
+                            source_asset_id=source_asset_id,
+                            target_asset_id=deposit_asset_id,
+                            quotes=rate_quotes,
+                            max_quote_age_seconds=30.0,
+                        )
                         finish(value={
                             "mode": "DEMO", "account_id": account_id,
                             "source_asset_id": source_asset_id,
                             "deposit_asset_id": deposit_asset_id,
+                            "conversion_rate": rate,
                             "retrieved_at": datetime.now(timezone.utc).isoformat(),
                             "same_currency": False, "quotes": rows,
                         })
