@@ -28,7 +28,7 @@ def fixtures():
             "pip_position": 4, "min_volume": 1000,
             "max_volume": 10_000_000, "step_volume": 1000,
             "short_selling_enabled": True, "trading_mode": 0,
-            "volume_unit": "ctrader_protocol_cents",
+            "volume_unit": "ctrader_protocol_cents", "commission": 0,
         },
     }
     conversion = {
