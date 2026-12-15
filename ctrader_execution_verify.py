@@ -95,3 +95,51 @@ def verify_demo_execution_event(event, *, account_id, client_order_id,
         "take_profit": target,
         "protection_verified": True,
     }
+
+
+def verify_demo_reconciled_position(position, *, symbol_id, side, requested_volume,
+                                   relative_stop_loss, relative_take_profit,
+                                   price_tolerance=0.00001):
+    """Verify a position found by account reconciliation before treating it as protected.
+
+    Reconciliation responses do not carry the original execution event's order/deal
+    envelope. This validates the open position itself instead of closing every
+    position merely because the event envelope was incomplete.
+    """
+    if int(position.positionStatus) != 1:
+        raise ExecutionVerificationError("Reconciled broker position is not open.")
+    trade = position.tradeData
+    expected_side = 1 if str(side).upper() == "BUY" else 2 if str(side).upper() == "SELL" else 0
+    if not expected_side:
+        raise ExecutionVerificationError("Expected side must be BUY or SELL.")
+    if int(trade.symbolId) != int(symbol_id) or int(trade.tradeSide) != expected_side:
+        raise ExecutionVerificationError("Reconciled position symbol or direction does not match.")
+    if int(trade.volume) != int(requested_volume):
+        raise ExecutionVerificationError("Reconciled position volume does not match the requested volume.")
+    if not all(_has(position, field) for field in ("price", "stopLoss", "takeProfit")):
+        raise ExecutionVerificationError("Reconciled position is missing price or protective stop/target.")
+    entry, stop, target = (float(position.price), float(position.stopLoss), float(position.takeProfit))
+    if not all(isfinite(value) and value > 0 for value in (entry, stop, target)):
+        raise ExecutionVerificationError("Reconciled position contains invalid protection prices.")
+    scale = 100000.0
+    if expected_side == 1:
+        expected_stop = entry - int(relative_stop_loss) / scale
+        expected_target = entry + int(relative_take_profit) / scale
+    else:
+        expected_stop = entry + int(relative_stop_loss) / scale
+        expected_target = entry - int(relative_take_profit) / scale
+    if not isclose(stop, expected_stop, rel_tol=0, abs_tol=price_tolerance):
+        raise ExecutionVerificationError("Reconciled broker stop-loss is missing or incorrect.")
+    if not isclose(target, expected_target, rel_tol=0, abs_tol=price_tolerance):
+        raise ExecutionVerificationError("Reconciled broker take-profit is missing or incorrect.")
+    return {
+        "status": "FILLED_AND_PROTECTED",
+        "orders_submitted": True,
+        "position_id": int(position.positionId),
+        "filled_volume": int(requested_volume),
+        "entry_price": entry,
+        "stop_loss": stop,
+        "take_profit": target,
+        "protection_verified": True,
+        "reconciled_without_execution_envelope": True,
+    }
