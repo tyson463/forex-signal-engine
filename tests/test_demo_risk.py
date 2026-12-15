@@ -5,7 +5,7 @@ from demo_risk import DemoRiskError, size_verified_demo_fx_trade
 
 def inputs():
     contract = {
-        "symbol_id": 1, "symbol_name": "EURUSD", "digits": 5,
+        "symbol_id": 1, "symbol_name": "EURUSD", "digits": 5, "pip_position": 4,
         "base_asset_id": 1, "quote_asset_id": 2,
         "min_volume": 1000, "max_volume": 10_000_000,
         "step_volume": 1000, "short_selling_enabled": True,
