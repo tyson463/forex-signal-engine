@@ -35,7 +35,7 @@ def test_daily_loss_reconciles_realized_unrealized_and_deposits():
     result = summarise_daily_loss(
         account_id=99, deals_response=deals, cashflow_response=cashflow,
         current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
-        money_digits=2, from_timestamp=1000, to_timestamp=2000,
+        money_digits=2, bonus_balances={"manager_bonus": 0, "ib_bonus": 0, "non_withdrawable_bonus": 0}, from_timestamp=1000, to_timestamp=2000,
     )
     assert result["daily_loss_status"] == "VERIFIED"
     assert result["history_complete"] is True
@@ -55,7 +55,7 @@ def test_daily_loss_fails_closed_when_deal_history_is_truncated():
         summarise_daily_loss(
             account_id=99, deals_response=deals, cashflow_response=cashflow,
             current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
-            money_digits=2, from_timestamp=1000, to_timestamp=2000,
+            money_digits=2, bonus_balances={"manager_bonus": 0, "ib_bonus": 0, "non_withdrawable_bonus": 0}, from_timestamp=1000, to_timestamp=2000,
         )
 
 
@@ -66,7 +66,7 @@ def test_daily_loss_rejects_non_cash_deposit_adjustments():
         summarise_daily_loss(
             account_id=99, deals_response=deals, cashflow_response=cashflow,
             current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
-            money_digits=2, from_timestamp=1000, to_timestamp=2000,
+            money_digits=2, bonus_balances={"manager_bonus": 0, "ib_bonus": 0, "non_withdrawable_bonus": 0}, from_timestamp=1000, to_timestamp=2000,
         )
 
 
@@ -77,14 +77,14 @@ def test_daily_loss_rejects_account_mismatch_and_equity_mismatch():
         summarise_daily_loss(
             account_id=99, deals_response=deals, cashflow_response=cashflow,
             current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
-            money_digits=2, from_timestamp=1000, to_timestamp=2000,
+            money_digits=2, bonus_balances={"manager_bonus": 0, "ib_bonus": 0, "non_withdrawable_bonus": 0}, from_timestamp=1000, to_timestamp=2000,
         )
     deals, cashflow = fixtures()
     with pytest.raises(CTraderAuthError, match="do not reconcile"):
         summarise_daily_loss(
             account_id=99, deals_response=deals, cashflow_response=cashflow,
             current_balance=1000, current_equity=990, net_unrealized_pnl=-5,
-            money_digits=2, from_timestamp=1000, to_timestamp=2000,
+            money_digits=2, bonus_balances={"manager_bonus": 0, "ib_bonus": 0, "non_withdrawable_bonus": 0}, from_timestamp=1000, to_timestamp=2000,
         )
 
 
@@ -95,7 +95,7 @@ def test_daily_loss_rejects_out_of_window_duplicate_history_and_missing_precisio
         summarise_daily_loss(
             account_id=99, deals_response=deals, cashflow_response=cashflow,
             current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
-            money_digits=2, from_timestamp=1000, to_timestamp=2000,
+            money_digits=2, bonus_balances={"manager_bonus": 0, "ib_bonus": 0, "non_withdrawable_bonus": 0}, from_timestamp=1000, to_timestamp=2000,
         )
     deals, cashflow = fixtures()
     cashflow.depositWithdraw[0].moneyDigits = None
@@ -103,7 +103,7 @@ def test_daily_loss_rejects_out_of_window_duplicate_history_and_missing_precisio
         summarise_daily_loss(
             account_id=99, deals_response=deals, cashflow_response=cashflow,
             current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
-            money_digits=2, from_timestamp=1000, to_timestamp=2000,
+            money_digits=2, bonus_balances={"manager_bonus": 0, "ib_bonus": 0, "non_withdrawable_bonus": 0}, from_timestamp=1000, to_timestamp=2000,
         )
 
 
@@ -123,6 +123,6 @@ def test_daily_loss_counts_partially_filled_deal_execution():
     result = summarise_daily_loss(
         account_id=99, deals_response=deals, cashflow_response=cashflow,
         current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
-        money_digits=2, from_timestamp=1000, to_timestamp=2000,
+        money_digits=2, bonus_balances={"manager_bonus": 0, "ib_bonus": 0, "non_withdrawable_bonus": 0}, from_timestamp=1000, to_timestamp=2000,
     )
     assert result["realized_pnl"] == -10
