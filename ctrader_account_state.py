@@ -60,6 +60,7 @@ def summarise_account_state(trader, reconcile, pnl):
             "mode": "DEMO",
             "account_id": account_id,
             "deposit_asset_id": deposit_asset_id,
+            "money_digits": int(trader.moneyDigits),
             "account_classification_confirmed": True,
             "read_only": True,
             "orders_submitted": False,
