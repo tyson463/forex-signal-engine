@@ -246,3 +246,47 @@ def build_demo_market_order_request(*, account_id: int, symbol_id: int, side: st
     request.label = "ForexSignalEngine-DEMO"
     request.comment = "DEMO-only automated strategy; protected market order."
     return request
+
+
+def build_demo_close_position_request(*, account_id: int, position_id: int, volume: int):
+    """Build a full/partial position close request scoped to a positive DEMO position."""
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+           for v in (account_id, position_id, volume)):
+        raise CTraderAuthError("DEMO close account, position and volume must be positive integers.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAClosePositionReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official ctrader-open-api SDK before building close requests.") from exc
+    request = ProtoOAClosePositionReq()
+    request.ctidTraderAccountId = account_id
+    request.positionId = position_id
+    request.volume = volume
+    return request
+
+
+def build_demo_reconcile_request(account_id: int):
+    """Request a broker position snapshot including attached protection orders."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise CTraderAuthError("A positive DEMO account ID is required.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAReconcileReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official ctrader-open-api SDK before building reconcile requests.") from exc
+    request = ProtoOAReconcileReq()
+    request.ctidTraderAccountId = account_id
+    request.returnProtectionOrders = True
+    return request
+
+
+def build_demo_order_details_request(*, account_id: int, order_id: int):
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+           for v in (account_id, order_id)):
+        raise CTraderAuthError("DEMO order details account and order IDs must be positive integers.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAOrderDetailsReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official ctrader-open-api SDK before building order details requests.") from exc
+    request = ProtoOAOrderDetailsReq()
+    request.ctidTraderAccountId = account_id
+    request.orderId = order_id
+    return request
