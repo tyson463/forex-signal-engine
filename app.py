@@ -18,6 +18,7 @@ from ctrader_market_data import fetch_demo_symbols
 from ctrader_spot_prices import fetch_demo_spot_prices
 from ctrader_account_state import fetch_demo_account_state
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
+from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_historical_data import fetch_demo_historical_candles
 from oauth_security import generate_oauth_state, validate_redirect_uri
 
@@ -404,3 +405,58 @@ def ctrader_demo_conversion_quotes(
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Read-only DEMO conversion quote retrieval failed.") from exc
+
+
+@app.get("/ctrader/daily-loss")
+def ctrader_demo_daily_loss(
+    account_id: int = Query(..., gt=0),
+    x_start_key: str | None = Header(default=None),
+):
+    """Reconstruct UTC-day drawdown from broker deals, cashflows and current equity."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        common = {
+            "client_id": _required("CTRADER_CLIENT_ID"),
+            "client_secret": _required("CTRADER_CLIENT_SECRET"),
+            "access_token": access_token,
+            "account_id": account_id,
+        }
+        account = fetch_demo_account_state(**common)
+        if account.get("mode") != "DEMO" or not account.get("account_classification_confirmed"):
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        now = datetime.now(timezone.utc)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        from_ms = int(day_start.timestamp() * 1000)
+        to_ms = int(now.timestamp() * 1000)
+        history = fetch_demo_daily_history(
+            **common, from_timestamp=from_ms, to_timestamp=to_ms,
+        )
+        daily = summarise_daily_loss(
+            account_id=account_id,
+            deals_response=history["deals"],
+            cashflow_response=history["cashflows"],
+            current_balance=account["balance"],
+            current_equity=account["equity"],
+            net_unrealized_pnl=account["net_unrealized_pnl"],
+            money_digits=account["money_digits"],
+            from_timestamp=from_ms,
+            to_timestamp=to_ms,
+        )
+        return {"mode": "DEMO", "account_id": account_id, **daily}
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Daily loss is unverified; trading must remain disabled.") from exc
