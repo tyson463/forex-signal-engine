@@ -31,6 +31,10 @@ def summarise_daily_loss(*, account_id, deals_response, cashflow_response,
     """Reconstruct UTC-day trading PnL; unsupported balance movements fail closed."""
     if int(deals_response.ctidTraderAccountId) != account_id or int(cashflow_response.ctidTraderAccountId) != account_id:
         raise CTraderAuthError("Daily history belongs to a different cTrader account.")
+    if isinstance(money_digits, bool) or not isinstance(money_digits, int) or not 0 <= money_digits <= 12:
+        raise CTraderAuthError("Current account currency precision is unavailable.")
+    if isinstance(from_timestamp, bool) or isinstance(to_timestamp, bool) or from_timestamp <= 0 or to_timestamp <= from_timestamp:
+        raise CTraderAuthError("Daily history time window is invalid.")
     if bool(getattr(deals_response, "hasMore", False)):
         raise CTraderAuthError("Daily deal history is truncated; daily loss cannot be verified.")
     realized = Decimal("0")
