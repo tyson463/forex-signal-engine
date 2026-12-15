@@ -31,13 +31,6 @@ def fetch_demo_conversion_quotes(
         raise CTraderAuthError("Conversion asset IDs must be positive integers.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Conversion quote timeout must be between 0 and 60 seconds.")
-    if source_asset_id == deposit_asset_id:
-        return {
-            "mode": "DEMO", "account_id": account_id,
-            "source_asset_id": source_asset_id, "deposit_asset_id": deposit_asset_id,
-            "conversion_rate": 1.0, "quotes": [], "same_currency": True,
-        }
-
     authorised = discover_authorized_accounts(
         client_id=client_id, client_secret=client_secret,
         access_token=access_token, timeout=timeout,
@@ -45,6 +38,12 @@ def fetch_demo_conversion_quotes(
     accounts = authorised.get("accounts", [])
     select_demo_account(accounts, account_id)
     account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
+    if source_asset_id == deposit_asset_id:
+        return {
+            "mode": "DEMO", "account_id": account_id,
+            "source_asset_id": source_asset_id, "deposit_asset_id": deposit_asset_id,
+            "conversion_rate": 1.0, "quotes": [], "same_currency": True,
+        }
     reactor = _get_reactor()
     result = Future()
 
