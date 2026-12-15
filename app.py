@@ -726,19 +726,23 @@ def ctrader_execute_demo_candidate(
                 intent_state="SENT",
             )
         except (DemoExecutionError, CTraderAuthError, RuntimeError, ValueError) as exc:
-            unknown = isinstance(exc, DemoExecutionError) and "unknown" in str(exc).lower()
+            # Preserve the precise, non-secret safety reason for operational diagnosis.
+            reason = str(exc)[:240] or type(exc).__name__
+            logger.warning("DEMO execution blocked for %s: %s", candidate.get("symbol"), reason)
+            unknown = isinstance(exc, DemoExecutionError) and "unknown" in reason.lower()
             target = "UNKNOWN" if unknown else "ABORTED"
             with _connect() as conn:
                 transition_order_intent(
                     conn, account_id=account_id,
                     client_order_id=candidate["client_order_id"],
                     target_state=target,
-                    details={"error": type(exc).__name__},
+                    details={"error": type(exc).__name__, "reason": reason},
                 )
             return {
                 "mode": "DEMO", "status": target,
                 "orders_submitted": unknown,
                 "client_order_id": candidate["client_order_id"],
+                "block_reason": reason,
                 "retry_allowed": False,
             }
 
