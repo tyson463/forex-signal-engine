@@ -94,3 +94,10 @@ def test_spot_request_builders_reject_invalid_symbol_ids():
             builder(49889986, [])
         with pytest.raises(CTraderAuthError):
             builder(49889986, [0])
+
+
+def test_spot_request_builders_reject_invalid_account_ids():
+    for builder in (build_symbols_by_id_request, build_subscribe_spots_request, build_unsubscribe_spots_request):
+        for account_id in (0, -1, True, "49889986"):
+            with pytest.raises(CTraderAuthError):
+                builder(account_id, [1, 2])
