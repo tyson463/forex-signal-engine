@@ -32,7 +32,7 @@ def fixtures():
         },
     }
     conversion = {
-        "mode": "DEMO", "source_asset_id": 2,
+        "mode": "DEMO", "account_id": 99, "source_asset_id": 2,
         "deposit_asset_id": 2, "conversion_rate": 1.0, "quotes": [],
     }
     account = {
