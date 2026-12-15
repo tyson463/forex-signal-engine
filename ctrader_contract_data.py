@@ -126,6 +126,6 @@ def fetch_demo_symbol_contract(*, client_id, client_secret, access_token,
 
     reactor.callFromThread(start)
     try:
-        return result.result(timeout=timeout + 5)
+        return result.result(timeout=max(timeout + 5, 50))
     except FutureTimeout as exc:
         raise CTraderAuthError("DEMO contract metadata request timed out.") from exc
