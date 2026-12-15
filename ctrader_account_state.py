@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
+import logging
 
 from ctrader_accounts import _get_reactor, discover_authorized_accounts
 from ctrader_auth import CTraderAuthError, select_demo_account
 from ctrader_session import build_application_auth_request, build_demo_account_auth_request
+
+logger = logging.getLogger(__name__)
 
 
 def _money(value, digits):
@@ -183,7 +186,8 @@ def fetch_demo_account_state(
                             ))
             except CTraderAuthError as exc:
                 finish(error=exc)
-            except Exception:
+            except Exception as exc:
+                logger.exception("DEMO account-state protobuf handling failed; exception_type=%s", type(exc).__name__)
                 finish(error=CTraderAuthError("cTrader returned an unreadable DEMO account-state response."))
 
         client.setConnectedCallback(on_connected)
