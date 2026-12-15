@@ -37,6 +37,7 @@ def test_order_state_machine_never_retries_after_send_or_unknown():
     assert not can_send_order("UNKNOWN")
     assert transition_allowed("PREPARED", "SENT")
     assert transition_allowed("SENT", "ACCEPTED")
+    assert transition_allowed("SENT", "ABORTED")
     assert transition_allowed("ACCEPTED", "FILLED_UNVERIFIED")
     assert transition_allowed("FILLED_UNVERIFIED", "PROTECTED")
     assert not transition_allowed("UNKNOWN", "SENT")
