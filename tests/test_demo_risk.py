@@ -9,7 +9,7 @@ def inputs():
         "base_asset_id": 1, "quote_asset_id": 2,
         "min_volume": 1000, "max_volume": 10_000_000,
         "step_volume": 1000, "short_selling_enabled": True,
-        "trading_mode": 0, "volume_unit": "ctrader_protocol_cents", "commission": 0,
+        "trading_mode": 0, "volume_unit": "ctrader_protocol_cents", "commission": 0, "precise_trading_commission_rate": 0, "min_commission": 0, "precise_min_commission": 0, "pnl_conversion_fee_rate": 0,
     }
     conversion = {
         "mode": "DEMO", "source_asset_id": 2, "deposit_asset_id": 2,
@@ -93,6 +93,23 @@ def test_sizing_rejects_unknown_or_nonzero_broker_commission():
     contract, conversion, account, kwargs = inputs()
     contract["commission"] = 25
     with pytest.raises(DemoRiskError, match="Non-zero broker commission"):
+        size_verified_demo_fx_trade(
+            contract=contract, conversion_snapshot=conversion,
+            account_state=account, **kwargs,
+        )
+
+
+def test_sizing_rejects_unmodeled_precise_commission_and_conversion_fees():
+    contract, conversion, account, kwargs = inputs()
+    contract["precise_trading_commission_rate"] = 1
+    with pytest.raises(DemoRiskError, match="commission or PnL conversion fee"):
+        size_verified_demo_fx_trade(
+            contract=contract, conversion_snapshot=conversion,
+            account_state=account, **kwargs,
+        )
+    contract, conversion, account, kwargs = inputs()
+    contract["pnl_conversion_fee_rate"] = 1
+    with pytest.raises(DemoRiskError, match="commission or PnL conversion fee"):
         size_verified_demo_fx_trade(
             contract=contract, conversion_snapshot=conversion,
             account_state=account, **kwargs,
