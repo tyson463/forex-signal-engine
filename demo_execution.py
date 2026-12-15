@@ -109,8 +109,8 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         client_id=client_id, client_secret=client_secret,
         access_token=access_token, account_id=account_id, timeout=timeout,
     )
-    if not fresh_account.get("trading_permission_confirmed"):
-        raise DemoExecutionError("Broker account no longer has FULL_ACCESS.")
+    if not fresh_account.get("account_classification_confirmed") or not fresh_account.get("trading_permission_confirmed"):
+        raise DemoExecutionError("Broker DEMO classification or FULL_ACCESS permission is no longer confirmed.")
     if fresh_account.get("open_positions_count", 999) >= DEFAULT_RISK_LIMITS.max_open_positions:
         raise DemoExecutionError("Maximum open positions reached before execution.")
     if any(row.get("symbol_id") == int(candidate["symbol_id"])
