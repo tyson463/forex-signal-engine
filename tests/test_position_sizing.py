@@ -1,7 +1,10 @@
 import pytest
 from decimal import Decimal
 
-from position_sizing import PositionSizingError, calculate_protocol_volume
+from position_sizing import (
+    PositionSizingError, calculate_protocol_volume,
+    calculate_fx_loss_per_protocol_volume_unit,
+)
 
 
 def test_sizes_down_to_broker_step_and_stays_inside_budget():
@@ -45,3 +48,11 @@ def test_rejects_fractional_or_inconsistent_broker_limits():
             risk_budget=50, loss_per_volume_unit="0.001",
             min_volume=100, max_volume=10000, volume_step=30,
         )
+
+
+def test_fx_loss_per_protocol_volume_unit_uses_quote_conversion():
+    loss = calculate_fx_loss_per_protocol_volume_unit(
+        entry_price="1.1000", stop_price="1.0950",
+        quote_to_deposit_rate="0.90",
+    )
+    assert loss == Decimal("0.000045000")
