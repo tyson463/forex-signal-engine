@@ -198,6 +198,6 @@ def fetch_demo_account_state(
 
     reactor.callFromThread(start)
     try:
-        return result.result(timeout=timeout + 5)
+        return result.result(timeout=max(timeout + 5, 50))
     except FutureTimeout as exc:
         raise CTraderAuthError("cTrader DEMO account-state request timed out.") from exc
