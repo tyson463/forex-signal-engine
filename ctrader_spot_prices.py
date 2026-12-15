@@ -164,7 +164,7 @@ def fetch_demo_spot_prices(
 ):
     """Return a bounded read-only snapshot; absent broker fields stay unavailable."""
     selected_symbols = tuple(symbols) if symbols is not None else tuple(MAJOR_PAIRS)
-    if not selected_symbols or any(symbol not in selected_symbols for symbol in selected_symbols):
+    if not selected_symbols or any(symbol not in WATCH_SYMBOLS for symbol in selected_symbols):
         raise CTraderAuthError("Spot snapshot symbols must be selected from the configured DEMO watchlist.")
     if len(set(selected_symbols)) != len(selected_symbols):
         raise CTraderAuthError("Spot snapshot symbols must be unique.")
