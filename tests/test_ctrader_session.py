@@ -168,3 +168,40 @@ def test_demo_market_order_request_rejects_unprotected_or_invalid_orders():
     ):
         with pytest.raises(CTraderAuthError):
             build_demo_market_order_request(**{**valid, **changes})
+
+
+def test_demo_reconcile_close_and_order_details_requests_are_account_scoped():
+    from ctrader_session import (
+        build_demo_close_position_request,
+        build_demo_reconcile_request,
+        build_demo_order_details_request,
+    )
+
+    reconcile = build_demo_reconcile_request(49889986)
+    assert reconcile.ctidTraderAccountId == 49889986
+    assert reconcile.returnProtectionOrders is True
+
+    close = build_demo_close_position_request(
+        account_id=49889986, position_id=1234, volume=10000,
+    )
+    assert close.ctidTraderAccountId == 49889986
+    assert close.positionId == 1234
+    assert close.volume == 10000
+
+    details = build_demo_order_details_request(account_id=49889986, order_id=5678)
+    assert details.ctidTraderAccountId == 49889986
+    assert details.orderId == 5678
+
+
+def test_demo_close_and_reconcile_builders_reject_invalid_identifiers():
+    from ctrader_session import build_demo_close_position_request, build_demo_reconcile_request
+
+    for values in (
+        {"account_id": 0, "position_id": 1, "volume": 100},
+        {"account_id": 1, "position_id": 0, "volume": 100},
+        {"account_id": 1, "position_id": 1, "volume": 0},
+    ):
+        with pytest.raises(CTraderAuthError):
+            build_demo_close_position_request(**values)
+    with pytest.raises(CTraderAuthError):
+        build_demo_reconcile_request(True)
