@@ -611,7 +611,7 @@ def ctrader_demo_candidate(
             )
             feature_sets[timeframe] = calculate_features(history_response["candles"])
         # Fetch the executable quote last so candle retrieval cannot make it appear newer than it is.
-        spot_snapshot = fetch_demo_spot_prices(**common)
+        spot_snapshot = fetch_demo_spot_prices(**common, symbols=(symbol,))
         candidate_now = datetime.now(timezone.utc)
         candidate = build_demo_candidate(
             symbol=symbol,
@@ -826,8 +826,14 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
         # Rotate through one major FX pair per 15-minute tick to stay within provider limits.
         tick_number = int(datetime.now(timezone.utc).timestamp() // 900)
         symbol = MAJOR_PAIRS[tick_number % len(MAJOR_PAIRS)]
+        logger.info("Autonomous DEMO tick evaluating symbol=%s account_classification=DEMO", symbol)
         result = ctrader_execute_demo_candidate(
             account_id=account_id, symbol=symbol, x_start_key=x_start_key,
+        )
+        logger.info(
+            "Autonomous DEMO tick finished symbol=%s status=%s orders_submitted=%s",
+            symbol, result.get("status", "CANDIDATE_EVALUATED"),
+            result.get("orders_submitted", False),
         )
         return {
             "mode": "DEMO",
@@ -840,4 +846,5 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
     except HTTPException:
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        logger.exception("Autonomous DEMO tick failed closed; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Autonomous DEMO tick failed closed.") from exc
