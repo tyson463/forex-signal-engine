@@ -46,6 +46,15 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
     if not isfinite(age) or age < -5 or age > DEFAULT_RISK_LIMITS.max_quote_age_seconds:
         raise CandidateError("Broker quote is stale or timestamp is invalid.")
 
+    freshness_limits = {"H4": 8 * 3600, "H1": 2 * 3600, "M15": 30 * 60}
+    for frame, maximum_age in freshness_limits.items():
+        stamp = features_by_timeframe.get(frame, {}).get("last_timestamp")
+        try:
+            bar_age = now - float(stamp)
+        except (TypeError, ValueError):
+            raise CandidateError(f"{frame} candle timestamp is missing or invalid.")
+        if not isfinite(bar_age) or bar_age < -5 or bar_age > maximum_age:
+            raise CandidateError(f"{frame} completed candle data is stale.")
     analysis = score_multi_timeframe_setup(features_by_timeframe)
     if not analysis["ready_for_risk_review"] or analysis["direction"] not in {"BUY", "SELL"}:
         return {
