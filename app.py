@@ -599,19 +599,20 @@ def ctrader_demo_candidate(
         contract_response = fetch_demo_symbol_contract(
             **common, symbol=symbol,
         )
-        conversion = fetch_demo_conversion_quotes(
-            **common,
-            source_asset_id=contract_response["contract"]["quote_asset_id"],
-            deposit_asset_id=account_after["deposit_asset_id"],
-        )
         feature_sets = {}
         for timeframe in ("H4", "H1", "M15"):
             history_response = fetch_demo_historical_candles(
                 **common, symbol=symbol, period=timeframe, count=250,
             )
             feature_sets[timeframe] = calculate_features(history_response["candles"])
-        # Fetch the executable quote last so candle retrieval cannot make it appear newer than it is.
+        # Fetch both executable and conversion quotes after the slower candle requests.
+        # Conversion quotes must not age while historical data is being downloaded.
         spot_snapshot = fetch_demo_spot_prices(**common, symbols=(symbol,))
+        conversion = fetch_demo_conversion_quotes(
+            **common,
+            source_asset_id=contract_response["contract"]["quote_asset_id"],
+            deposit_asset_id=account_after["deposit_asset_id"],
+        )
         candidate_now = datetime.now(timezone.utc)
         candidate = build_demo_candidate(
             symbol=symbol,
