@@ -22,6 +22,7 @@ from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_contract_data import fetch_demo_symbol_contract
 from market_features import calculate_features
+from multi_timeframe import score_multi_timeframe_setup
 from candidate_engine import CandidateError, build_demo_candidate
 from ctrader_historical_data import fetch_demo_historical_candles
 from oauth_security import generate_oauth_state, validate_redirect_uri
@@ -638,6 +639,89 @@ def ctrader_demo_candidate(
     except (CTraderAuthError, CandidateError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         logger.exception("DEMO candidate verification failed; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="DEMO candidate could not pass complete data and risk verification.") from exc
+
+
+@app.get("/ctrader/gold-analysis")
+def ctrader_demo_gold_analysis(
+    account_id: int = Query(..., gt=0),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read-only XAUUSD DEMO analysis. Gold is deliberately not order-enabled."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        common = {
+            "client_id": _required("CTRADER_CLIENT_ID"),
+            "client_secret": _required("CTRADER_CLIENT_SECRET"),
+            "access_token": access_token,
+            "account_id": account_id,
+        }
+        authorised = discover_authorized_accounts(
+            client_id=common["client_id"],
+            client_secret=common["client_secret"],
+            access_token=access_token,
+        )
+        select_demo_account(authorised.get("accounts", []), account_id)
+        demo = [
+            item for item in authorised.get("accounts", [])
+            if int(item.get("ctidTraderAccountId", 0)) == account_id
+            and item.get("classification_confirmed")
+            and item.get("isLive") is False
+        ]
+        if len(demo) != 1:
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        feature_sets = {}
+        candle_counts = {}
+        for timeframe in ("H4", "H1", "M15"):
+            history_response = fetch_demo_historical_candles(
+                **common, symbol="XAUUSD", period=timeframe, count=250,
+            )
+            candle_counts[timeframe] = history_response["returned_count"]
+            if history_response["returned_count"] < 200:
+                raise HTTPException(status_code=503, detail=f"Insufficient completed XAUUSD {timeframe} candles.")
+            feature_sets[timeframe] = calculate_features(history_response["candles"])
+        spot = fetch_demo_spot_prices(**common, symbols=("XAUUSD",))
+        quote = next((item for item in spot.get("prices", [])
+                      if item.get("symbol") == "XAUUSD"), None)
+        if not quote or quote.get("status") != "available":
+            raise HTTPException(status_code=503, detail="A fresh XAUUSD DEMO bid/ask quote is unavailable.")
+        analysis = score_multi_timeframe_setup(feature_sets)
+        return {
+            "mode": "DEMO",
+            "symbol": "XAUUSD",
+            "account_classification_confirmed": True,
+            "read_only": True,
+            "orders_submitted": False,
+            "execution_enabled": False,
+            "status": "RESEARCH_CANDIDATE" if analysis["ready_for_risk_review"] else "WAIT",
+            "analysis": analysis,
+            "candles": candle_counts,
+            "quote": {
+                "bid": quote["bid"], "ask": quote["ask"],
+                "spread": quote.get("spread"),
+                "bid_timestamp": quote["bid_timestamp"],
+                "ask_timestamp": quote["ask_timestamp"],
+                "digits": quote.get("digits"),
+            },
+            "retrieved_at": spot.get("retrieved_at"),
+        }
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        logger.exception("Read-only XAUUSD DEMO analysis failed; exception_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="XAUUSD DEMO analysis could not verify complete market data.") from exc
 
 
 @app.post("/ctrader/execute-candidate")
