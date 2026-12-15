@@ -33,6 +33,9 @@ def test_account_snapshot_reconciles_balance_equity_and_positions():
     assert result["mode"] == "DEMO"
     assert result["balance"] == 10000.0
     assert result["deposit_asset_id"] == 1
+    assert result["manager_bonus"] == 0
+    assert result["ib_bonus"] == 0
+    assert result["non_withdrawable_bonus"] == 0
     assert result["equity"] == 10012.5
     assert result["open_positions_count"] == 1
     assert result["open_positions"][0]["volume_units"] == 10.0
