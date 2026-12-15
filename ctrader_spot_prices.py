@@ -321,15 +321,13 @@ def fetch_demo_spot_prices(
                     if int(getattr(response, "ctidTraderAccountId", 0)) != account_id:
                         finish(CTraderAuthError("cTrader acknowledged a different DEMO account subscription."))
                         return
-                    acknowledged = sorted(int(value) for value in response.subscribedSymbolId)
+                    # ProtoOASubscribeSpotsRes contains only the account ID;
+                    # the symbol IDs are carried by the request, not echoed in
+                    # the acknowledgement. A matching account ID confirms that
+                    # the requested subscription was queued.
                     diagnostic["subscription_ack_received"] = True
+                    acknowledged = sorted(subscribed_ids)
                     diagnostic["subscribed_symbol_ids"] = acknowledged
-                    expected = sorted(subscribed_ids)
-                    if acknowledged != expected:
-                        logger.error("cTrader spot subscription incomplete: expected=%s acknowledged=%s", expected, acknowledged)
-                        diagnostic["stage"] = "subscription_incomplete"
-                        finish()
-                        return
                     stage["value"] = "spots"
                     diagnostic["stage"] = stage["value"]
                     logger.info("cTrader spot subscription acknowledged for %d DEMO symbols", len(acknowledged))
