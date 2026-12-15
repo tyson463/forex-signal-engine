@@ -16,7 +16,8 @@
 2. Keep `LIVE_TRADING_ENABLED=false`.
 3. Keep `DEMO_AUTONOMOUS_TRADING_ENABLED=false` during initial verification.
 4. In GitHub repository settings, add an Actions repository secret named `OAUTH_START_KEY`. Its value must exactly match the existing Render `OAUTH_START_KEY`. Never put the key in source code, an issue, or a chat message.
-5. Wait for the scheduled workflow or run **DEMO Trading Scheduler** manually. While the Render flag is false, the endpoint returns `DISABLED` and submits no orders.
+5. Add the Actions repository variable `DEMO_SCHEDULER_ENABLED=true` only after the updated service is deployed and its read-only checks pass. Until then, scheduled runs exit without calling Render.
+6. Wait for the scheduled workflow or run **DEMO Trading Scheduler** manually. While the Render flag is false, the endpoint returns `DISABLED` and submits no orders.
 6. Verify the deployed read-only endpoints first:
    - `/health`
    - `/ctrader/credentials/status`
