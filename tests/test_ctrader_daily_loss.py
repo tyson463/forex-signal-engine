@@ -115,3 +115,14 @@ def test_daily_loss_requires_account_currency_precision():
             current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
             money_digits=None, from_timestamp=1000, to_timestamp=2000,
         )
+
+
+def test_daily_loss_counts_partially_filled_deal_execution():
+    deals, cashflow = fixtures()
+    deals.deal[0].dealStatus = 3
+    result = summarise_daily_loss(
+        account_id=99, deals_response=deals, cashflow_response=cashflow,
+        current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
+        money_digits=2, from_timestamp=1000, to_timestamp=2000,
+    )
+    assert result["realized_pnl"] == -10
