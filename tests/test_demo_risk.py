@@ -97,3 +97,20 @@ def test_sizing_rejects_unknown_or_nonzero_broker_commission():
             contract=contract, conversion_snapshot=conversion,
             account_state=account, **kwargs,
         )
+
+
+def test_sizing_rejects_unmodeled_precise_commission_and_conversion_fees():
+    contract, conversion, account, kwargs = inputs()
+    contract["precise_trading_commission_rate"] = 1
+    with pytest.raises(DemoRiskError, match="commission or PnL conversion fee"):
+        size_verified_demo_fx_trade(
+            contract=contract, conversion_snapshot=conversion,
+            account_state=account, **kwargs,
+        )
+    contract, conversion, account, kwargs = inputs()
+    contract["pnl_conversion_fee_rate"] = 1
+    with pytest.raises(DemoRiskError, match="commission or PnL conversion fee"):
+        size_verified_demo_fx_trade(
+            contract=contract, conversion_snapshot=conversion,
+            account_state=account, **kwargs,
+        )
