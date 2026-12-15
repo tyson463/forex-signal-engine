@@ -36,6 +36,8 @@ def size_verified_demo_fx_trade(*, contract, conversion_snapshot, account_state,
         raise DemoRiskError("DEMO account classification is unconfirmed.")
     if not account_state.get("trading_permission_confirmed"):
         raise DemoRiskError("Broker trade permission is not confirmed.")
+    if not account_state.get("token_trade_permission_confirmed"):
+        raise DemoRiskError("cTrader access token does not have confirmed trade scope.")
     if account_state.get("daily_loss_status") != "VERIFIED" or not account_state.get("risk_ready"):
         raise DemoRiskError("Verified daily-loss history is required before sizing.")
     if not isinstance(contract, dict) or contract.get("volume_unit") != "ctrader_protocol_cents":
