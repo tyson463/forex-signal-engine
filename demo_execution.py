@@ -11,7 +11,10 @@ from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_spot_prices import fetch_demo_spot_prices
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_auth import CTraderAuthError, select_demo_account
-from ctrader_execution_verify import (\n    verify_demo_execution_event, verify_demo_reconciled_position,\n    ExecutionVerificationError,\n)
+from ctrader_execution_verify import (
+    verify_demo_execution_event, verify_demo_reconciled_position,
+    ExecutionVerificationError,
+)
 from ctrader_session import (
     build_application_auth_request, build_demo_account_auth_request,
     build_demo_market_order_request, build_demo_close_position_request,
