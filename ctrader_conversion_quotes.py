@@ -4,6 +4,9 @@ from __future__ import annotations
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 import time
+import logging
+
+logger = logging.getLogger(__name__)
 
 from ctrader_accounts import _configure_response_timeout, _get_reactor, discover_authorized_accounts
 from ctrader_auth import CTraderAuthError, select_demo_account
@@ -81,8 +84,14 @@ def fetch_demo_conversion_quotes(
             else:
                 result.set_result(value)
 
-        def fail(_failure):
-            finish(error=CTraderAuthError("Read-only DEMO conversion quote retrieval failed."))
+        def fail(failure):
+            logger.warning(
+                "cTrader DEMO conversion request transport failure stage=%s error=%s",
+                stage["value"], str(getattr(failure, "value", failure))[:180],
+            )
+            finish(error=CTraderAuthError(
+                f"Read-only DEMO conversion request failed at {stage['value']}."
+            ))
 
         def on_connected(_client):
             client.send(build_application_auth_request(client_id, client_secret)).addErrback(fail)
@@ -90,7 +99,17 @@ def fetch_demo_conversion_quotes(
         def on_message(_client, message):
             try:
                 if message.payloadType == ProtoOAErrorRes().payloadType:
-                    finish(error=CTraderAuthError("cTrader rejected the DEMO conversion quote request."))
+                    response = Protobuf.extract(message)
+                    error_code = str(getattr(response, "errorCode", "") or "UNKNOWN")[:80]
+                    description = str(getattr(response, "description", "") or "")[:160]
+                    logger.warning(
+                        "cTrader DEMO conversion request rejected stage=%s code=%s description=%s",
+                        stage["value"], error_code, description,
+                    )
+                    finish(error=CTraderAuthError(
+                        f"cTrader rejected the DEMO conversion request at {stage['value']} "
+                        f"(code={error_code})."
+                    ))
                     return
                 if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
                     stage["value"] = "account_auth"
@@ -204,7 +223,13 @@ def fetch_demo_conversion_quotes(
                             "same_currency": False, "quotes": rows,
                         })
             except Exception as exc:
-                finish(error=CTraderAuthError("cTrader returned invalid conversion-chain data."))
+                logger.exception(
+                    "Invalid cTrader DEMO conversion response stage=%s error_type=%s",
+                    stage["value"], type(exc).__name__,
+                )
+                finish(error=CTraderAuthError(
+                    f"cTrader returned invalid conversion-chain data at {stage['value']}."
+                ))
 
         client.setConnectedCallback(on_connected)
         client.setMessageReceivedCallback(on_message)
