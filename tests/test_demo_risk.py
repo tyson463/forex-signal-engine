@@ -9,7 +9,7 @@ def inputs():
         "base_asset_id": 1, "quote_asset_id": 2,
         "min_volume": 1000, "max_volume": 10_000_000,
         "step_volume": 1000, "short_selling_enabled": True,
-        "trading_mode": 0, "volume_unit": "ctrader_protocol_cents",
+        "trading_mode": 0, "volume_unit": "ctrader_protocol_cents", "commission": 0,
     }
     conversion = {
         "mode": "DEMO", "source_asset_id": 2, "deposit_asset_id": 2,
