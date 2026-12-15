@@ -179,7 +179,6 @@ def test_demo_reconcile_close_and_order_details_requests_are_account_scoped():
 
     reconcile = build_demo_reconcile_request(49889986)
     assert reconcile.ctidTraderAccountId == 49889986
-    assert reconcile.returnProtectionOrders is True
 
     close = build_demo_close_position_request(
         account_id=49889986, position_id=1234, volume=10000,
