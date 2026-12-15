@@ -210,6 +210,12 @@ def fetch_demo_spot_prices(
 
         def snapshot():
             retrieved = datetime.now(timezone.utc).isoformat()
+            logger.info(
+                "cTrader DEMO spot snapshot stage=%s ack=%s events=%s symbols=%s quotes=%s",
+                diagnostic["stage"], diagnostic["subscription_ack_received"],
+                diagnostic["spot_event_count"], diagnostic["spot_event_symbol_ids"],
+                sorted(quotes),
+            )
             rows = []
             for pair in selected_symbols:
                 symbol_id = symbol_names.get(pair, {}).get("symbol_id")
@@ -346,7 +352,11 @@ def fetch_demo_spot_prices(
                     seen_ids = set(diagnostic["spot_event_symbol_ids"])
                     if event_symbol_id and event_symbol_id not in seen_ids:
                         diagnostic["spot_event_symbol_ids"].append(event_symbol_id)
-                    if stage["value"] != "spots":
+                    # Spot events can arrive immediately after the subscribe request,
+                    # including before its acknowledgement. The request has already
+                    # been sent in the subscribe_ack stage, so buffer valid events
+                    # rather than dropping the initial quote and waiting for a change.
+                    if stage["value"] not in {"subscribe_ack", "spots"}:
                         return
                     if int(getattr(event, "ctidTraderAccountId", 0)) != account_id:
                         return
