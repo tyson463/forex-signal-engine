@@ -194,7 +194,7 @@ def fetch_demo_account_state(
         client.setConnectedCallback(on_connected)
         client.setMessageReceivedCallback(on_message)
         client.startService()
-        reactor.callLater(timeout, finish, None, CTraderAuthError("cTrader DEMO account-state request timed out."))
+        reactor.callLater(max(timeout, 45.0), finish, None, CTraderAuthError("cTrader DEMO account-state request timed out."))
 
     reactor.callFromThread(start)
     try:
