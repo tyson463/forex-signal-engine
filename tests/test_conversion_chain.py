@@ -59,9 +59,9 @@ def test_rejects_missing_asset_metadata():
 
 def test_conversion_chain_rejects_asset_cycles():
     symbols = [
-        light(1, "EURUSD", 1, 2),
-        light(2, "USDEUR", 2, 1),
-        light(3, "EURJPY", 1, 3),
+        LightSymbol(1, "EURUSD", 1, 2),
+        LightSymbol(2, "USDEUR", 2, 1),
+        LightSymbol(3, "EURJPY", 1, 3),
     ]
     with pytest.raises(ConversionChainError, match="cycle"):
         validate_conversion_chain(symbols, first_asset_id=1, last_asset_id=3)
