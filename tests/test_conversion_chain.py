@@ -46,3 +46,12 @@ def test_rejects_duplicate_symbol_and_empty_chain():
         validate_conversion_chain([symbol, symbol], first_asset_id=1, last_asset_id=2)
     with pytest.raises(ConversionChainError):
         validate_conversion_chain([], first_asset_id=1, last_asset_id=2)
+
+def test_rejects_missing_asset_metadata():
+    class Incomplete:
+        symbolId = 5
+        symbolName = "EURUSD"
+        baseAssetId = 1
+
+    with pytest.raises(ConversionChainError):
+        validate_conversion_chain([Incomplete()], first_asset_id=1, last_asset_id=2)
