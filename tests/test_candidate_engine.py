@@ -38,7 +38,7 @@ def fixtures():
     account = {
         "mode": "DEMO", "account_id": 99, "deposit_asset_id": 2,
         "account_classification_confirmed": True,
-        "trading_permission_confirmed": True, "daily_loss_status": "VERIFIED",
+        "trading_permission_confirmed": True, "token_trade_permission_confirmed": True, "daily_loss_status": "VERIFIED",
         "risk_ready": True, "daily_loss_pct": 0.1,
         "balance": 10_000, "equity": 10_000,
         "open_positions_count": 0, "open_positions": [],
