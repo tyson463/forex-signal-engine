@@ -15,7 +15,7 @@ def fixtures():
         "take_profit": 1.11,
     }
     account = {
-        "mode": "DEMO", "account_id": 99,
+        "mode": "DEMO", "account_id": 99, "balance_version": 7,
         "account_classification_confirmed": True,
         "trading_permission_confirmed": True,
         "token_trade_permission_confirmed": True,
