@@ -662,7 +662,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
 
     reactor.callFromThread(start)
     try:
-        return result.result(timeout=timeout + 5)
+        return result.result(timeout=max(timeout + 5, 50))
     except FutureTimeout as exc:
         raise DemoExecutionError(
             "Execution result is unknown. Do not retry; reconcile broker orders and positions first."
