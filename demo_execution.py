@@ -53,6 +53,8 @@ def _preflight(*, candidate, account_state, account_id):
         raise DemoExecutionError("Broker account trade permission is unconfirmed.")
     if not account_state.get("token_trade_permission_confirmed"):
         raise DemoExecutionError("cTrader token trade scope is unconfirmed.")
+    if account_state.get("is_limited_risk") or account_state.get("swap_free"):
+        raise DemoExecutionError("Limited-risk or swap-free accounts require unsupported protection/rollover handling.")
     if account_state.get("daily_loss_status") != "VERIFIED" or not account_state.get("risk_ready"):
         raise DemoExecutionError("Daily-loss history is not verified.")
     if float(account_state.get("daily_loss_pct", 100)) >= DEFAULT_RISK_LIMITS.max_daily_loss_pct:
@@ -122,6 +124,8 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         raise DemoExecutionError("Broker DEMO classification or FULL_ACCESS permission is no longer confirmed.")
     if fresh_account.get("account_id") != account_id or fresh_account.get("mode") != "DEMO":
         raise DemoExecutionError("Fresh broker account snapshot does not match the selected DEMO account.")
+    if fresh_account.get("is_limited_risk") or fresh_account.get("swap_free"):
+        raise DemoExecutionError("Fresh broker account has unsupported limited-risk or swap-free settings.")
     try:
         old_equity = float(candidate["account_equity"])
         fresh_equity = float(fresh_account["equity"])
