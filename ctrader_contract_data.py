@@ -10,7 +10,7 @@ from ctrader_session import (
     build_application_auth_request, build_demo_account_auth_request,
     build_symbols_list_request, build_symbols_by_id_request,
 )
-from config import MAJOR_PAIRS
+from config import WATCH_SYMBOLS
 
 
 def _normalise(name):
@@ -21,7 +21,7 @@ def fetch_demo_symbol_contract(*, client_id, client_secret, access_token,
                                account_id, symbol, timeout=20.0):
     """Return matched light/full contract metadata; read-only DEMO only."""
     wanted = _normalise(symbol)
-    if wanted not in {_normalise(pair) for pair in MAJOR_PAIRS}:
+    if wanted not in {_normalise(symbol) for symbol in WATCH_SYMBOLS}:
         raise CTraderAuthError("Only configured major FX pairs are supported.")
     if not all((client_id, client_secret, access_token)):
         raise CTraderAuthError("cTrader application credentials and access token are required.")
