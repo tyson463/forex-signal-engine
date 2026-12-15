@@ -171,8 +171,8 @@ def fetch_demo_conversion_quotes(
                                 "event_timestamp": timestamp, "age_seconds": age,
                             })
                         if any(
-                            row["bid_age_seconds"] < -5 or row["bid_age_seconds"] > 30
-                            or row["ask_age_seconds"] < -5 or row["ask_age_seconds"] > 30
+                            row["bid_age_seconds"] < 0 or row["bid_age_seconds"] > 30
+                            or row["ask_age_seconds"] < 0 or row["ask_age_seconds"] > 30
                             for row in rows
                         ):
                             finish(error=CTraderAuthError("A conversion quote is stale or has an invalid broker timestamp."))
