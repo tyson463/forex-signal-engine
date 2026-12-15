@@ -67,3 +67,18 @@ def test_rejects_inconsistent_volume_step():
     full.minVolume = 101
     with pytest.raises(ContractMetadataError):
         parse_symbol_contract(light, full, expected_symbol_id=1)
+
+
+def test_parses_precise_broker_commission_and_conversion_fee_metadata():
+    light, full = pair()
+    full.commission = 0
+    full.commissionType = 1
+    full.preciseTradingCommissionRate = 0
+    full.minCommission = 0
+    full.preciseMinCommission = 0
+    full.pnlConversionFeeRate = 0
+    result = parse_symbol_contract(light, full, expected_symbol_id=1)
+    assert result["commission"] == 0
+    assert result["commission_type"] == 1
+    assert result["precise_trading_commission_rate"] == 0
+    assert result["pnl_conversion_fee_rate"] == 0
