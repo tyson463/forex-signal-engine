@@ -93,7 +93,7 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
 
     pip_position = int(contract["pip_position"])
     digits = int(contract["digits"])
-    if not 1 <= pip_position <= digits <= 10:
+    if not 2 <= digits <= 10 or not 1 <= pip_position <= digits:
         raise CandidateError("Broker pip precision is invalid.")
     pip_size = 10 ** (-pip_position)
     spread_pips = (ask - bid) / pip_size
@@ -105,9 +105,6 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
     if not all(isfinite(v) and v > 0 for v in (atr, recent_high, recent_low)):
         raise CandidateError("M15 ATR or market structure is invalid.")
 
-    digits = int(contract["digits"])
-    if not 2 <= digits <= 10:
-        raise CandidateError("Broker price precision is invalid.")
     price_step = max(Decimal("0.00001"), Decimal(1).scaleb(-digits))
     entry_d = Decimal(str(entry))
     if analysis["direction"] == "BUY":
