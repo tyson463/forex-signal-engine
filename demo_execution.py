@@ -176,8 +176,10 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
     quote_now = datetime.now(timezone.utc).timestamp()
     try:
         bid, ask = float(price_row["bid"]), float(price_row["ask"])
-        bid_age = quote_now - float(price_row["bid_timestamp"]) / 1000.0
-        ask_age = quote_now - float(price_row["ask_timestamp"]) / 1000.0
+        bid_timestamp = float(price_row["bid_timestamp"])
+        ask_timestamp = float(price_row["ask_timestamp"])
+        bid_age = quote_now - bid_timestamp / 1000.0
+        ask_age = quote_now - ask_timestamp / 1000.0
         pip_position = int(candidate["pip_position"])
         pip_size = 10 ** (-pip_position)
         spread_pips = (ask - bid) / pip_size
@@ -205,6 +207,12 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             raise DemoExecutionError("Fresh account-currency conversion is not verified.")
         if old_rate <= 0 or abs(new_rate / old_rate - 1.0) > 0.001:
             raise DemoExecutionError("Account-currency conversion moved; regenerate position sizing.")
+    send_time = datetime.now(timezone.utc).timestamp()
+    if any(
+        not 0 <= send_time - stamp / 1000.0 <= DEFAULT_RISK_LIMITS.max_quote_age_seconds
+        for stamp in (bid_timestamp, ask_timestamp)
+    ):
+        raise DemoExecutionError("Executable bid/ask expired before order submission.")
     if fresh_account.get("open_positions_count", 999) >= DEFAULT_RISK_LIMITS.max_open_positions:
         raise DemoExecutionError("Maximum open positions reached before execution.")
     if any(row.get("symbol_id") == int(candidate["symbol_id"])
