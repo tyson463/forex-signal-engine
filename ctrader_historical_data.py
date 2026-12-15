@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 
-from ctrader_accounts import _get_reactor, discover_authorized_accounts
+from ctrader_accounts import _configure_response_timeout, _get_reactor, discover_authorized_accounts
 from ctrader_auth import CTraderAuthError, select_demo_account
 from ctrader_session import (
     build_application_auth_request,
@@ -52,6 +52,8 @@ def fetch_demo_historical_candles(
             ProtoOASymbolsListRes, ProtoOASymbolByIdRes, ProtoOAGetTrendbarsRes,
         )
         client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+
+        _configure_response_timeout(client, timeout)
         stage = {"value": "application_auth"}
         selected = {"symbol_id": None, "digits": None}
 
