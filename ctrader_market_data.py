@@ -130,6 +130,6 @@ def fetch_demo_symbols(
 
     reactor.callFromThread(start)
     try:
-        return result.result(timeout=timeout + 5)
+        return result.result(timeout=max(timeout + 5, 50))
     except FutureTimeout as exc:
         raise CTraderAuthError("Read-only demo symbol lookup timed out.") from exc
