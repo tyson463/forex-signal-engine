@@ -6,6 +6,9 @@ from ctrader_session import (
     build_application_auth_request,
     build_demo_account_auth_request,
     build_symbols_list_request,
+    build_symbols_by_id_request,
+    build_subscribe_spots_request,
+    build_unsubscribe_spots_request,
 )
 
 
@@ -68,3 +71,26 @@ def test_symbols_list_request_rejects_invalid_account_ids():
     for value in (0, -1, True, "49889986"):
         with pytest.raises(CTraderAuthError):
             build_symbols_list_request(value)
+
+
+def test_symbol_metadata_and_spot_requests_are_scoped_to_demo_account():
+    metadata = build_symbols_by_id_request(49889986, [1, 2, 4])
+    assert metadata.ctidTraderAccountId == 49889986
+    assert list(metadata.symbolId) == [1, 2, 4]
+
+    subscribe = build_subscribe_spots_request(49889986, [1, 2, 4])
+    assert subscribe.ctidTraderAccountId == 49889986
+    assert list(subscribe.symbolId) == [1, 2, 4]
+    assert subscribe.subscribeToSpotTimestamp is True
+
+    unsubscribe = build_unsubscribe_spots_request(49889986, [1, 2, 4])
+    assert unsubscribe.ctidTraderAccountId == 49889986
+    assert list(unsubscribe.symbolId) == [1, 2, 4]
+
+
+def test_spot_request_builders_reject_invalid_symbol_ids():
+    for builder in (build_symbols_by_id_request, build_subscribe_spots_request, build_unsubscribe_spots_request):
+        with pytest.raises(CTraderAuthError):
+            builder(49889986, [])
+        with pytest.raises(CTraderAuthError):
+            builder(49889986, [0])
