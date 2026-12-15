@@ -265,9 +265,16 @@ def fetch_demo_spot_prices(
                     if len(metadata) != len(ids):
                         finish()
                         return
-                    stage["value"] = "spots"
+                    stage["value"] = "subscribe_ack"
                     subscribed_ids.extend(ids)
                     client.send(build_subscribe_spots_request(account_id, ids)).addErrback(on_error)
+                    return
+                if stage["value"] == "subscribe_ack" and message.payloadType == ProtoOASubscribeSpotsRes().payloadType:
+                    response = Protobuf.extract(message)
+                    if int(getattr(response, "ctidTraderAccountId", 0)) != account_id:
+                        finish(CTraderAuthError("cTrader acknowledged a different DEMO account subscription."))
+                        return
+                    stage["value"] = "spots"
                     return
                 if stage["value"] == "spots" and message.payloadType == ProtoOASpotEvent().payloadType:
                     event = Protobuf.extract(message)
