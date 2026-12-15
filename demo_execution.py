@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from ctrader_accounts import _get_reactor, discover_authorized_accounts
 from ctrader_account_state import fetch_demo_account_state
+from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_auth import CTraderAuthError, select_demo_account
 from ctrader_execution_verify import verify_demo_execution_event, ExecutionVerificationError
 from ctrader_session import (
@@ -114,6 +115,38 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
     )
     if not fresh_account.get("account_classification_confirmed") or not fresh_account.get("trading_permission_confirmed"):
         raise DemoExecutionError("Broker DEMO classification or FULL_ACCESS permission is no longer confirmed.")
+    if fresh_account.get("account_id") != account_id or fresh_account.get("mode") != "DEMO":
+        raise DemoExecutionError("Fresh broker account snapshot does not match the selected DEMO account.")
+    try:
+        old_equity = float(candidate["account_equity"])
+        fresh_equity = float(fresh_account["equity"])
+        if abs(fresh_equity - old_equity) > max(0.01, old_equity * 0.001):
+            raise DemoExecutionError("Account equity changed; regenerate the position size before execution.")
+    except (KeyError, TypeError, ValueError):
+        raise DemoExecutionError("Candidate equity basis is unavailable.")
+    now = datetime.now(timezone.utc)
+    utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    from_ms = int(utc_start.timestamp() * 1000)
+    to_ms = int(now.timestamp() * 1000)
+    daily_history = fetch_demo_daily_history(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, account_id=account_id,
+        from_timestamp=from_ms, to_timestamp=to_ms, timeout=timeout,
+    )
+    if not daily_history.get("trade_permission_confirmed"):
+        raise DemoExecutionError("Fresh cTrader token trade permission is unconfirmed.")
+    fresh_daily = summarise_daily_loss(
+        account_id=account_id,
+        deals_response=daily_history["deals"],
+        cashflow_response=daily_history["cashflows"],
+        current_balance=fresh_account["balance"],
+        current_equity=fresh_account["equity"],
+        net_unrealized_pnl=fresh_account["net_unrealized_pnl"],
+        money_digits=fresh_account["money_digits"],
+        from_timestamp=from_ms, to_timestamp=to_ms,
+    )
+    if fresh_daily["daily_loss_status"] != "VERIFIED" or fresh_daily["daily_loss_pct"] >= DEFAULT_RISK_LIMITS.max_daily_loss_pct:
+        raise DemoExecutionError("Fresh daily-loss verification blocks DEMO execution.")
     if fresh_account.get("open_positions_count", 999) >= DEFAULT_RISK_LIMITS.max_open_positions:
         raise DemoExecutionError("Maximum open positions reached before execution.")
     if any(row.get("symbol_id") == int(candidate["symbol_id"])
