@@ -20,10 +20,7 @@ from ctrader_session import (
     build_unsubscribe_spots_request,
 )
 
-MAJOR_PAIRS = (
-    "EURUSD", "GBPUSD", "USDJPY", "USDCHF",
-    "AUDUSD", "USDCAD", "NZDUSD",
-)
+from config import MAJOR_PAIRS, WATCH_SYMBOLS
 
 
 def _normalise_symbol_name(value: str) -> str:
@@ -131,7 +128,7 @@ def fetch_demo_symbols(
                 elif stage["value"] == "symbols" and message.payloadType == ProtoOASymbolsListRes().payloadType:
                     response = Protobuf.extract(message)
                     matched = []
-                    wanted = set(MAJOR_PAIRS)
+                    wanted = set(WATCH_SYMBOLS)
                     for item in response.symbol:
                         name = str(getattr(item, "symbolName", "") or "")
                         symbol_id = getattr(item, "symbolId", None)
@@ -144,7 +141,7 @@ def fetch_demo_symbols(
                         "orders_submitted": False, "market_prices_available": False,
                         "available_symbol_count": len(response.symbol),
                         "major_pairs_found": matched, "major_pairs_found_count": len(matched),
-                        "major_pairs_missing": [pair for pair in MAJOR_PAIRS if pair not in found],
+                        "major_pairs_missing": [pair for pair in WATCH_SYMBOLS if pair not in found],
                     })
             except Exception:
                 finish(error=CTraderAuthError("cTrader returned an unreadable symbol-list response."))
@@ -209,7 +206,7 @@ def fetch_demo_spot_prices(
         def snapshot():
             retrieved = datetime.now(timezone.utc).isoformat()
             rows = []
-            for pair in MAJOR_PAIRS:
+            for pair in WATCH_SYMBOLS:
                 symbol_id = symbol_names.get(pair, {}).get("symbol_id")
                 quote = quotes.get(symbol_id) if symbol_id is not None else None
                 if quote and all(key in quote for key in ("bid", "ask", "bid_timestamp", "ask_timestamp")):
@@ -285,10 +282,10 @@ def fetch_demo_spot_prices(
                         name = str(getattr(item, "symbolName", "") or "")
                         symbol_id = int(getattr(item, "symbolId", 0) or 0)
                         pair = _normalise_symbol_name(name)
-                        if pair in MAJOR_PAIRS and symbol_id:
+                        if pair in WATCH_SYMBOLS and symbol_id:
                             symbol_names[pair] = {"symbol_id": symbol_id, "symbol_name": name}
-                    ids = [symbol_names[pair]["symbol_id"] for pair in MAJOR_PAIRS if pair in symbol_names]
-                    if len(ids) != len(MAJOR_PAIRS):
+                    ids = [symbol_names[pair]["symbol_id"] for pair in WATCH_SYMBOLS if pair in symbol_names]
+                    if len(ids) != len(WATCH_SYMBOLS):
                         finish()
                         return
                     stage["value"] = "metadata"
@@ -297,7 +294,7 @@ def fetch_demo_spot_prices(
                     return
                 if stage["value"] == "metadata" and message.payloadType == ProtoOASymbolByIdRes().payloadType:
                     response = Protobuf.extract(message)
-                    ids = [symbol_names[pair]["symbol_id"] for pair in MAJOR_PAIRS]
+                    ids = [symbol_names[pair]["symbol_id"] for pair in WATCH_SYMBOLS]
                     # The light-symbol response already maps each requested ID to
                     # its pair. Full symbol metadata is keyed by symbolId; do not
                     # require symbolName to be repeated in this response.
@@ -360,7 +357,7 @@ def fetch_demo_spot_prices(
                     if quote is None:
                         return
                     quotes[symbol_id] = quote
-                    if len(quotes) == len(MAJOR_PAIRS):
+                    if len(quotes) == len(WATCH_SYMBOLS):
                         finish()
             except Exception:
                 logger.exception("Unexpected cTrader market-data response at stage=%s", stage["value"])
