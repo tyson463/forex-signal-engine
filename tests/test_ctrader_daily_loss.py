@@ -126,3 +126,22 @@ def test_daily_loss_counts_partially_filled_deal_execution():
         money_digits=2, bonus_balances={"manager_bonus": 0, "ib_bonus": 0, "non_withdrawable_bonus": 0}, from_timestamp=1000, to_timestamp=2000,
     )
     assert result["realized_pnl"] == -10
+
+
+def test_daily_loss_fails_closed_for_active_or_unknown_bonus_balances():
+    deals, cashflow = fixtures()
+    with pytest.raises(CTraderAuthError, match="bonus balances"):
+        summarise_daily_loss(
+            account_id=99, deals_response=deals, cashflow_response=cashflow,
+            current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
+            money_digits=2,
+            bonus_balances={"manager_bonus": 50, "ib_bonus": 0, "non_withdrawable_bonus": 0},
+            from_timestamp=1000, to_timestamp=2000,
+        )
+    with pytest.raises(CTraderAuthError, match="unavailable"):
+        summarise_daily_loss(
+            account_id=99, deals_response=deals, cashflow_response=cashflow,
+            current_balance=1000, current_equity=995, net_unrealized_pnl=-5,
+            money_digits=2, bonus_balances=None,
+            from_timestamp=1000, to_timestamp=2000,
+        )
