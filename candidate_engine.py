@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from math import isfinite
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 
 from config import DEFAULT_RISK_LIMITS, MAJOR_PAIRS
 from demo_risk import DemoRiskError, size_verified_demo_fx_trade
@@ -80,12 +81,23 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
     if not all(isfinite(v) and v > 0 for v in (atr, recent_high, recent_low)):
         raise CandidateError("M15 ATR or market structure is invalid.")
 
+    digits = int(contract["digits"])
+    if not 2 <= digits <= 10:
+        raise CandidateError("Broker price precision is invalid.")
+    price_step = max(Decimal("0.00001"), Decimal(1).scaleb(-digits))
+    entry_d = Decimal(str(entry))
     if analysis["direction"] == "BUY":
-        stop = min(recent_low - 0.1 * atr, entry - 1.5 * atr)
-        take = entry + 2.0 * (entry - stop)
+        raw_stop = Decimal(str(min(recent_low - 0.1 * atr, entry - 1.5 * atr)))
+        stop = float((raw_stop / price_step).to_integral_value(rounding=ROUND_FLOOR) * price_step)
+        stop_distance = entry_d - Decimal(str(stop))
+        raw_take = entry_d + (stop_distance * Decimal("2"))
+        take = float((raw_take / price_step).to_integral_value(rounding=ROUND_CEILING) * price_step)
     else:
-        stop = max(recent_high + 0.1 * atr, entry + 1.5 * atr)
-        take = entry - 2.0 * (stop - entry)
+        raw_stop = Decimal(str(max(recent_high + 0.1 * atr, entry + 1.5 * atr)))
+        stop = float((raw_stop / price_step).to_integral_value(rounding=ROUND_CEILING) * price_step)
+        stop_distance = Decimal(str(stop)) - entry_d
+        raw_take = entry_d - (stop_distance * Decimal("2"))
+        take = float((raw_take / price_step).to_integral_value(rounding=ROUND_FLOOR) * price_step)
 
     try:
         sizing = size_verified_demo_fx_trade(
