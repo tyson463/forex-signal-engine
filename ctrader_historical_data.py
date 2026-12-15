@@ -153,6 +153,6 @@ def fetch_demo_historical_candles(
 
     reactor.callFromThread(start)
     try:
-        return result.result(timeout=timeout + 5)
+        return result.result(timeout=max(timeout + 5, 50))
     except FutureTimeout as exc:
         raise CTraderAuthError("cTrader DEMO historical-data request timed out.") from exc
