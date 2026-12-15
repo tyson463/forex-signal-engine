@@ -15,7 +15,7 @@ def filled_event():
         clientOrderId="demo-123", orderStatus=2,
         executedVolume=1000, orderId=501,
     )
-    deal = Message(dealStatus=2, filledVolume=1000, dealId=601)
+    deal = Message(dealStatus=2, filledVolume=1000, dealId=601, positionId=701, symbolId=1)
     position = Message(
         positionStatus=1, positionId=701, price=1.1001,
         stopLoss=1.0951, takeProfit=1.1101,
@@ -73,4 +73,18 @@ def test_fill_is_rejected_when_account_or_client_order_id_does_not_match():
     event = filled_event()
     event.order.clientOrderId = "other-order"
     with pytest.raises(ExecutionVerificationError, match="client order ID"):
+        verify_demo_execution_event(event, **kwargs())
+
+
+def test_order_aggregate_volume_allows_multiple_filled_deals():
+    event = filled_event()
+    event.deal.filledVolume = 400
+    result = verify_demo_execution_event(event, **kwargs())
+    assert result["status"] == "FILLED_AND_PROTECTED"
+
+
+def test_fill_is_rejected_when_execution_deal_position_does_not_match():
+    event = filled_event()
+    event.deal.positionId = 999
+    with pytest.raises(ExecutionVerificationError, match="deal and open position"):
         verify_demo_execution_event(event, **kwargs())
