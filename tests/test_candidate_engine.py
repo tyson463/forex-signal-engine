@@ -163,3 +163,19 @@ def test_candidate_engine_rejects_one_stale_side_even_when_other_side_is_fresh()
             conversion_snapshot=conversion, account_state=account,
             now_timestamp=1000,
         )
+
+
+def test_candidate_engine_rejects_conversion_quotes_that_age_during_pipeline():
+    features, quote, contract, conversion, account = fixtures()
+    conversion.update({
+        "same_currency": False,
+        "retrieved_at": "1970-01-01T00:15:00+00:00",
+        "quotes": [{"age_seconds": 10}],
+    })
+    with pytest.raises(CandidateError, match="conversion quotes became stale"):
+        build_demo_candidate(
+            symbol="EURUSD", features_by_timeframe=features,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1000,
+        )
