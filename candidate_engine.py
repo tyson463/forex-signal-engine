@@ -39,13 +39,19 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         raise CandidateError("A complete broker bid/ask quote is unavailable.")
     row = rows[0]
     bid, ask = float(row["bid"]), float(row["ask"])
-    stamp = row.get("event_timestamp")
-    if stamp is None:
-        raise CandidateError("Broker quote timestamp is missing.")
+    bid_stamp = row.get("bid_timestamp")
+    ask_stamp = row.get("ask_timestamp")
+    if bid_stamp is None or ask_stamp is None:
+        raise CandidateError("Broker bid/ask timestamps are incomplete.")
     now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
-    age = now - float(stamp) / 1000.0
-    if not isfinite(age) or age < -5 or age > DEFAULT_RISK_LIMITS.max_quote_age_seconds:
-        raise CandidateError("Broker quote is stale or timestamp is invalid.")
+    bid_age = now - float(bid_stamp) / 1000.0
+    ask_age = now - float(ask_stamp) / 1000.0
+    age = max(bid_age, ask_age)
+    if any(
+        not isfinite(value) or value < -5 or value > DEFAULT_RISK_LIMITS.max_quote_age_seconds
+        for value in (bid_age, ask_age)
+    ):
+        raise CandidateError("Broker bid or ask quote is stale or timestamp is invalid.")
 
     freshness_limits = {"H4": 8 * 3600, "H1": 2 * 3600, "M15": 30 * 60}
     for frame, maximum_age in freshness_limits.items():
@@ -137,6 +143,8 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         "stop_loss": stop,
         "take_profit": take,
         "quote_age_seconds": age,
+        "bid_age_seconds": bid_age,
+        "ask_age_seconds": ask_age,
         "spread_pips": spread_pips,
         "reasons": analysis["reasons"],
         "orders_submitted": False,
