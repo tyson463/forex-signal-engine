@@ -174,7 +174,7 @@ def discover_authorized_accounts(
         client.setConnectedCallback(on_connected)
         client.setMessageReceivedCallback(on_message)
         client.startService()
-        reactor.callLater(timeout, finish, None, CTraderAuthError("cTrader demo account discovery timed out."))
+        reactor.callLater(max(timeout, 45.0), finish, None, CTraderAuthError("cTrader demo account discovery timed out."))
 
     reactor.callFromThread(start)
     try:
