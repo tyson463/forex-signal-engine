@@ -259,11 +259,14 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                             "retry_allowed": False,
                         })
                         return
+                    expected_side = 1 if candidate["side"] == "BUY" else 2
                     matches = [
                         p for p in snapshot.position
                         if int(p.positionStatus) == 1
                         and int(p.tradeData.symbolId) == int(candidate["symbol_id"])
-                        and int(p.tradeData.volume) > 0
+                        and int(p.tradeData.tradeSide) == expected_side
+                        and int(p.tradeData.volume) == int(candidate["volume_protocol_units"])
+                        and getattr(p.tradeData, "label", "") == "ForexSignalEngine-DEMO"
                     ]
                     if len(matches) == 1:
                         emergency_close(matches[0])
@@ -300,7 +303,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                                     "retry_allowed": False,
                                 })
                         return
-                    if stage["value"] != "awaiting_execution":
+                    if stage["value"] not in {"awaiting_execution", "accepted_waiting_fill"}:
                         return
                     if not event.HasField("order"):
                         return
