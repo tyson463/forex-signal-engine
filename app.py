@@ -30,6 +30,8 @@ from order_ledger import (
     transition_order_intent, order_fingerprint,
 )
 from ctrader_session import build_demo_market_order_request
+from ctrader_auth import select_demo_account
+from config import MAJOR_PAIRS
 
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
@@ -737,3 +739,62 @@ def ctrader_execute_demo_candidate(
     except (DemoExecutionError, OrderLedgerError, CTraderAuthError,
             InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=503, detail="DEMO execution was blocked by a safety check.") from exc
+
+
+@app.post("/ctrader/autonomous-tick")
+def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None)):
+    """Scheduled one-pair DEMO scan; disabled unless the explicit Render flag is true."""
+    _require_start_key(x_start_key)
+    if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
+        return {
+            "mode": "DEMO", "status": "DISABLED",
+            "orders_submitted": False, "live_trading_enabled": False,
+        }
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        client_id = _required("CTRADER_CLIENT_ID")
+        client_secret = _required("CTRADER_CLIENT_SECRET")
+        authorised = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token,
+        )
+        if not authorised.get("trade_permission_confirmed"):
+            raise HTTPException(status_code=403, detail="cTrader token trade scope is not confirmed.")
+        demos = [
+            item for item in authorised.get("accounts", [])
+            if item.get("classification_confirmed") and item.get("isLive") is False
+        ]
+        if len(demos) != 1:
+            raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
+        account_id = int(demos[0]["ctidTraderAccountId"])
+        select_demo_account(authorised["accounts"], account_id)
+        # Rotate through one major FX pair per 15-minute tick to stay within provider limits.
+        tick_number = int(datetime.now(timezone.utc).timestamp() // 900)
+        symbol = MAJOR_PAIRS[tick_number % len(MAJOR_PAIRS)]
+        result = ctrader_execute_demo_candidate(
+            account_id=account_id, symbol=symbol, x_start_key=x_start_key,
+        )
+        return {
+            "mode": "DEMO",
+            "tick_number": tick_number,
+            "symbol_scanned": symbol,
+            "account_id": account_id,
+            "live_trading_enabled": False,
+            **result,
+        }
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Autonomous DEMO tick failed closed.") from exc
