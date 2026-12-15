@@ -8,7 +8,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-from ctrader_accounts import _get_reactor, discover_authorized_accounts
+from ctrader_accounts import _configure_response_timeout, _get_reactor, discover_authorized_accounts
 from ctrader_auth import CTraderAuthError, select_demo_account
 from ctrader_session import (
     build_account_list_request,
@@ -95,6 +95,8 @@ def fetch_demo_symbols(
             ProtoOASymbolsListRes,
         )
         client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+
+        _configure_response_timeout(client, timeout)
         stage = {"value": "application_auth"}
 
         def finish(value=None, error=None):
@@ -191,6 +193,8 @@ def fetch_demo_spot_prices(
             ProtoOASpotEvent,
         )
         client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+
+        _configure_response_timeout(client, timeout)
         stage = {"value": "application_auth"}
         metadata = {}
         symbol_names = {}
