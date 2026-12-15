@@ -119,3 +119,33 @@ def test_candidate_engine_rejects_stale_timeframe_features():
             conversion_snapshot=conversion, account_state=account,
             now_timestamp=2800,
         )
+
+
+def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
+    features, quote, contract, conversion, account = fixtures()
+    contract["contract"].update({
+        "symbol_id": 2, "symbol_name": "USDJPY",
+        "base_asset_id": 4, "quote_asset_id": 3,
+        "digits": 3, "pip_position": 2,
+    })
+    quote["prices"][0].update({
+        "symbol": "USDJPY", "bid": 150.000, "ask": 150.010,
+        "event_timestamp": 1_000_000,
+    })
+    conversion.update({"source_asset_id": 3, "deposit_asset_id": 3, "conversion_rate": 1.0})
+    account.update({"deposit_asset_id": 3})
+    features["M15"].update({
+        "atr14": 0.2,
+        "market_structure": {"direction": "BULLISH", "recent_high": 150.4, "recent_low": 149.6},
+    })
+    result = build_demo_candidate(
+        symbol="USDJPY", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1000,
+    )
+    assert result["candidate"] is True
+    assert result["digits"] == 3
+    assert result["stop_loss"] == pytest.approx(149.58)
+    assert result["take_profit"] == pytest.approx(150.87)
+    assert result["estimated_stop_loss"] <= result["risk_budget"]
