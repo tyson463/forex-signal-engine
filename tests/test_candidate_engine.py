@@ -18,7 +18,7 @@ def fixtures():
         "mode": "DEMO", "account_id": 99,
         "prices": [{
             "symbol": "EURUSD", "status": "available",
-            "bid": 1.1000, "ask": 1.1001, "event_timestamp": 1_000_000,
+            "bid": 1.1000, "ask": 1.1001, "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000,
         }],
     }
     contract = {
@@ -112,6 +112,8 @@ def test_candidate_engine_rejects_stale_timeframe_features():
     features, quote, contract, conversion, account = fixtures()
     features["M15"]["last_timestamp"] = 1
     quote["prices"][0]["event_timestamp"] = 2_800_000
+    quote["prices"][0]["bid_timestamp"] = 2_800_000
+    quote["prices"][0]["ask_timestamp"] = 2_800_000
     with pytest.raises(CandidateError, match="M15 completed candle data is stale"):
         build_demo_candidate(
             symbol="EURUSD", features_by_timeframe=features,
@@ -130,7 +132,7 @@ def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
     })
     quote["prices"][0].update({
         "symbol": "USDJPY", "bid": 150.000, "ask": 150.010,
-        "event_timestamp": 1_000_000,
+        "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000,
     })
     conversion.update({"source_asset_id": 3, "deposit_asset_id": 3, "conversion_rate": 1.0})
     account.update({"deposit_asset_id": 3})
