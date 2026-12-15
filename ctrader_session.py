@@ -14,6 +14,9 @@ def _messages():
             ProtoOAApplicationAuthReq,
             ProtoOAGetAccountListByAccessTokenReq,
             ProtoOASymbolsListReq,
+            ProtoOASymbolByIdReq,
+            ProtoOASubscribeSpotsReq,
+            ProtoOAUnsubscribeSpotsReq,
         )
     except ImportError as exc:
         raise CTraderAuthError(
@@ -24,6 +27,9 @@ def _messages():
         ProtoOAGetAccountListByAccessTokenReq,
         ProtoOAAccountAuthReq,
         ProtoOASymbolsListReq,
+        ProtoOASymbolByIdReq,
+        ProtoOASubscribeSpotsReq,
+        ProtoOAUnsubscribeSpotsReq,
     )
 
 
@@ -52,12 +58,56 @@ def build_symbols_list_request(account_id: int):
     """Request broker symbol metadata for an already authenticated demo account."""
     if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
         raise CTraderAuthError("A positive demo account ID is required.")
-    _, _, _, symbols_list_req = _messages()
+    _, _, _, symbols_list_req, _, _, _ = _messages()
     request = symbols_list_req()
     request.ctidTraderAccountId = account_id
     request.includeArchivedSymbols = False
     return request
 
+
+
+def _validated_symbol_ids(symbol_ids):
+    try:
+        ids = tuple(int(value) for value in symbol_ids)
+    except (TypeError, ValueError) as exc:
+        raise CTraderAuthError("Positive symbol IDs are required.") from exc
+    if not ids or any(value <= 0 for value in ids):
+        raise CTraderAuthError("At least one positive symbol ID is required.")
+    return ids
+
+
+def build_symbols_by_id_request(account_id: int, symbol_ids):
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise CTraderAuthError("A positive demo account ID is required.")
+    ids = _validated_symbol_ids(symbol_ids)
+    _, _, _, _, request_type, _, _ = _messages()
+    request = request_type()
+    request.ctidTraderAccountId = account_id
+    request.symbolId.extend(ids)
+    return request
+
+
+def build_subscribe_spots_request(account_id: int, symbol_ids):
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise CTraderAuthError("A positive demo account ID is required.")
+    ids = _validated_symbol_ids(symbol_ids)
+    _, _, _, _, _, request_type, _ = _messages()
+    request = request_type()
+    request.ctidTraderAccountId = account_id
+    request.symbolId.extend(ids)
+    request.subscribeToSpotTimestamp = True
+    return request
+
+
+def build_unsubscribe_spots_request(account_id: int, symbol_ids):
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise CTraderAuthError("A positive demo account ID is required.")
+    ids = _validated_symbol_ids(symbol_ids)
+    _, _, _, _, _, _, request_type = _messages()
+    request = request_type()
+    request.ctidTraderAccountId = account_id
+    request.symbolId.extend(ids)
+    return request
 
 def build_demo_account_auth_request(accounts, account_id: int, access_token: str):
     """Build account auth only after the selected account is proven to be demo."""
