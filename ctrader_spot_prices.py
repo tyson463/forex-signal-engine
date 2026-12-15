@@ -1,0 +1,307 @@
+"""Read-only cTrader DEMO symbol metadata and spot-price snapshots."""
+from __future__ import annotations
+
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+
+from ctrader_accounts import _get_reactor, discover_authorized_accounts
+from ctrader_auth import CTraderAuthError, select_demo_account
+from ctrader_session import (
+    build_account_list_request,
+    build_application_auth_request,
+    build_demo_account_auth_request,
+    build_symbols_list_request,
+    build_symbols_by_id_request,
+    build_subscribe_spots_request,
+    build_unsubscribe_spots_request,
+)
+
+MAJOR_PAIRS = (
+    "EURUSD", "GBPUSD", "USDJPY", "USDCHF",
+    "AUDUSD", "USDCAD", "NZDUSD",
+)
+
+
+def _normalise_symbol_name(value: str) -> str:
+    return "".join(char for char in value.upper() if char.isalpha())
+
+
+def _has_field(message, name: str) -> bool:
+    try:
+        return bool(message.HasField(name))
+    except (AttributeError, ValueError, TypeError):
+        return getattr(message, name, None) not in (None, 0, "")
+
+
+def _price_from_relative(value, digits: int) -> float:
+    if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10:
+        raise CTraderAuthError("Broker returned invalid symbol price precision.")
+    try:
+        price = Decimal(int(value)) / Decimal(100000)
+        quantum = Decimal(1).scaleb(-digits)
+        return float(price.quantize(quantum))
+    except (InvalidOperation, TypeError, ValueError, OverflowError) as exc:
+        raise CTraderAuthError("Broker returned an invalid relative price.") from exc
+
+
+def fetch_demo_symbols(
+    *, client_id: str, client_secret: str, access_token: str,
+    account_id: int, timeout: float = 20.0,
+):
+    """Authenticate a confirmed demo account and return broker symbol IDs only."""
+    if not all((client_id, client_secret, access_token)):
+        raise CTraderAuthError("cTrader application credentials and access token are required.")
+    if timeout <= 0 or timeout > 60:
+        raise CTraderAuthError("Symbol lookup timeout must be between 0 and 60 seconds.")
+    account_result = discover_authorized_accounts(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, timeout=timeout,
+    )
+    accounts = account_result.get("accounts", [])
+    select_demo_account(accounts, account_id)
+    account_auth_request = build_demo_account_auth_request(accounts, account_id, access_token)
+    reactor = _get_reactor()
+    result = Future()
+
+    def start():
+        from ctrader_open_api import Client, Protobuf, TcpProtocol
+        from ctrader_open_api.endpoints import EndPoints
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+            ProtoOAAccountAuthRes, ProtoOAApplicationAuthRes, ProtoOAErrorRes,
+            ProtoOASymbolsListRes,
+        )
+        client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+        stage = {"value": "application_auth"}
+
+        def finish(value=None, error=None):
+            if result.done():
+                return
+            try:
+                client.stopService()
+            except Exception:
+                pass
+            if error is not None:
+                result.set_exception(error)
+            else:
+                result.set_result(value)
+
+        def on_error(_failure):
+            finish(error=CTraderAuthError("Read-only demo symbol request failed."))
+
+        def on_connected(_client):
+            client.send(build_application_auth_request(client_id, client_secret)).addErrback(on_error)
+
+        def on_message(_client, message):
+            try:
+                if message.payloadType == ProtoOAErrorRes().payloadType:
+                    finish(error=CTraderAuthError("cTrader rejected the read-only demo request."))
+                elif stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
+                    stage["value"] = "account_auth"
+                    client.send(account_auth_request).addErrback(on_error)
+                elif stage["value"] == "account_auth" and message.payloadType == ProtoOAAccountAuthRes().payloadType:
+                    stage["value"] = "symbols"
+                    client.send(build_symbols_list_request(account_id)).addErrback(on_error)
+                elif stage["value"] == "symbols" and message.payloadType == ProtoOASymbolsListRes().payloadType:
+                    response = Protobuf.extract(message)
+                    matched = []
+                    wanted = set(MAJOR_PAIRS)
+                    for item in response.symbol:
+                        name = str(getattr(item, "symbolName", "") or "")
+                        symbol_id = getattr(item, "symbolId", None)
+                        if name and symbol_id and _normalise_symbol_name(name) in wanted:
+                            matched.append({"symbol_id": int(symbol_id), "symbol_name": name})
+                    found = {_normalise_symbol_name(item["symbol_name"]) for item in matched}
+                    finish(value={
+                        "mode": "DEMO", "account_id": account_id,
+                        "account_classification_confirmed": True, "read_only": True,
+                        "orders_submitted": False, "market_prices_available": False,
+                        "available_symbol_count": len(response.symbol),
+                        "major_pairs_found": matched, "major_pairs_found_count": len(matched),
+                        "major_pairs_missing": [pair for pair in MAJOR_PAIRS if pair not in found],
+                    })
+            except Exception:
+                finish(error=CTraderAuthError("cTrader returned an unreadable symbol-list response."))
+
+        client.setConnectedCallback(on_connected)
+        client.setMessageReceivedCallback(on_message)
+        client.startService()
+        reactor.callLater(timeout, finish, None, CTraderAuthError("Read-only demo symbol lookup timed out."))
+
+    reactor.callFromThread(start)
+    try:
+        return result.result(timeout=timeout + 5)
+    except FutureTimeout as exc:
+        raise CTraderAuthError("Read-only demo symbol lookup timed out.") from exc
+
+
+def fetch_demo_spot_prices(
+    *, client_id: str, client_secret: str, access_token: str,
+    account_id: int, timeout: float = 15.0,
+):
+    """Return a bounded read-only snapshot; absent broker fields stay unavailable."""
+    if not all((client_id, client_secret, access_token)):
+        raise CTraderAuthError("cTrader application credentials and access token are required.")
+    if timeout <= 0 or timeout > 60:
+        raise CTraderAuthError("Spot snapshot timeout must be between 0 and 60 seconds.")
+    accounts_result = discover_authorized_accounts(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, timeout=timeout,
+    )
+    accounts = accounts_result.get("accounts", [])
+    select_demo_account(accounts, account_id)
+    account_auth_request = build_demo_account_auth_request(accounts, account_id, access_token)
+    reactor = _get_reactor()
+    result = Future()
+
+    def start():
+        from ctrader_open_api import Client, Protobuf, TcpProtocol
+        from ctrader_open_api.endpoints import EndPoints
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+            ProtoOAAccountAuthRes, ProtoOAApplicationAuthRes, ProtoOAErrorRes,
+            ProtoOASymbolsListRes, ProtoOASymbolByIdRes, ProtoOASubscribeSpotsRes,
+            ProtoOASpotEvent,
+        )
+        client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+        stage = {"value": "application_auth"}
+        metadata = {}
+        symbol_names = {}
+        quotes = {}
+        subscribed_ids = []
+
+        def stop_client():
+            try:
+                client.stopService()
+            except Exception:
+                pass
+
+        def snapshot():
+            retrieved = datetime.now(timezone.utc).isoformat()
+            rows = []
+            for pair in MAJOR_PAIRS:
+                symbol_id = symbol_names.get(pair, {}).get("symbol_id")
+                quote = quotes.get(symbol_id) if symbol_id is not None else None
+                if quote:
+                    rows.append({
+                        "symbol": pair, "symbol_id": symbol_id,
+                        "symbol_name": symbol_names[pair]["symbol_name"],
+                        "digits": metadata[symbol_id]["digits"],
+                        **quote, "status": "available",
+                    })
+                else:
+                    rows.append({
+                        "symbol": pair, "symbol_id": symbol_id,
+                        "symbol_name": symbol_names.get(pair, {}).get("symbol_name"),
+                        "digits": metadata.get(symbol_id, {}).get("digits"),
+                        "bid": None, "ask": None, "spread": None,
+                        "event_timestamp": None, "status": "unavailable",
+                    })
+            return {
+                "mode": "DEMO", "account_id": account_id,
+                "account_classification_confirmed": True, "read_only": True,
+                "orders_submitted": False, "retrieved_at": retrieved,
+                "market_prices_available": any(row["status"] == "available" for row in rows),
+                "complete": all(row["status"] == "available" for row in rows),
+                "prices": rows,
+            }
+
+        def finish(error=None):
+            if result.done():
+                return
+            if subscribed_ids:
+                try:
+                    client.send(build_unsubscribe_spots_request(account_id, subscribed_ids))
+                except Exception:
+                    pass
+            stop_client()
+            if error is not None:
+                result.set_exception(error)
+            else:
+                result.set_result(snapshot())
+
+        def on_error(_failure):
+            finish(CTraderAuthError("Read-only DEMO market-data request failed."))
+
+        def on_connected(_client):
+            client.send(build_application_auth_request(client_id, client_secret)).addErrback(on_error)
+
+        def on_message(_client, message):
+            try:
+                if message.payloadType == ProtoOAErrorRes().payloadType:
+                    finish(CTraderAuthError("cTrader rejected the read-only DEMO market-data request."))
+                    return
+                if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
+                    stage["value"] = "account_auth"
+                    client.send(account_auth_request).addErrback(on_error)
+                    return
+                if stage["value"] == "account_auth" and message.payloadType == ProtoOAAccountAuthRes().payloadType:
+                    stage["value"] = "symbols"
+                    client.send(build_symbols_list_request(account_id)).addErrback(on_error)
+                    return
+                if stage["value"] == "symbols" and message.payloadType == ProtoOASymbolsListRes().payloadType:
+                    response = Protobuf.extract(message)
+                    for item in response.symbol:
+                        name = str(getattr(item, "symbolName", "") or "")
+                        symbol_id = int(getattr(item, "symbolId", 0) or 0)
+                        pair = _normalise_symbol_name(name)
+                        if pair in MAJOR_PAIRS and symbol_id:
+                            symbol_names[pair] = {"symbol_id": symbol_id, "symbol_name": name}
+                    ids = [symbol_names[pair]["symbol_id"] for pair in MAJOR_PAIRS if pair in symbol_names]
+                    if len(ids) != len(MAJOR_PAIRS):
+                        finish()
+                        return
+                    stage["value"] = "metadata"
+                    client.send(build_symbols_by_id_request(account_id, ids)).addErrback(on_error)
+                    return
+                if stage["value"] == "metadata" and message.payloadType == ProtoOASymbolByIdRes().payloadType:
+                    response = Protobuf.extract(message)
+                    for item in response.symbol:
+                        symbol_id = int(getattr(item, "symbolId", 0) or 0)
+                        digits = int(getattr(item, "digits", -1))
+                        name = _normalise_symbol_name(str(getattr(item, "symbolName", "") or ""))
+                        if symbol_id and name in MAJOR_PAIRS and 0 <= digits <= 10:
+                            metadata[symbol_id] = {"digits": digits}
+                    ids = [symbol_names[pair]["symbol_id"] for pair in MAJOR_PAIRS]
+                    if len(metadata) != len(ids):
+                        finish()
+                        return
+                    stage["value"] = "spots"
+                    subscribed_ids.extend(ids)
+                    client.send(build_subscribe_spots_request(account_id, ids)).addErrback(on_error)
+                    return
+                if stage["value"] == "spots" and message.payloadType == ProtoOASpotEvent().payloadType:
+                    event = Protobuf.extract(message)
+                    if int(getattr(event, "ctidTraderAccountId", 0)) != account_id:
+                        return
+                    symbol_id = int(getattr(event, "symbolId", 0))
+                    if symbol_id not in metadata:
+                        return
+                    if not (_has_field(event, "bid") and _has_field(event, "ask")):
+                        return
+                    bid = _price_from_relative(event.bid, metadata[symbol_id]["digits"])
+                    ask = _price_from_relative(event.ask, metadata[symbol_id]["digits"])
+                    if bid <= 0 or ask <= 0 or ask < bid:
+                        return
+                    pair = next((p for p, item in symbol_names.items() if item["symbol_id"] == symbol_id), None)
+                    if not pair:
+                        return
+                    quotes[symbol_id] = {
+                        "bid": bid, "ask": ask,
+                        "spread": round(ask - bid, metadata[symbol_id]["digits"]),
+                        "event_timestamp": int(event.timestamp) if _has_field(event, "timestamp") else None,
+                    }
+                    if len(quotes) == len(MAJOR_PAIRS):
+                        finish()
+            except Exception:
+                finish(CTraderAuthError("cTrader returned an unreadable DEMO market-data response."))
+
+        client.setConnectedCallback(on_connected)
+        client.setMessageReceivedCallback(on_message)
+        client.startService()
+        reactor.callLater(timeout, finish)
+
+    reactor.callFromThread(start)
+    try:
+        return result.result(timeout=timeout + 5)
+    except FutureTimeout as exc:
+        raise CTraderAuthError("Read-only DEMO spot snapshot timed out.") from exc
