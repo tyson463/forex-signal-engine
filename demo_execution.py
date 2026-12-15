@@ -15,7 +15,7 @@ from ctrader_execution_verify import verify_demo_execution_event, ExecutionVerif
 from ctrader_session import (
     build_application_auth_request, build_demo_account_auth_request,
     build_demo_market_order_request, build_demo_close_position_request,
-    build_demo_reconcile_request,
+    build_demo_reconcile_request, build_demo_cancel_order_request,
 )
 from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
 
@@ -277,7 +277,14 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             result.set_result(value)
 
         def fail_transport(_failure):
-            if stage["value"] == "emergency_close":
+            if stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
+                finish({
+                    "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                    "orders_submitted": True,
+                    "requires_manual_intervention": True,
+                    "retry_allowed": False,
+                })
+            elif stage["value"] == "emergency_close":
                 finish({
                     "status": "EMERGENCY_CLOSE_UNCONFIRMED",
                     "orders_submitted": True,
@@ -328,6 +335,24 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                     "retry_allowed": False,
                 })
 
+        def cancel_partial_remainder():
+            if known_order["id"] is None:
+                finish({
+                    "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                    "orders_submitted": True,
+                    "requires_manual_intervention": True,
+                    "retry_allowed": False,
+                })
+                return
+            stage["value"] = "cancel_partial"
+            client.send(build_demo_cancel_order_request(
+                account_id=account_id, order_id=known_order["id"],
+            )).addErrback(fail_transport)
+
+        def reconcile_after_partial_cancel():
+            stage["value"] = "reconcile_after_partial_cancel"
+            client.send(build_demo_reconcile_request(account_id)).addErrback(fail_transport)
+
         def reconcile_for_close():
             stage["value"] = "reconcile_after_fill"
             client.send(build_demo_reconcile_request(account_id)).addErrback(fail_transport)
@@ -342,7 +367,14 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         def on_message(_client, message):
             try:
                 if message.payloadType == ProtoOAErrorRes().payloadType:
-                    if stage["value"] == "emergency_close":
+                    if stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
+                        finish({
+                            "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                            "orders_submitted": True,
+                            "requires_manual_intervention": True,
+                            "retry_allowed": False,
+                        })
+                    elif stage["value"] == "emergency_close":
                         finish({
                             "status": "EMERGENCY_CLOSE_UNCONFIRMED",
                             "orders_submitted": True,
@@ -379,7 +411,15 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                         return
                     if stage["value"] != "emergency_close" and known_order["id"] is not None and error.HasField("orderId") and int(error.orderId) != known_order["id"]:
                         return
-                    if stage["value"] == "emergency_close":
+                    if stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
+                        finish({
+                            "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                            "orders_submitted": True,
+                            "requires_manual_intervention": True,
+                            "broker_error": str(getattr(error, "errorCode", "unknown")),
+                            "retry_allowed": False,
+                        })
+                    elif stage["value"] == "emergency_close":
                         finish({
                             "status": "EMERGENCY_CLOSE_UNCONFIRMED",
                             "orders_submitted": True,
@@ -393,6 +433,43 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                             "status": "REJECTED",
                             "orders_submitted": True,
                             "broker_error": str(getattr(error, "errorCode", "unknown")),
+                            "retry_allowed": False,
+                        })
+                    return
+                if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile_after_partial_cancel":
+                    snapshot = Protobuf.extract(message)
+                    if int(snapshot.ctidTraderAccountId) != account_id:
+                        finish({
+                            "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                            "orders_submitted": True,
+                            "requires_manual_intervention": True,
+                            "retry_allowed": False,
+                        })
+                        return
+                    expected_side = 1 if candidate["side"] == "BUY" else 2
+                    matches = [
+                        p for p in snapshot.position
+                        if int(p.positionStatus) == 1
+                        and int(p.tradeData.symbolId) == int(candidate["symbol_id"])
+                        and int(p.tradeData.tradeSide) == expected_side
+                        and 0 < int(p.tradeData.volume) <= int(candidate["volume_protocol_units"])
+                        and getattr(p.tradeData, "label", "") == "ForexSignalEngine-DEMO"
+                    ]
+                    if len(matches) == 1:
+                        emergency_close(matches[0])
+                    elif not matches:
+                        finish({
+                            "status": "PARTIAL_CANCELLED_NO_POSITION",
+                            "orders_submitted": True,
+                            "protection_verified": False,
+                            "retry_allowed": False,
+                        })
+                    else:
+                        finish({
+                            "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                            "orders_submitted": True,
+                            "matching_positions": len(matches),
+                            "requires_manual_intervention": True,
                             "retry_allowed": False,
                         })
                     return
@@ -463,6 +540,44 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                     if int(event.ctidTraderAccountId) != account_id:
                         return
                     execution_type = int(event.executionType)
+                    if stage["value"] == "cancel_partial":
+                        if not event.HasField("order"):
+                            return
+                        cancel_order = event.order
+                        if (
+                            not cancel_order.HasField("clientOrderId")
+                            or cancel_order.clientOrderId != candidate["client_order_id"]
+                        ):
+                            return
+                        if execution_type == 5:
+                            reconcile_after_partial_cancel()
+                        elif execution_type == 3:
+                            try:
+                                verified = verify_demo_execution_event(
+                                    event,
+                                    account_id=account_id,
+                                    client_order_id=candidate["client_order_id"],
+                                    symbol_id=int(candidate["symbol_id"]),
+                                    side=candidate["side"],
+                                    requested_volume=int(candidate["volume_protocol_units"]),
+                                    relative_stop_loss=int(request.relativeStopLoss),
+                                    relative_take_profit=int(request.relativeTakeProfit),
+                                    price_tolerance=(0.5 * (10 ** -int(candidate["digits"]))) + 1e-8,
+                                )
+                                finish(verified)
+                            except ExecutionVerificationError:
+                                if event.HasField("position"):
+                                    emergency_close(event.position)
+                                else:
+                                    reconcile_for_close()
+                        elif execution_type in (7, 8):
+                            finish({
+                                "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                                "orders_submitted": True,
+                                "requires_manual_intervention": True,
+                                "retry_allowed": False,
+                            })
+                        return
                     if stage["value"] == "emergency_close":
                         if event.HasField("position") and int(event.position.positionId) == close_position["id"]:
                             if int(event.position.positionStatus) == 2:
@@ -498,10 +613,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                         finish({"status": "REJECTED", "orders_submitted": True, "retry_allowed": False})
                         return
                     if execution_type == 11:
-                        if event.HasField("position"):
-                            emergency_close(event.position)
-                        else:
-                            reconcile_for_close()
+                        cancel_partial_remainder()
                         return
                     if execution_type == 3:
                         try:
