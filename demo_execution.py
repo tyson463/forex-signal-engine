@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from ctrader_accounts import _get_reactor, discover_authorized_accounts
 from ctrader_account_state import fetch_demo_account_state
 from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
+from ctrader_spot_prices import fetch_demo_spot_prices
+from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_auth import CTraderAuthError, select_demo_account
 from ctrader_execution_verify import verify_demo_execution_event, ExecutionVerificationError
 from ctrader_session import (
@@ -63,6 +65,9 @@ def _preflight(*, candidate, account_state, account_id):
     digits = candidate.get("digits")
     if isinstance(digits, bool) or not isinstance(digits, int) or not 2 <= digits <= 10:
         raise DemoExecutionError("Candidate broker price precision is missing.")
+    pip_position = candidate.get("pip_position")
+    if isinstance(pip_position, bool) or not isinstance(pip_position, int) or not 1 <= pip_position <= digits:
+        raise DemoExecutionError("Candidate broker pip precision is invalid.")
     if any(int(row.get("symbol_id", 0)) == symbol_id for row in account_state.get("open_positions", [])):
         raise DemoExecutionError("An open position already exists for this symbol.")
     as_of = account_state.get("as_of_utc")
@@ -152,6 +157,54 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
     )
     if fresh_daily["daily_loss_status"] != "VERIFIED" or fresh_daily["daily_loss_pct"] >= DEFAULT_RISK_LIMITS.max_daily_loss_pct:
         raise DemoExecutionError("Fresh daily-loss verification blocks DEMO execution.")
+    # Recheck both executable price sides and the account-currency conversion immediately before send.
+    spot_snapshot = fetch_demo_spot_prices(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, account_id=account_id, timeout=timeout,
+    )
+    if spot_snapshot.get("mode") != "DEMO" or spot_snapshot.get("account_id") != account_id:
+        raise DemoExecutionError("Fresh market quote snapshot is not from the selected DEMO account.")
+    symbol_key = "".join(ch for ch in str(candidate["symbol"]).upper() if ch.isalpha())
+    price_rows = [
+        item for item in spot_snapshot.get("prices", [])
+        if "".join(ch for ch in str(item.get("symbol", "")).upper() if ch.isalpha()) == symbol_key
+        and item.get("status") == "available"
+    ]
+    if len(price_rows) != 1:
+        raise DemoExecutionError("Fresh executable bid/ask is unavailable.")
+    price_row = price_rows[0]
+    quote_now = datetime.now(timezone.utc).timestamp()
+    try:
+        bid, ask = float(price_row["bid"]), float(price_row["ask"])
+        bid_age = quote_now - float(price_row["bid_timestamp"]) / 1000.0
+        ask_age = quote_now - float(price_row["ask_timestamp"]) / 1000.0
+        pip_position = int(candidate["pip_position"])
+        pip_size = 10 ** (-pip_position)
+        spread_pips = (ask - bid) / pip_size
+        current_entry = ask if candidate["side"] == "BUY" else bid
+        deviation_pips = abs(current_entry - float(candidate["entry_price"])) / pip_size
+    except (KeyError, TypeError, ValueError, ZeroDivisionError) as exc:
+        raise DemoExecutionError("Fresh executable quote fields are incomplete.") from exc
+    if any(not 0 <= age <= DEFAULT_RISK_LIMITS.max_quote_age_seconds for age in (bid_age, ask_age)):
+        raise DemoExecutionError("Fresh executable bid or ask is stale.")
+    if spread_pips > DEFAULT_RISK_LIMITS.max_spread_pips:
+        raise DemoExecutionError("Fresh executable spread exceeds the configured limit.")
+    if deviation_pips > 1.0:
+        raise DemoExecutionError("Price moved more than one pip; regenerate the candidate and sizing.")
+    if int(candidate["quote_asset_id"]) != int(candidate["deposit_asset_id"]):
+        fresh_conversion = fetch_demo_conversion_quotes(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            source_asset_id=int(candidate["quote_asset_id"]),
+            deposit_asset_id=int(candidate["deposit_asset_id"]),
+            timeout=timeout,
+        )
+        old_rate = float(candidate["conversion_rate"])
+        new_rate = float(fresh_conversion["conversion_rate"])
+        if fresh_conversion.get("mode") != "DEMO" or fresh_conversion.get("account_id") != account_id:
+            raise DemoExecutionError("Fresh account-currency conversion is not verified.")
+        if old_rate <= 0 or abs(new_rate / old_rate - 1.0) > 0.001:
+            raise DemoExecutionError("Account-currency conversion moved; regenerate position sizing.")
     if fresh_account.get("open_positions_count", 999) >= DEFAULT_RISK_LIMITS.max_open_positions:
         raise DemoExecutionError("Maximum open positions reached before execution.")
     if any(row.get("symbol_id") == int(candidate["symbol_id"])
