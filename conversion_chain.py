@@ -19,6 +19,7 @@ def validate_conversion_chain(symbols, *, first_asset_id: int, last_asset_id: in
     current = first_asset_id
     result = []
     seen_ids = set()
+    seen_assets = {first_asset_id}
     for symbol in symbols:
         try:
             symbol_id = int(symbol.symbolId)
@@ -48,6 +49,9 @@ def validate_conversion_chain(symbols, *, first_asset_id: int, last_asset_id: in
             "direction": direction,
         })
         current = next_asset
+        if current in seen_assets and current != last_asset_id:
+            raise ConversionChainError("cTrader conversion chain contains an asset cycle.")
+        seen_assets.add(current)
     if current != last_asset_id:
         raise ConversionChainError("cTrader conversion chain does not reach the requested deposit asset.")
     return result
