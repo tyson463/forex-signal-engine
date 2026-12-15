@@ -106,3 +106,15 @@ def test_candidate_engine_blocks_duplicate_symbol_position():
             conversion_snapshot=conversion, account_state=account,
             now_timestamp=1000,
         )
+
+
+def test_candidate_engine_rejects_stale_timeframe_features():
+    features, quote, contract, conversion, account = fixtures()
+    features["M15"]["last_timestamp"] = 1
+    with pytest.raises(CandidateError, match="M15 completed candle data is stale"):
+        build_demo_candidate(
+            symbol="EURUSD", features_by_timeframe=features,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1000,
+        )
