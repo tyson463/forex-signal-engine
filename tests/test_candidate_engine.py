@@ -5,13 +5,13 @@ from candidate_engine import CandidateError, build_demo_candidate
 
 def fixtures():
     features = {
-        "H4": {"ema50": 1.11, "ema200": 1.10},
-        "H1": {"ema50": 1.11, "ema200": 1.10},
+        "H4": {"ema50": 1.11, "ema200": 1.10, "last_timestamp": 100},
+        "H1": {"ema50": 1.11, "ema200": 1.10, "last_timestamp": 200},
         "M15": {
             "ema50": 1.11, "ema200": 1.10, "rsi14": 60,
             "atr14": 0.002,
             "market_structure": {"direction": "BULLISH", "recent_high": 1.12, "recent_low": 1.09},
-            "feature_version": "ohlc-features-0.1",
+            "feature_version": "ohlc-features-0.1", "last_timestamp": 300,
         },
     }
     quote = {
