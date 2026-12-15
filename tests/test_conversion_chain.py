@@ -55,3 +55,13 @@ def test_rejects_missing_asset_metadata():
 
     with pytest.raises(ConversionChainError):
         validate_conversion_chain([Incomplete()], first_asset_id=1, last_asset_id=2)
+
+
+def test_conversion_chain_rejects_asset_cycles():
+    symbols = [
+        LightSymbol(1, "EURUSD", 1, 2),
+        LightSymbol(2, "USDEUR", 2, 1),
+        LightSymbol(3, "EURJPY", 1, 3),
+    ]
+    with pytest.raises(ConversionChainError, match="cycle"):
+        validate_conversion_chain(symbols, first_asset_id=1, last_asset_id=3)
