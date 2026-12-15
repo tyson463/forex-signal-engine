@@ -64,6 +64,8 @@ def summarise_account_state(trader, reconcile, pnl):
             "manager_bonus": _money(trader.managerBonus, int(trader.moneyDigits)) if trader.HasField("managerBonus") else 0.0,
             "ib_bonus": _money(trader.ibBonus, int(trader.moneyDigits)) if trader.HasField("ibBonus") else 0.0,
             "non_withdrawable_bonus": _money(trader.nonWithdrawableBonus, int(trader.moneyDigits)) if trader.HasField("nonWithdrawableBonus") else 0.0,
+            "is_limited_risk": bool(trader.isLimitedRisk) if trader.HasField("isLimitedRisk") else False,
+            "swap_free": bool(trader.swapFree) if trader.HasField("swapFree") else False,
             "account_classification_confirmed": True,
             "read_only": True,
             "orders_submitted": False,
