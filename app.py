@@ -638,6 +638,21 @@ def ctrader_execute_demo_candidate(
             client_order_id=candidate["client_order_id"],
         )
         with _connect() as conn:
+            token_row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not token_row:
+            raise DemoExecutionError("cTrader authorization is no longer connected.")
+        access_enc, expires_at = token_row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise DemoExecutionError("cTrader access token expired before execution.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        client_id = _required("CTRADER_CLIENT_ID")
+        client_secret = _required("CTRADER_CLIENT_SECRET")
+        with _connect() as conn:
             reservation = reserve_order_intent(
                 conn, account_id=account_id,
                 signal_key=candidate["signal_key"],
@@ -659,23 +674,10 @@ def ctrader_execute_demo_candidate(
                 details={"symbol": candidate["symbol"], "side": candidate["side"]},
             )
 
-        with _connect() as conn:
-            token_row = conn.execute("""
-                SELECT access_token_enc, expires_at
-                FROM ctrader_credentials
-                WHERE id = 1
-            """).fetchone()
-        if not token_row:
-            raise DemoExecutionError("cTrader authorization is no longer connected.")
-        access_enc, expires_at = token_row
-        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-        if expiry <= datetime.now(timezone.utc):
-            raise DemoExecutionError("cTrader access token expired before execution.")
-        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
         try:
             result = execute_reserved_demo_market_order(
-                client_id=_required("CTRADER_CLIENT_ID"),
-                client_secret=_required("CTRADER_CLIENT_SECRET"),
+                client_id=client_id,
+                client_secret=client_secret,
                 access_token=access_token,
                 account_id=account_id,
                 candidate=candidate,
