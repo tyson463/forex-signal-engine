@@ -83,34 +83,22 @@ def test_demo_sizing_rejects_non_fx_disabled_and_unpermitted_short():
 
 
 def test_sizing_rejects_unknown_or_nonzero_broker_commission():
-    contract, conversion, account, kwargs = inputs()
-    contract["commission"] = None
+    kwargs = inputs()
+    kwargs["contract"]["commission"] = None
     with pytest.raises(DemoRiskError, match="commission metadata is unavailable"):
-        size_verified_demo_fx_trade(
-            contract=contract, conversion_snapshot=conversion,
-            account_state=account, **kwargs,
-        )
-    contract, conversion, account, kwargs = inputs()
-    contract["commission"] = 25
+        size_verified_demo_fx_trade(**kwargs)
+    kwargs = inputs()
+    kwargs["contract"]["commission"] = 25
     with pytest.raises(DemoRiskError, match="Non-zero broker commission"):
-        size_verified_demo_fx_trade(
-            contract=contract, conversion_snapshot=conversion,
-            account_state=account, **kwargs,
-        )
+        size_verified_demo_fx_trade(**kwargs)
 
 
 def test_sizing_rejects_unmodeled_precise_commission_and_conversion_fees():
-    contract, conversion, account, kwargs = inputs()
-    contract["precise_trading_commission_rate"] = 1
+    kwargs = inputs()
+    kwargs["contract"]["precise_trading_commission_rate"] = 1
     with pytest.raises(DemoRiskError, match="commission or PnL conversion fee"):
-        size_verified_demo_fx_trade(
-            contract=contract, conversion_snapshot=conversion,
-            account_state=account, **kwargs,
-        )
-    contract, conversion, account, kwargs = inputs()
-    contract["pnl_conversion_fee_rate"] = 1
+        size_verified_demo_fx_trade(**kwargs)
+    kwargs = inputs()
+    kwargs["contract"]["pnl_conversion_fee_rate"] = 1
     with pytest.raises(DemoRiskError, match="commission or PnL conversion fee"):
-        size_verified_demo_fx_trade(
-            contract=contract, conversion_snapshot=conversion,
-            account_state=account, **kwargs,
-        )
+        size_verified_demo_fx_trade(**kwargs)
