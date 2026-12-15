@@ -28,7 +28,7 @@ _ACCOUNT_CACHE = {}
 
 def _configure_response_timeout(client, timeout):
     """Give every Open API request a bounded response window, not the SDK's 5s default."""
-    response_timeout = max(15.0, min(float(timeout), 60.0))
+    response_timeout = max(45.0, min(float(timeout), 60.0))
     original_send = client.send
 
     def send_with_timeout(message, *args, **kwargs):
