@@ -4,6 +4,9 @@ from __future__ import annotations
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+import logging
+
+logger = logging.getLogger(__name__)
 
 from ctrader_accounts import _get_reactor, discover_authorized_accounts
 from ctrader_auth import CTraderAuthError, select_demo_account
@@ -186,6 +189,10 @@ def fetch_demo_spot_prices(
         symbol_names = {}
         quotes = {}
         subscribed_ids = []
+        diagnostic = {"stage": "application_auth", "subscription_ack_received": False,
+                      "subscribed_symbol_ids": [], "spot_event_count": 0,
+                      "spot_event_symbol_ids": [], "last_payload_type": None,
+                      "broker_error_code": None, "broker_error_description": None}
 
         def stop_client():
             try:
@@ -220,6 +227,7 @@ def fetch_demo_spot_prices(
                 "orders_submitted": False, "retrieved_at": retrieved,
                 "market_prices_available": any(row["status"] == "available" for row in rows),
                 "complete": all(row["status"] == "available" for row in rows),
+                "market_data_diagnostics": diagnostic,
                 "prices": rows,
             }
 
@@ -237,23 +245,32 @@ def fetch_demo_spot_prices(
             else:
                 result.set_result(snapshot())
 
-        def on_error(_failure):
-            finish(CTraderAuthError("Read-only DEMO market-data request failed."))
+        def on_error(failure):
+            logger.error("cTrader market-data transport failure at stage=%s: %s", stage["value"], failure)
+            finish(CTraderAuthError("Read-only DEMO market-data request failed; inspect service logs for the transport error."))
 
         def on_connected(_client):
             client.send(build_application_auth_request(client_id, client_secret)).addErrback(on_error)
 
         def on_message(_client, message):
             try:
+                diagnostic["last_payload_type"] = int(message.payloadType)
                 if message.payloadType == ProtoOAErrorRes().payloadType:
-                    finish(CTraderAuthError("cTrader rejected the read-only DEMO market-data request."))
+                    error = Protobuf.extract(message)
+                    diagnostic["broker_error_code"] = str(getattr(error, "errorCode", "unknown"))
+                    diagnostic["broker_error_description"] = str(getattr(error, "description", "") or "")[:240]
+                    logger.error("cTrader market-data broker error at stage=%s code=%s description=%s",
+                                 stage["value"], diagnostic["broker_error_code"], diagnostic["broker_error_description"])
+                    finish(CTraderAuthError("cTrader rejected the read-only DEMO market-data request; inspect service logs for its error code."))
                     return
                 if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
                     stage["value"] = "account_auth"
+                    diagnostic["stage"] = stage["value"]
                     client.send(account_auth_request).addErrback(on_error)
                     return
                 if stage["value"] == "account_auth" and message.payloadType == ProtoOAAccountAuthRes().payloadType:
                     stage["value"] = "symbols"
+                    diagnostic["stage"] = stage["value"]
                     client.send(build_symbols_list_request(account_id)).addErrback(on_error)
                     return
                 if stage["value"] == "symbols" and message.payloadType == ProtoOASymbolsListRes().payloadType:
@@ -269,6 +286,7 @@ def fetch_demo_spot_prices(
                         finish()
                         return
                     stage["value"] = "metadata"
+                    diagnostic["stage"] = stage["value"]
                     client.send(build_symbols_by_id_request(account_id, ids)).addErrback(on_error)
                     return
                 if stage["value"] == "metadata" and message.payloadType == ProtoOASymbolByIdRes().payloadType:
@@ -284,6 +302,7 @@ def fetch_demo_spot_prices(
                         finish()
                         return
                     stage["value"] = "subscribe_ack"
+                    diagnostic["stage"] = stage["value"]
                     subscribed_ids.extend(ids)
                     client.send(build_subscribe_spots_request(account_id, ids)).addErrback(on_error)
                     return
@@ -292,13 +311,31 @@ def fetch_demo_spot_prices(
                     if int(getattr(response, "ctidTraderAccountId", 0)) != account_id:
                         finish(CTraderAuthError("cTrader acknowledged a different DEMO account subscription."))
                         return
+                    acknowledged = sorted(int(value) for value in response.subscribedSymbolId)
+                    diagnostic["subscription_ack_received"] = True
+                    diagnostic["subscribed_symbol_ids"] = acknowledged
+                    expected = sorted(subscribed_ids)
+                    if acknowledged != expected:
+                        logger.error("cTrader spot subscription incomplete: expected=%s acknowledged=%s", expected, acknowledged)
+                        diagnostic["stage"] = "subscription_incomplete"
+                        finish()
+                        return
                     stage["value"] = "spots"
+                    diagnostic["stage"] = stage["value"]
+                    logger.info("cTrader spot subscription acknowledged for %d DEMO symbols", len(acknowledged))
                     return
-                if stage["value"] == "spots" and message.payloadType == ProtoOASpotEvent().payloadType:
+                if message.payloadType == ProtoOASpotEvent().payloadType:
+                    diagnostic["spot_event_count"] += 1
                     event = Protobuf.extract(message)
+                    event_symbol_id = int(getattr(event, "symbolId", 0))
+                    seen_ids = set(diagnostic["spot_event_symbol_ids"])
+                    if event_symbol_id and event_symbol_id not in seen_ids:
+                        diagnostic["spot_event_symbol_ids"].append(event_symbol_id)
+                    if stage["value"] != "spots":
+                        return
                     if int(getattr(event, "ctidTraderAccountId", 0)) != account_id:
                         return
-                    symbol_id = int(getattr(event, "symbolId", 0))
+                    symbol_id = event_symbol_id
                     if symbol_id not in metadata:
                         return
                     pair = next((p for p, item in symbol_names.items() if item["symbol_id"] == symbol_id), None)
@@ -313,7 +350,8 @@ def fetch_demo_spot_prices(
                     if len(quotes) == len(MAJOR_PAIRS):
                         finish()
             except Exception:
-                finish(CTraderAuthError("cTrader returned an unreadable DEMO market-data response."))
+                logger.exception("Unexpected cTrader market-data response at stage=%s", stage["value"])
+                finish(CTraderAuthError("cTrader returned an unreadable DEMO market-data response; inspect service logs."))
 
         client.setConnectedCallback(on_connected)
         client.setMessageReceivedCallback(on_message)
