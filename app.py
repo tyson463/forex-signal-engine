@@ -16,6 +16,8 @@ from ctrader_auth import CTraderAuthError, exchange_authorization_code
 from ctrader_accounts import discover_authorized_accounts
 from ctrader_market_data import fetch_demo_symbols
 from ctrader_spot_prices import fetch_demo_spot_prices
+from ctrader_account_state import fetch_demo_account_state
+from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_historical_data import fetch_demo_historical_candles
 from oauth_security import generate_oauth_state, validate_redirect_uri
 
@@ -358,3 +360,47 @@ def ctrader_demo_account_state(
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Read-only cTrader DEMO account-state retrieval failed.") from exc
+
+
+@app.get("/ctrader/conversion-quotes")
+def ctrader_demo_conversion_quotes(
+    account_id: int = Query(..., gt=0),
+    source_asset_id: int = Query(..., gt=0),
+    x_start_key: str | None = Header(default=None),
+):
+    """Return fresh broker conversion quotes into the verified account deposit currency."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        common = {
+            "client_id": _required("CTRADER_CLIENT_ID"),
+            "client_secret": _required("CTRADER_CLIENT_SECRET"),
+            "access_token": access_token,
+            "account_id": account_id,
+        }
+        account = fetch_demo_account_state(**common)
+        if not account.get("account_classification_confirmed") or account.get("mode") != "DEMO":
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        deposit_asset_id = account.get("deposit_asset_id")
+        if not isinstance(deposit_asset_id, int) or deposit_asset_id <= 0:
+            raise HTTPException(status_code=409, detail="Account deposit currency is unavailable.")
+        return fetch_demo_conversion_quotes(
+            **common, source_asset_id=source_asset_id,
+            deposit_asset_id=deposit_asset_id,
+        )
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Read-only DEMO conversion quote retrieval failed.") from exc
