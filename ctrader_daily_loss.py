@@ -27,12 +27,23 @@ def _money(value, digits, label):
 
 def summarise_daily_loss(*, account_id, deals_response, cashflow_response,
                          current_balance, current_equity, net_unrealized_pnl,
-                         money_digits, from_timestamp, to_timestamp):
+                         money_digits, bonus_balances, from_timestamp, to_timestamp):
     """Reconstruct UTC-day trading PnL; unsupported balance movements fail closed."""
     if int(deals_response.ctidTraderAccountId) != account_id or int(cashflow_response.ctidTraderAccountId) != account_id:
         raise CTraderAuthError("Daily history belongs to a different cTrader account.")
     if isinstance(money_digits, bool) or not isinstance(money_digits, int) or not 0 <= money_digits <= 12:
         raise CTraderAuthError("Current account currency precision is unavailable.")
+    if not isinstance(bonus_balances, dict) or any(
+        key not in bonus_balances for key in ("manager_bonus", "ib_bonus", "non_withdrawable_bonus")
+    ):
+        raise CTraderAuthError("Broker bonus balances are unavailable; daily risk cannot be verified.")
+    try:
+        if any(Decimal(str(bonus_balances[key])) != 0 for key in (
+            "manager_bonus", "ib_bonus", "non_withdrawable_bonus"
+        )):
+            raise CTraderAuthError("Active broker bonus balances prevent reliable daily-loss reconstruction.")
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise CTraderAuthError("Broker bonus balances are invalid.") from exc
     if isinstance(from_timestamp, bool) or isinstance(to_timestamp, bool) or from_timestamp <= 0 or to_timestamp <= from_timestamp:
         raise CTraderAuthError("Daily history time window is invalid.")
     if bool(getattr(deals_response, "hasMore", False)):
@@ -56,13 +67,15 @@ def summarise_daily_loss(*, account_id, deals_response, cashflow_response,
                 raise CTraderAuthError("Closed-deal money precision is unavailable.")
             realized += _money(detail.grossProfit, digits, "gross profit")
             realized += _money(detail.swap, digits, "swap")
-            realized += _money(detail.commission, digits, "close commission")
             if detail.HasField("pnlConversionFee"):
                 realized -= _money(detail.pnlConversionFee, digits, "PnL conversion fee")
-        elif deal.HasField("commission"):
+            if detail.HasField("commission") and not deal.HasField("commission"):
+                if _money(detail.commission, digits, "close commission") != 0:
+                    raise CTraderAuthError("Per-deal commission is missing while close commission is non-zero.")
+        if deal.HasField("commission"):
             if not deal.HasField("moneyDigits"):
                 raise CTraderAuthError("Deal commission precision is unavailable.")
-            realized += _money(deal.commission, int(deal.moneyDigits), "opening commission")
+            realized += _money(deal.commission, int(deal.moneyDigits), "deal commission")
 
     cashflow_net = Decimal("0")
     seen_cashflows = set()
