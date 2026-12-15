@@ -204,3 +204,20 @@ def test_demo_close_and_reconcile_builders_reject_invalid_identifiers():
             build_demo_close_position_request(**values)
     with pytest.raises(CTraderAuthError):
         build_demo_reconcile_request(True)
+
+
+def test_demo_cancel_order_request_is_account_scoped():
+    from ctrader_session import build_demo_cancel_order_request
+
+    request = build_demo_cancel_order_request(account_id=49889986, order_id=12345)
+    assert request.ctidTraderAccountId == 49889986
+    assert request.orderId == 12345
+
+
+def test_demo_cancel_order_request_rejects_invalid_identifiers():
+    from ctrader_session import build_demo_cancel_order_request
+
+    with pytest.raises(CTraderAuthError):
+        build_demo_cancel_order_request(account_id=0, order_id=1)
+    with pytest.raises(CTraderAuthError):
+        build_demo_cancel_order_request(account_id=1, order_id=0)
