@@ -1,7 +1,7 @@
 """Join verified DEMO account, broker contract, conversion and risk sizing checks."""
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MAJOR_PAIRS, MODE
 from position_sizing import (
@@ -42,6 +42,14 @@ def size_verified_demo_fx_trade(*, contract, conversion_snapshot, account_state,
         raise DemoRiskError("Verified daily-loss history is required before sizing.")
     if not isinstance(contract, dict) or contract.get("volume_unit") != "ctrader_protocol_cents":
         raise DemoRiskError("Verified cTrader protocol-volume contract metadata is required.")
+    commission = contract.get("commission")
+    if commission is None:
+        raise DemoRiskError("Broker commission metadata is unavailable.")
+    try:
+        if Decimal(str(commission)) != 0:
+            raise DemoRiskError("Non-zero broker commission is not yet modeled in stop-loss sizing.")
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise DemoRiskError("Broker commission metadata is invalid.") from exc
     pair = _normalise_pair(contract.get("symbol_name", ""))
     allowed = {_normalise_pair(item) for item in MAJOR_PAIRS}
     if pair not in allowed:
