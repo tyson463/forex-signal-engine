@@ -149,7 +149,7 @@ def fetch_demo_historical_candles(
         client.setConnectedCallback(on_connected)
         client.setMessageReceivedCallback(on_message)
         client.startService()
-        reactor.callLater(timeout, finish, None, CTraderAuthError("cTrader DEMO historical-data request timed out."))
+        reactor.callLater(max(timeout, 45.0), finish, None, CTraderAuthError("cTrader DEMO historical-data request timed out."))
 
     reactor.callFromThread(start)
     try:
