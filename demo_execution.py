@@ -540,6 +540,44 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                     if int(event.ctidTraderAccountId) != account_id:
                         return
                     execution_type = int(event.executionType)
+                    if stage["value"] == "cancel_partial":
+                        if not event.HasField("order"):
+                            return
+                        cancel_order = event.order
+                        if (
+                            not cancel_order.HasField("clientOrderId")
+                            or cancel_order.clientOrderId != candidate["client_order_id"]
+                        ):
+                            return
+                        if execution_type == 5:
+                            reconcile_after_partial_cancel()
+                        elif execution_type == 3:
+                            try:
+                                verified = verify_demo_execution_event(
+                                    event,
+                                    account_id=account_id,
+                                    client_order_id=candidate["client_order_id"],
+                                    symbol_id=int(candidate["symbol_id"]),
+                                    side=candidate["side"],
+                                    requested_volume=int(candidate["volume_protocol_units"]),
+                                    relative_stop_loss=int(request.relativeStopLoss),
+                                    relative_take_profit=int(request.relativeTakeProfit),
+                                    price_tolerance=(0.5 * (10 ** -int(candidate["digits"]))) + 1e-8,
+                                )
+                                finish(verified)
+                            except ExecutionVerificationError:
+                                if event.HasField("position"):
+                                    emergency_close(event.position)
+                                else:
+                                    reconcile_for_close()
+                        elif execution_type in (7, 8):
+                            finish({
+                                "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                                "orders_submitted": True,
+                                "requires_manual_intervention": True,
+                                "retry_allowed": False,
+                            })
+                        return
                     if stage["value"] == "emergency_close":
                         if event.HasField("position") and int(event.position.positionId) == close_position["id"]:
                             if int(event.position.positionStatus) == 2:
@@ -575,10 +613,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                         finish({"status": "REJECTED", "orders_submitted": True, "retry_allowed": False})
                         return
                     if execution_type == 11:
-                        if event.HasField("position"):
-                            emergency_close(event.position)
-                        else:
-                            reconcile_for_close()
+                        cancel_partial_remainder()
                         return
                     if execution_type == 3:
                         try:
