@@ -59,6 +59,9 @@ def _preflight(*, candidate, account_state, account_id):
     symbol_id = int(candidate.get("symbol_id", 0))
     if symbol_id <= 0:
         raise DemoExecutionError("Candidate broker symbol ID is missing.")
+    digits = candidate.get("digits")
+    if isinstance(digits, bool) or not isinstance(digits, int) or not 2 <= digits <= 10:
+        raise DemoExecutionError("Candidate broker price precision is missing.")
     if any(int(row.get("symbol_id", 0)) == symbol_id for row in account_state.get("open_positions", [])):
         raise DemoExecutionError("An open position already exists for this symbol.")
     as_of = account_state.get("as_of_utc")
