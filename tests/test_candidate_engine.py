@@ -148,6 +148,6 @@ def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
     )
     assert result["candidate"] is True
     assert result["digits"] == 3
-    assert result["stop_loss"] == pytest.approx(149.58)
-    assert result["take_profit"] == pytest.approx(150.87)
+    assert result["stop_loss"] == pytest.approx(149.579)
+    assert result["take_profit"] == pytest.approx(150.872)
     assert result["estimated_stop_loss"] <= result["risk_budget"]
