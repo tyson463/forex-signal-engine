@@ -10,7 +10,7 @@ def fixtures():
         "mode": "DEMO", "candidate": True, "orders_submitted": False,
         "volume_protocol_units": 10000, "estimated_stop_loss": 5,
         "risk_budget": 50, "risk_pct": 0.5, "quote_age_seconds": 1,
-        "symbol_id": 1, "signal_key": "signal", "client_order_id": "FSE-signal",
+        "symbol_id": 1, "digits": 5, "signal_key": "signal", "client_order_id": "FSE-signal",
         "side": "BUY", "entry_price": 1.1, "stop_loss": 1.095,
         "take_profit": 1.11,
     }
