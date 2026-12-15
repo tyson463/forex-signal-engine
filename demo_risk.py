@@ -42,16 +42,15 @@ def size_verified_demo_fx_trade(*, contract, conversion_snapshot, account_state,
         raise DemoRiskError("Verified daily-loss history is required before sizing.")
     if not isinstance(contract, dict) or contract.get("volume_unit") != "ctrader_protocol_cents":
         raise DemoRiskError("Verified cTrader protocol-volume contract metadata is required.")
-    commission = contract.get("commission")
-    if commission is None:
-        raise DemoRiskError("Broker commission metadata is unavailable.")
     cost_fields = (
-        commission,
+        contract.get("commission"),
         contract.get("precise_trading_commission_rate"),
         contract.get("min_commission"),
         contract.get("precise_min_commission"),
         contract.get("pnl_conversion_fee_rate"),
     )
+    if all(value is None for value in cost_fields):
+        raise DemoRiskError("Broker commission metadata is unavailable.")
     try:
         if any(value is not None and Decimal(str(value)) != 0 for value in cost_fields):
             raise DemoRiskError("Broker commission or PnL conversion fee is not modeled in stop-loss sizing.")
