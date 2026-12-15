@@ -199,6 +199,7 @@ def ctrader_demo_symbols(
 @app.get("/ctrader/spot-prices")
 def ctrader_demo_spot_prices(
     account_id: int = Query(..., gt=0),
+    symbol: str | None = Query(default=None, min_length=6, max_length=12),
     x_start_key: str | None = Header(default=None),
 ):
     """Return bounded read-only DEMO bid/ask snapshots; never place orders."""
@@ -222,6 +223,7 @@ def ctrader_demo_spot_prices(
             client_secret=_required("CTRADER_CLIENT_SECRET"),
             access_token=access_token,
             account_id=account_id,
+            symbols=(symbol.upper(),) if symbol else None,
         )
     except HTTPException:
         raise
