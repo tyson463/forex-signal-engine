@@ -150,18 +150,28 @@ def fetch_demo_conversion_quotes(
                         rows = []
                         for item in chain:
                             quote = quotes[item["symbol_id"]]
-                            timestamp = quote.get("event_timestamp")
-                            if timestamp is None:
-                                finish(error=CTraderAuthError("Conversion quote has no broker timestamp."))
+                            bid_timestamp = quote.get("bid_timestamp")
+                            ask_timestamp = quote.get("ask_timestamp")
+                            if bid_timestamp is None or ask_timestamp is None:
+                                finish(error=CTraderAuthError("Conversion bid/ask timestamps are incomplete."))
                                 return
                             # cTrader spot event timestamps are Unix milliseconds.
-                            age = now - (timestamp / 1000.0)
+                            bid_age = now - (bid_timestamp / 1000.0)
+                            ask_age = now - (ask_timestamp / 1000.0)
+                            age = max(bid_age, ask_age)
+                            timestamp = max(bid_timestamp, ask_timestamp)
                             rows.append({
                                 **item, "digits": metadata[item["symbol_id"]],
                                 "bid": quote["bid"], "ask": quote["ask"],
+                                "bid_timestamp": bid_timestamp, "ask_timestamp": ask_timestamp,
+                                "bid_age_seconds": bid_age, "ask_age_seconds": ask_age,
                                 "event_timestamp": timestamp, "age_seconds": age,
                             })
-                        if any(row["age_seconds"] < -5 or row["age_seconds"] > 30 for row in rows):
+                        if any(
+                            row["bid_age_seconds"] < -5 or row["bid_age_seconds"] > 30
+                            or row["ask_age_seconds"] < -5 or row["ask_age_seconds"] > 30
+                            for row in rows
+                        ):
                             finish(error=CTraderAuthError("A conversion quote is stale or has an invalid broker timestamp."))
                             return
                         rate_quotes = [
