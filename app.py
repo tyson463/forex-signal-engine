@@ -16,6 +16,7 @@ from ctrader_auth import CTraderAuthError, exchange_authorization_code
 from ctrader_accounts import discover_authorized_accounts
 from ctrader_market_data import fetch_demo_symbols
 from ctrader_spot_prices import fetch_demo_spot_prices
+from ctrader_historical_data import fetch_demo_historical_candles
 from oauth_security import generate_oauth_state, validate_redirect_uri
 
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
@@ -210,6 +211,45 @@ def ctrader_demo_spot_prices(
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Read-only cTrader DEMO spot-price snapshot failed.") from exc
+
+
+@app.get("/ctrader/historical-candles")
+def ctrader_demo_historical_candles(
+    account_id: int = Query(..., gt=0),
+    symbol: str = Query(..., min_length=6, max_length=12),
+    timeframe: str = Query(..., pattern="^(M15|H1|H4)$"),
+    count: int = Query(default=250, ge=200, le=500),
+    x_start_key: str | None = Header(default=None),
+):
+    """Return completed read-only historical candles from the verified DEMO account."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        return fetch_demo_historical_candles(
+            client_id=_required("CTRADER_CLIENT_ID"),
+            client_secret=_required("CTRADER_CLIENT_SECRET"),
+            access_token=access_token,
+            account_id=account_id,
+            symbol=symbol,
+            period=timeframe,
+            count=count,
+        )
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Read-only cTrader DEMO historical-candle retrieval failed.") from exc
 
 
 @app.get("/oauth/start")
