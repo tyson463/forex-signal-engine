@@ -1,0 +1,183 @@
+"""Read-only account snapshot from a verified cTrader DEMO account."""
+from __future__ import annotations
+
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+
+from ctrader_accounts import _get_reactor, discover_authorized_accounts
+from ctrader_auth import CTraderAuthError, select_demo_account
+from ctrader_session import build_application_auth_request, build_demo_account_auth_request
+
+
+def _money(value, digits):
+    if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 12:
+        raise CTraderAuthError("cTrader returned invalid account currency precision.")
+    return int(value) / (10 ** digits)
+
+
+def summarise_account_state(trader, reconcile, pnl):
+    """Convert broker account, open-position and PnL responses into safe numbers."""
+    try:
+        account_id = int(trader.ctidTraderAccountId)
+        if int(reconcile.ctidTraderAccountId) != account_id or int(pnl.ctidTraderAccountId) != account_id:
+            raise CTraderAuthError("cTrader account-state responses do not match.")
+        if not trader.HasField("moneyDigits"):
+            raise CTraderAuthError("Account currency precision is unavailable.")
+        balance = _money(trader.balance, int(trader.moneyDigits))
+        if not pnl.HasField("moneyDigits"):
+            raise CTraderAuthError("Unrealized PnL precision is unavailable.")
+        pnl_digits = int(pnl.moneyDigits)
+        open_positions = []
+        for position in reconcile.position:
+            if int(position.positionStatus) != 1:
+                continue
+            trade = position.tradeData
+            open_positions.append({
+                "position_id": int(position.positionId),
+                "symbol_id": int(trade.symbolId),
+                "side": "BUY" if int(trade.tradeSide) == 1 else "SELL",
+                "volume_units": int(trade.volume) / 100,
+                "entry_price": float(position.price) if position.HasField("price") else None,
+                "stop_loss": float(position.stopLoss) if position.HasField("stopLoss") else None,
+                "take_profit": float(position.takeProfit) if position.HasField("takeProfit") else None,
+            })
+        pnl_by_id = {}
+        for item in pnl.positionUnrealizedPnL:
+            position_id = int(item.positionId)
+            if position_id in pnl_by_id:
+                raise CTraderAuthError("Duplicate position PnL was returned.")
+            pnl_by_id[position_id] = _money(item.netUnrealizedPnL, pnl_digits)
+        expected_ids = {row["position_id"] for row in open_positions}
+        if set(pnl_by_id) != expected_ids:
+            raise CTraderAuthError("Open-position PnL snapshot is incomplete.")
+        net_unrealized = sum(pnl_by_id.values())
+        equity = balance + net_unrealized
+        if balance <= 0 or equity <= 0:
+            raise CTraderAuthError("cTrader returned a non-positive account balance or equity.")
+        return {
+            "mode": "DEMO",
+            "account_id": account_id,
+            "account_classification_confirmed": True,
+            "read_only": True,
+            "orders_submitted": False,
+            "balance": round(balance, 8),
+            "equity": round(equity, 8),
+            "net_unrealized_pnl": round(net_unrealized, 8),
+            "open_positions_count": len(open_positions),
+            "open_positions": open_positions,
+            "daily_loss_pct": None,
+            "daily_loss_status": "NOT_ESTABLISHED",
+            "risk_ready": False,
+        }
+    except CTraderAuthError:
+        raise
+    except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+        raise CTraderAuthError("cTrader returned an incomplete or malformed account snapshot.") from exc
+
+
+def fetch_demo_account_state(
+    *, client_id: str, client_secret: str, access_token: str,
+    account_id: int, timeout: float = 20.0,
+):
+    """Fetch DEMO balance, equity and open positions; never sends trading requests."""
+    if not all((client_id, client_secret, access_token)):
+        raise CTraderAuthError("cTrader application credentials and access token are required.")
+    if timeout <= 0 or timeout > 60:
+        raise CTraderAuthError("Account-state timeout must be between 0 and 60 seconds.")
+    authorised = discover_authorized_accounts(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, timeout=timeout,
+    )
+    accounts = authorised.get("accounts", [])
+    select_demo_account(accounts, account_id)
+    account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
+    reactor = _get_reactor()
+    result = Future()
+
+    def start():
+        from ctrader_open_api import Client, Protobuf, TcpProtocol
+        from ctrader_open_api.endpoints import EndPoints
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+            ProtoOAAccountAuthRes, ProtoOAApplicationAuthRes, ProtoOAErrorRes,
+            ProtoOATraderReq, ProtoOATraderRes, ProtoOAReconcileReq,
+            ProtoOAReconcileRes, ProtoOAGetPositionUnrealizedPnLReq,
+            ProtoOAGetPositionUnrealizedPnLRes,
+        )
+        client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+        stage = {"value": "application_auth"}
+        received = {}
+
+        def finish(value=None, error=None):
+            if result.done():
+                return
+            try:
+                client.stopService()
+            except Exception:
+                pass
+            if error is not None:
+                result.set_exception(error)
+            else:
+                result.set_result(value)
+
+        def on_error(_failure):
+            finish(error=CTraderAuthError("cTrader DEMO account-state transport failed."))
+
+        def on_connected(_client):
+            client.send(build_application_auth_request(client_id, client_secret)).addErrback(on_error)
+
+        def on_message(_client, message):
+            try:
+                if message.payloadType == ProtoOAErrorRes().payloadType:
+                    finish(error=CTraderAuthError("cTrader rejected the DEMO account-state request."))
+                    return
+                if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
+                    stage["value"] = "account_auth"
+                    client.send(account_auth).addErrback(on_error)
+                    return
+                if stage["value"] == "account_auth" and message.payloadType == ProtoOAAccountAuthRes().payloadType:
+                    response = Protobuf.extract(message)
+                    if int(response.ctidTraderAccountId) != account_id:
+                        finish(error=CTraderAuthError("cTrader authenticated a different DEMO account."))
+                        return
+                    trader_req = ProtoOATraderReq()
+                    trader_req.ctidTraderAccountId = account_id
+                    reconcile_req = ProtoOAReconcileReq()
+                    reconcile_req.ctidTraderAccountId = account_id
+                    reconcile_req.returnProtectionOrders = False
+                    pnl_req = ProtoOAGetPositionUnrealizedPnLReq()
+                    pnl_req.ctidTraderAccountId = account_id
+                    stage["value"] = "snapshot"
+                    for request in (trader_req, reconcile_req, pnl_req):
+                        client.send(request).addErrback(on_error)
+                    return
+                if stage["value"] == "snapshot":
+                    expected = {
+                        ProtoOATraderRes().payloadType: "trader",
+                        ProtoOAReconcileRes().payloadType: "reconcile",
+                        ProtoOAGetPositionUnrealizedPnLRes().payloadType: "pnl",
+                    }
+                    key = expected.get(message.payloadType)
+                    if key:
+                        response = Protobuf.extract(message)
+                        if int(response.ctidTraderAccountId) != account_id:
+                            finish(error=CTraderAuthError("cTrader returned account data for a different account."))
+                            return
+                        received[key] = response
+                        if len(received) == 3:
+                            finish(value=summarise_account_state(
+                                received["trader"], received["reconcile"], received["pnl"]
+                            ))
+            except CTraderAuthError as exc:
+                finish(error=exc)
+            except Exception:
+                finish(error=CTraderAuthError("cTrader returned an unreadable DEMO account-state response."))
+
+        client.setConnectedCallback(on_connected)
+        client.setMessageReceivedCallback(on_message)
+        client.startService()
+        reactor.callLater(timeout, finish, None, CTraderAuthError("cTrader DEMO account-state request timed out."))
+
+    reactor.callFromThread(start)
+    try:
+        return result.result(timeout=timeout + 5)
+    except FutureTimeout as exc:
+        raise CTraderAuthError("cTrader DEMO account-state request timed out.") from exc
