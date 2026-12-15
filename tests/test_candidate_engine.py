@@ -23,7 +23,7 @@ def fixtures():
     }
     contract = {
         "mode": "DEMO", "contract": {
-            "symbol_id": 1, "symbol_name": "EURUSD",
+            "symbol_id": 1, "symbol_name": "EURUSD", "digits": 5,
             "base_asset_id": 1, "quote_asset_id": 2,
             "pip_position": 4, "min_volume": 1000,
             "max_volume": 10_000_000, "step_volume": 1000,
