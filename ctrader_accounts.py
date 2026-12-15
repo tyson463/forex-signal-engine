@@ -26,6 +26,19 @@ _ACCOUNT_CACHE_LOCK = threading.Lock()
 _ACCOUNT_CACHE = {}
 
 
+def _configure_response_timeout(client, timeout):
+    """Give every Open API request a bounded response window, not the SDK's 5s default."""
+    response_timeout = max(15.0, min(float(timeout), 60.0))
+    original_send = client.send
+
+    def send_with_timeout(message, *args, **kwargs):
+        kwargs.setdefault("responseTimeoutInSeconds", response_timeout)
+        return original_send(message, *args, **kwargs)
+
+    client.send = send_with_timeout
+    return client
+
+
 def _get_reactor():
     """Start Twisted's reactor once in a dedicated daemon thread."""
     global _REACTOR, _REACTOR_THREAD
@@ -99,6 +112,7 @@ def discover_authorized_accounts(
         )
 
         client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+        _configure_response_timeout(client, timeout)
         stage = {"value": "application_auth"}
 
         def finish(value=None, error=None):
