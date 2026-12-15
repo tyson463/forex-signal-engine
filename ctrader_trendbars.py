@@ -32,9 +32,8 @@ def build_trendbars_request(account_id: int, symbol_id: int, period: str,
         raise CTraderAuthError("A valid UTC millisecond timestamp is required.")
 
     try:
-        from ctrader_open_api.messages.OpenApiMessages_pb2 import (
-            ProtoOAGetTrendbarsReq, ProtoOATrendbarPeriod,
-        )
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAGetTrendbarsReq
+        from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOATrendbarPeriod
         request = ProtoOAGetTrendbarsReq()
         request.ctidTraderAccountId = account_id
         request.symbolId = symbol_id
