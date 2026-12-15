@@ -1,0 +1,108 @@
+"""Build a DEMO-only research candidate from completed MTF features and fresh prices."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from math import isfinite
+
+from config import DEFAULT_RISK_LIMITS, MAJOR_PAIRS
+from demo_risk import DemoRiskError, size_verified_demo_fx_trade
+from multi_timeframe import score_multi_timeframe_setup
+
+
+class CandidateError(ValueError):
+    """Raised when a trade candidate cannot be verified."""
+
+
+def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
+                          contract_response, conversion_snapshot, account_state,
+                          now_timestamp=None, risk_pct=0.5):
+    """Create a fully sized but NOT submitted DEMO candidate."""
+    wanted = "".join(ch for ch in str(symbol).upper() if ch.isalpha())
+    if wanted not in MAJOR_PAIRS:
+        raise CandidateError("Only configured major FX pairs are supported.")
+    if not isinstance(contract_response, dict) or contract_response.get("mode") != "DEMO":
+        raise CandidateError("Verified DEMO broker contract is required.")
+    contract = contract_response.get("contract")
+    if not isinstance(contract, dict):
+        raise CandidateError("Broker contract metadata is missing.")
+    if "".join(ch for ch in str(contract.get("symbol_name", "")).upper() if ch.isalpha()) != wanted:
+        raise CandidateError("Broker contract symbol does not match the requested pair.")
+    if not isinstance(quote_snapshot, dict) or quote_snapshot.get("mode") != "DEMO":
+        raise CandidateError("A live DEMO quote snapshot is required.")
+    if quote_snapshot.get("account_id") != account_state.get("account_id"):
+        raise CandidateError("Quote and account snapshots do not belong to the same account.")
+    prices = quote_snapshot.get("prices")
+    rows = [row for row in prices or [] if "".join(ch for ch in str(row.get("symbol", "")).upper() if ch.isalpha()) == wanted]
+    if len(rows) != 1 or rows[0].get("status") != "available":
+        raise CandidateError("A complete broker bid/ask quote is unavailable.")
+    row = rows[0]
+    bid, ask = float(row["bid"]), float(row["ask"])
+    stamp = row.get("event_timestamp")
+    if stamp is None:
+        raise CandidateError("Broker quote timestamp is missing.")
+    now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
+    age = now - float(stamp) / 1000.0
+    if not isfinite(age) or age < -5 or age > DEFAULT_RISK_LIMITS.max_quote_age_seconds:
+        raise CandidateError("Broker quote is stale or timestamp is invalid.")
+
+    analysis = score_multi_timeframe_setup(features_by_timeframe)
+    if not analysis["ready_for_risk_review"] or analysis["direction"] not in {"BUY", "SELL"}:
+        return {
+            "mode": "DEMO", "orders_submitted": False,
+            "candidate": False, "signal": "WAIT",
+            "score": analysis["score"], "classification": analysis["classification"],
+            "reasons": analysis["reasons"],
+        }
+    if any(position.get("symbol_id") == contract.get("symbol_id")
+           for position in account_state.get("open_positions", [])):
+        raise CandidateError("An open position already exists for this symbol.")
+
+    pip_position = int(contract["pip_position"])
+    if not 0 <= pip_position <= 10:
+        raise CandidateError("Broker pip precision is invalid.")
+    pip_size = 10 ** (-pip_position)
+    spread_pips = (ask - bid) / pip_size
+    entry = ask if analysis["direction"] == "BUY" else bid
+    m15 = features_by_timeframe["M15"]
+    atr = float(m15["atr14"])
+    recent_high = float(m15["market_structure"]["recent_high"])
+    recent_low = float(m15["market_structure"]["recent_low"])
+    if not all(isfinite(v) and v > 0 for v in (atr, recent_high, recent_low)):
+        raise CandidateError("M15 ATR or market structure is invalid.")
+
+    if analysis["direction"] == "BUY":
+        stop = min(recent_low - 0.1 * atr, entry - 1.5 * atr)
+        take = entry + 2.0 * (entry - stop)
+    else:
+        stop = max(recent_high + 0.1 * atr, entry + 1.5 * atr)
+        take = entry - 2.0 * (stop - entry)
+
+    try:
+        sizing = size_verified_demo_fx_trade(
+            contract=contract, conversion_snapshot=conversion_snapshot,
+            account_state=account_state, side=analysis["direction"],
+            entry=entry, stop_loss=stop, take_profit=take,
+            bid=bid, ask=ask, quote_age_seconds=age,
+            spread_pips=spread_pips, risk_pct=risk_pct,
+        )
+    except DemoRiskError as exc:
+        raise CandidateError(str(exc)) from exc
+    return {
+        **sizing,
+        "candidate": True,
+        "signal": analysis["direction"],
+        "score": analysis["score"],
+        "classification": analysis["classification"],
+        "strategy_version": analysis["strategy_version"],
+        "feature_versions": {
+            frame: features_by_timeframe[frame].get("feature_version")
+            for frame in ("H4", "H1", "M15")
+        },
+        "entry_price": entry,
+        "stop_loss": stop,
+        "take_profit": take,
+        "quote_age_seconds": age,
+        "spread_pips": spread_pips,
+        "reasons": analysis["reasons"],
+        "orders_submitted": False,
+    }
