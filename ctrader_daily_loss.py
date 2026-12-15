@@ -223,6 +223,6 @@ def fetch_demo_daily_history(*, client_id, client_secret, access_token, account_
 
     reactor.callFromThread(start)
     try:
-        return result.result(timeout=timeout + 5)
+        return result.result(timeout=max(timeout + 5, 50))
     except FutureTimeout as exc:
         raise CTraderAuthError("cTrader DEMO daily-history request timed out.") from exc
