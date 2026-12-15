@@ -11,7 +11,7 @@ from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_spot_prices import fetch_demo_spot_prices
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_auth import CTraderAuthError, select_demo_account
-from ctrader_execution_verify import verify_demo_execution_event, ExecutionVerificationError
+from ctrader_execution_verify import (\n    verify_demo_execution_event, verify_demo_reconciled_position,\n    ExecutionVerificationError,\n)
 from ctrader_session import (
     build_application_auth_request, build_demo_account_auth_request,
     build_demo_market_order_request, build_demo_close_position_request,
@@ -527,7 +527,23 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                         and getattr(p.tradeData, "label", "") == "ForexSignalEngine-DEMO"
                     ]
                     if len(matches) == 1:
-                        emergency_close(matches[0])
+                        try:
+                            verified = verify_demo_reconciled_position(
+                                matches[0],
+                                symbol_id=int(candidate["symbol_id"]),
+                                side=candidate["side"],
+                                requested_volume=int(candidate["volume_protocol_units"]),
+                                relative_stop_loss=int(request.relativeStopLoss),
+                                relative_take_profit=int(request.relativeTakeProfit),
+                                price_tolerance=(0.5 * (10 ** -int(candidate["digits"])) ) + 1e-8,
+                            )
+                            finish(verified)
+                        except ExecutionVerificationError as exc:
+                            logger.warning(
+                                "DEMO reconciled position failed protection verification for %s: %s",
+                                candidate.get("symbol"), str(exc)[:200],
+                            )
+                            emergency_close(matches[0])
                     else:
                         finish({
                             "status": "UNVERIFIED_POSITION",
@@ -567,7 +583,8 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                                     price_tolerance=(0.5 * (10 ** -int(candidate["digits"]))) + 1e-8,
                                 )
                                 finish(verified)
-                            except ExecutionVerificationError:
+                            except ExecutionVerificationError as exc:
+                                logger.warning("DEMO fill verification failed for %s: %s", candidate.get("symbol"), str(exc)[:200])
                                 if event.HasField("position"):
                                     emergency_close(event.position)
                                 else:
@@ -631,7 +648,8 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                                 price_tolerance=(0.5 * (10 ** -int(candidate["digits"]))) + 1e-8,
                             )
                             finish(verified)
-                        except ExecutionVerificationError:
+                        except ExecutionVerificationError as exc:
+                            logger.warning("DEMO fill verification failed for %s: %s", candidate.get("symbol"), str(exc)[:200])
                             if event.HasField("position"):
                                 emergency_close(event.position)
                             else:
