@@ -262,7 +262,7 @@ def fetch_demo_spot_prices(
                         if symbol_id and name in MAJOR_PAIRS and 0 <= digits <= 10:
                             metadata[symbol_id] = {"digits": digits}
                     ids = [symbol_names[pair]["symbol_id"] for pair in MAJOR_PAIRS]
-                    if len(metadata) != len(ids):
+                    if set(metadata) != set(ids):
                         finish()
                         return
                     stage["value"] = "subscribe_ack"
