@@ -22,6 +22,15 @@ def _required_int(message, field: str) -> int:
     return value
 
 
+def _optional_int(message, field: str):
+    try:
+        if not message.HasField(field):
+            return None
+        return int(getattr(message, field))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ContractMetadataError(f"Broker contract field {field} is invalid.") from exc
+
+
 def parse_symbol_contract(light_symbol, full_symbol, *, expected_symbol_id: int) -> dict:
     """Validate matching light/full cTrader symbol records and return raw limits.
 
@@ -49,10 +58,12 @@ def parse_symbol_contract(light_symbol, full_symbol, *, expected_symbol_id: int)
     min_volume = _required_int(full_symbol, "minVolume")
     max_volume = _required_int(full_symbol, "maxVolume")
     step_volume = _required_int(full_symbol, "stepVolume")
+    commission = _optional_int(full_symbol, "commission")
+    commission_type = _optional_int(full_symbol, "commissionType")
 
     if base_asset_id <= 0 or quote_asset_id <= 0 or base_asset_id == quote_asset_id:
         raise ContractMetadataError("Broker base/quote asset metadata is invalid.")
-    if not 0 <= digits <= 10 or not 0 <= pip_position <= digits:
+    if not 2 <= digits <= 10 or not 1 <= pip_position <= digits:
         raise ContractMetadataError("Broker price precision metadata is invalid.")
     if min_volume <= 0 or max_volume < min_volume or step_volume <= 0:
         raise ContractMetadataError("Broker volume limits are invalid.")
@@ -76,6 +87,8 @@ def parse_symbol_contract(light_symbol, full_symbol, *, expected_symbol_id: int)
         "step_volume": step_volume,
         "short_selling_enabled": bool(full_symbol.enableShortSelling),
         "trading_mode": int(full_symbol.tradingMode),
+        "commission": commission,
+        "commission_type": commission_type,
         "volume_unit": "ctrader_protocol_cents",
         "account_currency_loss_per_volume_unit": None,
         "risk_sizing_ready": False,
