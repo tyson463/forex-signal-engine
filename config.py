@@ -10,6 +10,9 @@ MAJOR_PAIRS = (
     "EURUSD", "GBPUSD", "USDJPY", "USDCHF",
     "AUDUSD", "USDCAD", "NZDUSD",
 )
+
+# Read-only market watchlist; gold is excluded from the FX execution/risk allowlist.
+WATCH_SYMBOLS = MAJOR_PAIRS + ("XAUUSD",)
 ANALYSIS_TIMEFRAMES = ("H4", "H1", "M15")
 
 
