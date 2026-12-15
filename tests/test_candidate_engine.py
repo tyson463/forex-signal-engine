@@ -32,8 +32,8 @@ def fixtures():
         },
     }
     conversion = {
-        "mode": "DEMO", "source_asset_id": 2,
-        "deposit_asset_id": 2, "conversion_rate": 1.0, "quotes": [],
+        "mode": "DEMO", "account_id": 99, "source_asset_id": 2,
+        "deposit_asset_id": 2, "conversion_rate": 1.0, "quotes": [], "same_currency": True,
     }
     account = {
         "mode": "DEMO", "account_id": 99, "deposit_asset_id": 2,
@@ -134,7 +134,7 @@ def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
         "symbol": "USDJPY", "bid": 150.000, "ask": 150.010,
         "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000,
     })
-    conversion.update({"source_asset_id": 3, "deposit_asset_id": 3, "conversion_rate": 1.0})
+    conversion.update({"source_asset_id": 3, "deposit_asset_id": 3, "conversion_rate": 1.0, "same_currency": True})
     account.update({"deposit_asset_id": 3})
     features["M15"].update({
         "atr14": 0.2,
@@ -157,6 +157,22 @@ def test_candidate_engine_rejects_one_stale_side_even_when_other_side_is_fresh()
     features, quote, contract, conversion, account = fixtures()
     quote["prices"][0]["bid_timestamp"] = 900_000
     with pytest.raises(CandidateError, match="bid or ask quote is stale"):
+        build_demo_candidate(
+            symbol="EURUSD", features_by_timeframe=features,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1000,
+        )
+
+
+def test_candidate_engine_rejects_conversion_quotes_that_age_during_pipeline():
+    features, quote, contract, conversion, account = fixtures()
+    conversion.update({
+        "same_currency": False,
+        "retrieved_at": "1970-01-01T00:15:00+00:00",
+        "quotes": [{"age_seconds": 10}],
+    })
+    with pytest.raises(CandidateError, match="conversion quotes became stale"):
         build_demo_candidate(
             symbol="EURUSD", features_by_timeframe=features,
             quote_snapshot=quote, contract_response=contract,
