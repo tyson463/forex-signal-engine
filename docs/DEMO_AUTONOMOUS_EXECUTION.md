@@ -7,7 +7,7 @@
 - `DEMO_AUTONOMOUS_TRADING_ENABLED` defaults to false. With it false, the scheduler can wake the service but it cannot submit orders.
 - Each signal is reserved in the Postgres idempotency ledger before network submission. A `SENT` or `UNKNOWN` intent is never automatically resent.
 - A broker fill is accepted only after volume, order identity, position identity, stop loss and take profit are reconciled.
-- Partial or unprotected fills trigger an emergency-close attempt. If closure cannot be confirmed, the ledger records an unresolved state and requires manual reconciliation.
+- Partial fills first cancel the unfilled order remainder, then reconcile and emergency-close the partial position. Unprotected fills also trigger emergency closure. If cancellation or closure cannot be confirmed, the ledger records an unresolved state and requires manual reconciliation.
 - This is a DEMO validation system, not a proven profitable strategy.
 
 ## Required setup after the PRs are merged
