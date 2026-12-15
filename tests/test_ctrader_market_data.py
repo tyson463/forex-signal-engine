@@ -1,4 +1,5 @@
 from ctrader_market_data import MAJOR_PAIRS, _normalise_symbol_name
+from config import WATCH_SYMBOLS
 from ctrader_spot_prices import _price_from_relative
 from ctrader_auth import CTraderAuthError
 
@@ -26,3 +27,8 @@ def test_relative_price_rejects_invalid_precision():
         _price_from_relative(108123, -1)
     with pytest.raises(CTraderAuthError):
         _price_from_relative(108123, 11)
+
+
+def test_gold_is_in_read_only_watchlist_but_not_fx_execution_universe():
+    assert "XAUUSD" in WATCH_SYMBOLS
+    assert "XAUUSD" not in MAJOR_PAIRS
