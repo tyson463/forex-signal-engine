@@ -15,7 +15,7 @@ from ctrader_execution_verify import verify_demo_execution_event, ExecutionVerif
 from ctrader_session import (
     build_application_auth_request, build_demo_account_auth_request,
     build_demo_market_order_request, build_demo_close_position_request,
-    build_demo_reconcile_request,
+    build_demo_reconcile_request, build_demo_cancel_order_request,
 )
 from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
 
@@ -277,7 +277,14 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             result.set_result(value)
 
         def fail_transport(_failure):
-            if stage["value"] == "emergency_close":
+            if stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
+                finish({
+                    "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                    "orders_submitted": True,
+                    "requires_manual_intervention": True,
+                    "retry_allowed": False,
+                })
+            elif stage["value"] == "emergency_close":
                 finish({
                     "status": "EMERGENCY_CLOSE_UNCONFIRMED",
                     "orders_submitted": True,
@@ -327,6 +334,24 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                     "requires_manual_intervention": True,
                     "retry_allowed": False,
                 })
+
+        def cancel_partial_remainder():
+            if known_order["id"] is None:
+                finish({
+                    "status": "PARTIAL_CANCEL_UNCONFIRMED",
+                    "orders_submitted": True,
+                    "requires_manual_intervention": True,
+                    "retry_allowed": False,
+                })
+                return
+            stage["value"] = "cancel_partial"
+            client.send(build_demo_cancel_order_request(
+                account_id=account_id, order_id=known_order["id"],
+            )).addErrback(fail_transport)
+
+        def reconcile_after_partial_cancel():
+            stage["value"] = "reconcile_after_partial_cancel"
+            client.send(build_demo_reconcile_request(account_id)).addErrback(fail_transport)
 
         def reconcile_for_close():
             stage["value"] = "reconcile_after_fill"
