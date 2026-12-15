@@ -108,10 +108,16 @@ def discover_authorized_accounts(
                 if stage["value"] == "account_list" and message.payloadType == ProtoOAGetAccountListByAccessTokenRes().payloadType:
                     response = Protobuf.extract(message)
                     accounts = [_account_summary(item) for item in response.ctidTraderAccount]
+                    scope = (
+                        int(response.permissionScope)
+                        if response.HasField("permissionScope") else None
+                    )
                     finish(value={
                         "mode": "DEMO",
                         "accounts": accounts,
                         "account_count": len(accounts),
+                        "permission_scope": scope,
+                        "trade_permission_confirmed": scope == 1,
                         "live_trading_enabled": False,
                         "orders_submitted": False,
                     })

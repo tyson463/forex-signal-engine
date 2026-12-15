@@ -1,0 +1,84 @@
+import pytest
+
+from ctrader_contracts import ContractMetadataError, parse_symbol_contract
+
+
+class Proto:
+    def __init__(self, **values):
+        self.__dict__.update(values)
+
+    def HasField(self, name):
+        return name in self.__dict__ and self.__dict__[name] is not None
+
+
+def pair():
+    light = Proto(
+        symbolId=1, symbolName="EURUSD", enabled=True,
+        baseAssetId=2, quoteAssetId=1,
+    )
+    full = Proto(
+        symbolId=1, digits=5, pipPosition=4,
+        minVolume=100, maxVolume=1000000, stepVolume=100,
+        enableShortSelling=True, tradingMode=0,
+    )
+    return light, full
+
+
+def test_parses_complete_matching_contract_without_claiming_risk_ready():
+    light, full = pair()
+    result = parse_symbol_contract(light, full, expected_symbol_id=1)
+    assert result["symbol_name"] == "EURUSD"
+    assert result["min_volume"] == 100
+    assert result["step_volume"] == 100
+    assert result["risk_sizing_ready"] is False
+    assert result["account_currency_loss_per_volume_unit"] is None
+
+
+def test_rejects_mismatched_symbol_ids():
+    light, full = pair()
+    full.symbolId = 2
+    with pytest.raises(ContractMetadataError):
+        parse_symbol_contract(light, full, expected_symbol_id=1)
+
+
+def test_rejects_missing_volume_step():
+    light, full = pair()
+    del full.stepVolume
+    with pytest.raises(ContractMetadataError):
+        parse_symbol_contract(light, full, expected_symbol_id=1)
+
+
+def test_rejects_disabled_symbol():
+    light, full = pair()
+    light.enabled = False
+    with pytest.raises(ContractMetadataError):
+        parse_symbol_contract(light, full, expected_symbol_id=1)
+
+
+def test_rejects_missing_short_permission_or_trading_mode():
+    light, full = pair()
+    del full.enableShortSelling
+    with pytest.raises(ContractMetadataError):
+        parse_symbol_contract(light, full, expected_symbol_id=1)
+
+
+def test_rejects_inconsistent_volume_step():
+    light, full = pair()
+    full.minVolume = 101
+    with pytest.raises(ContractMetadataError):
+        parse_symbol_contract(light, full, expected_symbol_id=1)
+
+
+def test_parses_precise_broker_commission_and_conversion_fee_metadata():
+    light, full = pair()
+    full.commission = 0
+    full.commissionType = 1
+    full.preciseTradingCommissionRate = 0
+    full.minCommission = 0
+    full.preciseMinCommission = 0
+    full.pnlConversionFeeRate = 0
+    result = parse_symbol_contract(light, full, expected_symbol_id=1)
+    assert result["commission"] == 0
+    assert result["commission_type"] == 1
+    assert result["precise_trading_commission_rate"] == 0
+    assert result["pnl_conversion_fee_rate"] == 0

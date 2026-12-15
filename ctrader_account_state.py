@@ -18,6 +18,9 @@ def summarise_account_state(trader, reconcile, pnl):
     """Convert broker account, open-position and PnL responses into safe numbers."""
     try:
         account_id = int(trader.ctidTraderAccountId)
+        if not trader.HasField("depositAssetId") or int(trader.depositAssetId) <= 0:
+            raise CTraderAuthError("Account deposit currency is unavailable.")
+        deposit_asset_id = int(trader.depositAssetId)
         if int(reconcile.ctidTraderAccountId) != account_id or int(pnl.ctidTraderAccountId) != account_id:
             raise CTraderAuthError("cTrader account-state responses do not match.")
         if not trader.HasField("moneyDigits"):
@@ -56,10 +59,18 @@ def summarise_account_state(trader, reconcile, pnl):
         return {
             "mode": "DEMO",
             "account_id": account_id,
+            "deposit_asset_id": deposit_asset_id,
+            "money_digits": int(trader.moneyDigits),
+            "manager_bonus": _money(trader.managerBonus, int(trader.moneyDigits)) if trader.HasField("managerBonus") else 0.0,
+            "ib_bonus": _money(trader.ibBonus, int(trader.moneyDigits)) if trader.HasField("ibBonus") else 0.0,
+            "non_withdrawable_bonus": _money(trader.nonWithdrawableBonus, int(trader.moneyDigits)) if trader.HasField("nonWithdrawableBonus") else 0.0,
+            "is_limited_risk": bool(trader.isLimitedRisk) if trader.HasField("isLimitedRisk") else False,
+            "swap_free": bool(trader.swapFree) if trader.HasField("swapFree") else False,
             "account_classification_confirmed": True,
             "read_only": True,
             "orders_submitted": False,
             "balance": round(balance, 8),
+            "balance_version": int(trader.balanceVersion) if trader.HasField("balanceVersion") else None,
             "equity": round(equity, 8),
             "access_rights": int(trader.accessRights) if trader.HasField("accessRights") else None,
             "trading_permission_confirmed": (

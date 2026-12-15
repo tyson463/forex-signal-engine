@@ -16,8 +16,22 @@ from ctrader_auth import CTraderAuthError, exchange_authorization_code
 from ctrader_accounts import discover_authorized_accounts
 from ctrader_market_data import fetch_demo_symbols
 from ctrader_spot_prices import fetch_demo_spot_prices
+from ctrader_account_state import fetch_demo_account_state
+from ctrader_conversion_quotes import fetch_demo_conversion_quotes
+from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
+from ctrader_contract_data import fetch_demo_symbol_contract
+from market_features import calculate_features
+from candidate_engine import CandidateError, build_demo_candidate
 from ctrader_historical_data import fetch_demo_historical_candles
 from oauth_security import generate_oauth_state, validate_redirect_uri
+from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order
+from order_ledger import (
+    OrderLedgerError, ensure_order_ledger, reserve_order_intent,
+    transition_order_intent, order_fingerprint,
+)
+from ctrader_session import build_demo_market_order_request
+from ctrader_auth import select_demo_account
+from config import MAJOR_PAIRS
 
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
@@ -358,3 +372,463 @@ def ctrader_demo_account_state(
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Read-only cTrader DEMO account-state retrieval failed.") from exc
+
+
+@app.get("/ctrader/conversion-quotes")
+def ctrader_demo_conversion_quotes(
+    account_id: int = Query(..., gt=0),
+    source_asset_id: int = Query(..., gt=0),
+    x_start_key: str | None = Header(default=None),
+):
+    """Return fresh broker conversion quotes into the verified account deposit currency."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        common = {
+            "client_id": _required("CTRADER_CLIENT_ID"),
+            "client_secret": _required("CTRADER_CLIENT_SECRET"),
+            "access_token": access_token,
+            "account_id": account_id,
+        }
+        account = fetch_demo_account_state(**common)
+        if not account.get("account_classification_confirmed") or account.get("mode") != "DEMO":
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        deposit_asset_id = account.get("deposit_asset_id")
+        if not isinstance(deposit_asset_id, int) or deposit_asset_id <= 0:
+            raise HTTPException(status_code=409, detail="Account deposit currency is unavailable.")
+        return fetch_demo_conversion_quotes(
+            **common, source_asset_id=source_asset_id,
+            deposit_asset_id=deposit_asset_id,
+        )
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Read-only DEMO conversion quote retrieval failed.") from exc
+
+
+@app.get("/ctrader/daily-loss")
+def ctrader_demo_daily_loss(
+    account_id: int = Query(..., gt=0),
+    x_start_key: str | None = Header(default=None),
+):
+    """Reconstruct UTC-day drawdown from broker deals, cashflows and current equity."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        common = {
+            "client_id": _required("CTRADER_CLIENT_ID"),
+            "client_secret": _required("CTRADER_CLIENT_SECRET"),
+            "access_token": access_token,
+            "account_id": account_id,
+        }
+        account_before = fetch_demo_account_state(**common)
+        if account_before.get("mode") != "DEMO" or not account_before.get("account_classification_confirmed"):
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        if account_before.get("balance_version") is None:
+            raise HTTPException(status_code=409, detail="Broker balance version is unavailable; daily risk cannot be reconciled.")
+        now = datetime.now(timezone.utc)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        from_ms = int(day_start.timestamp() * 1000)
+        to_ms = int(now.timestamp() * 1000)
+        history = fetch_demo_daily_history(
+            **common, from_timestamp=from_ms, to_timestamp=to_ms,
+        )
+        account_after = fetch_demo_account_state(**common)
+        if (
+            account_after.get("balance_version") != account_before.get("balance_version")
+            or account_after.get("balance") != account_before.get("balance")
+        ):
+            raise HTTPException(status_code=409, detail="Account balance changed during daily-history reconciliation; retry after a fresh snapshot.")
+        if account_after.get("mode") != "DEMO" or not account_after.get("account_classification_confirmed"):
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        daily = summarise_daily_loss(
+            account_id=account_id,
+            deals_response=history["deals"],
+            cashflow_response=history["cashflows"],
+            current_balance=account_after["balance"],
+            current_equity=account_after["equity"],
+            net_unrealized_pnl=account_after["net_unrealized_pnl"],
+            money_digits=account_after["money_digits"],
+            bonus_balances={
+                "manager_bonus": account_after["manager_bonus"],
+                "ib_bonus": account_after["ib_bonus"],
+                "non_withdrawable_bonus": account_after["non_withdrawable_bonus"],
+            },
+            from_timestamp=from_ms,
+            to_timestamp=to_ms,
+        )
+        daily["as_of_utc"] = datetime.now(timezone.utc).isoformat()
+        return {"mode": "DEMO", "account_id": account_id, **account_after, **daily, "token_trade_permission_confirmed": history.get("trade_permission_confirmed"), "token_permission_scope": history.get("permission_scope")}
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Daily loss is unverified; trading must remain disabled.") from exc
+
+
+@app.get("/ctrader/contracts")
+def ctrader_demo_contract(
+    account_id: int = Query(..., gt=0),
+    symbol: str = Query(..., min_length=6, max_length=12),
+    x_start_key: str | None = Header(default=None),
+):
+    """Return validated read-only broker contract metadata for a DEMO FX major."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        return fetch_demo_symbol_contract(
+            client_id=_required("CTRADER_CLIENT_ID"),
+            client_secret=_required("CTRADER_CLIENT_SECRET"),
+            access_token=access_token, account_id=account_id, symbol=symbol,
+        )
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="DEMO broker contract metadata could not be verified.") from exc
+
+
+@app.get("/ctrader/candidate")
+def ctrader_demo_candidate(
+    account_id: int = Query(..., gt=0),
+    symbol: str = Query(..., min_length=6, max_length=12),
+    x_start_key: str | None = Header(default=None),
+):
+    """Run a read-only DEMO data/risk pipeline and return a sized candidate, never an order."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        common = {
+            "client_id": _required("CTRADER_CLIENT_ID"),
+            "client_secret": _required("CTRADER_CLIENT_SECRET"),
+            "access_token": access_token,
+            "account_id": account_id,
+        }
+        account_before = fetch_demo_account_state(**common)
+        if account_before.get("mode") != "DEMO" or not account_before.get("account_classification_confirmed"):
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        if account_before.get("balance_version") is None:
+            raise HTTPException(status_code=409, detail="Broker balance version is unavailable; daily risk cannot be reconciled.")
+        now = datetime.now(timezone.utc)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        from_ms = int(day_start.timestamp() * 1000)
+        to_ms = int(now.timestamp() * 1000)
+        history = fetch_demo_daily_history(
+            **common, from_timestamp=from_ms, to_timestamp=to_ms,
+        )
+        account_after = fetch_demo_account_state(**common)
+        if (
+            account_after.get("balance_version") != account_before.get("balance_version")
+            or account_after.get("balance") != account_before.get("balance")
+        ):
+            raise HTTPException(status_code=409, detail="Account balance changed during daily-history reconciliation; retry with a fresh candidate.")
+        if account_after.get("mode") != "DEMO" or not account_after.get("account_classification_confirmed"):
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        daily = summarise_daily_loss(
+            account_id=account_id,
+            deals_response=history["deals"],
+            cashflow_response=history["cashflows"],
+            current_balance=account_after["balance"],
+            current_equity=account_after["equity"],
+            net_unrealized_pnl=account_after["net_unrealized_pnl"],
+            money_digits=account_after["money_digits"],
+            bonus_balances={
+                "manager_bonus": account_after["manager_bonus"],
+                "ib_bonus": account_after["ib_bonus"],
+                "non_withdrawable_bonus": account_after["non_withdrawable_bonus"],
+            },
+            from_timestamp=from_ms,
+            to_timestamp=to_ms,
+        )
+        daily["as_of_utc"] = datetime.now(timezone.utc).isoformat()
+        verified_account = {
+            **account_after, **daily,
+            "token_trade_permission_confirmed": history.get("trade_permission_confirmed"),
+            "token_permission_scope": history.get("permission_scope"),
+        }
+        contract_response = fetch_demo_symbol_contract(
+            **common, symbol=symbol,
+        )
+        conversion = fetch_demo_conversion_quotes(
+            **common,
+            source_asset_id=contract_response["contract"]["quote_asset_id"],
+            deposit_asset_id=account_after["deposit_asset_id"],
+        )
+        feature_sets = {}
+        for timeframe in ("H4", "H1", "M15"):
+            history_response = fetch_demo_historical_candles(
+                **common, symbol=symbol, period=timeframe, count=250,
+            )
+            feature_sets[timeframe] = calculate_features(history_response["candles"])
+        # Fetch the executable quote last so candle retrieval cannot make it appear newer than it is.
+        spot_snapshot = fetch_demo_spot_prices(**common)
+        candidate_now = datetime.now(timezone.utc)
+        candidate = build_demo_candidate(
+            symbol=symbol,
+            features_by_timeframe=feature_sets,
+            quote_snapshot=spot_snapshot,
+            contract_response=contract_response,
+            conversion_snapshot=conversion,
+            account_state=verified_account,
+            now_timestamp=candidate_now.timestamp(),
+        )
+        return {
+            "mode": "DEMO",
+            "account_id": account_id,
+            "read_only": True,
+            "orders_submitted": False,
+            "candidate": candidate,
+            "verified_account": verified_account,
+            "daily_risk": daily,
+            "strategy_execution_enabled": False,
+        }
+    except HTTPException:
+        raise
+    except (CTraderAuthError, CandidateError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="DEMO candidate could not pass complete data and risk verification.") from exc
+
+
+@app.post("/ctrader/execute-candidate")
+def ctrader_execute_demo_candidate(
+    account_id: int = Query(..., gt=0),
+    symbol: str = Query(..., min_length=6, max_length=12),
+    x_start_key: str | None = Header(default=None),
+):
+    """Evaluate and, only when explicitly enabled, submit one idempotent DEMO candidate."""
+    _require_start_key(x_start_key)
+    if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
+        raise HTTPException(status_code=409, detail="Autonomous DEMO execution is disabled.")
+    try:
+        evaluated = ctrader_demo_candidate(
+            account_id=account_id, symbol=symbol, x_start_key=x_start_key,
+        )
+        candidate = evaluated["candidate"]
+        if not candidate.get("candidate"):
+            return {
+                "mode": "DEMO", "status": "NO_TRADE",
+                "orders_submitted": False, "candidate": candidate,
+            }
+        account_state = evaluated["verified_account"]
+        _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        request = build_demo_market_order_request(
+            account_id=account_id,
+            symbol_id=int(candidate["symbol_id"]),
+            side=candidate["side"],
+            volume=int(candidate["volume_protocol_units"]),
+            entry_price=candidate["entry_price"],
+            stop_loss=candidate["stop_loss"],
+            take_profit=candidate["take_profit"],
+            client_order_id=candidate["client_order_id"],
+        )
+        fingerprint = order_fingerprint(
+            account_id=account_id, symbol_id=int(candidate["symbol_id"]),
+            side=candidate["side"], volume=int(candidate["volume_protocol_units"]),
+            relative_stop_loss=int(request.relativeStopLoss),
+            relative_take_profit=int(request.relativeTakeProfit),
+            client_order_id=candidate["client_order_id"],
+        )
+        with _connect() as conn:
+            token_row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not token_row:
+            raise DemoExecutionError("cTrader authorization is no longer connected.")
+        access_enc, expires_at = token_row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise DemoExecutionError("cTrader access token expired before execution.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        client_id = _required("CTRADER_CLIENT_ID")
+        client_secret = _required("CTRADER_CLIENT_SECRET")
+        with _connect() as conn:
+            reservation = reserve_order_intent(
+                conn, account_id=account_id,
+                signal_key=candidate["signal_key"],
+                client_order_id=candidate["client_order_id"],
+                request_fingerprint=fingerprint,
+            )
+            if not reservation["created"]:
+                return {
+                    "mode": "DEMO", "status": "DUPLICATE_INTENT_NOT_RESENT",
+                    "orders_submitted": reservation["state"] not in ("PREPARED", "ABORTED"),
+                    "ledger_state": reservation["state"],
+                    "client_order_id": reservation["client_order_id"],
+                    "retry_allowed": False,
+                }
+            transition_order_intent(
+                conn, account_id=account_id,
+                client_order_id=candidate["client_order_id"],
+                target_state="SENT",
+                details={"symbol": candidate["symbol"], "side": candidate["side"]},
+            )
+
+        try:
+            result = execute_reserved_demo_market_order(
+                client_id=client_id,
+                client_secret=client_secret,
+                access_token=access_token,
+                account_id=account_id,
+                candidate=candidate,
+                account_state=account_state,
+                intent_state="SENT",
+            )
+        except (DemoExecutionError, CTraderAuthError, RuntimeError, ValueError) as exc:
+            unknown = isinstance(exc, DemoExecutionError) and "unknown" in str(exc).lower()
+            target = "UNKNOWN" if unknown else "ABORTED"
+            with _connect() as conn:
+                transition_order_intent(
+                    conn, account_id=account_id,
+                    client_order_id=candidate["client_order_id"],
+                    target_state=target,
+                    details={"error": type(exc).__name__},
+                )
+            return {
+                "mode": "DEMO", "status": target,
+                "orders_submitted": unknown,
+                "client_order_id": candidate["client_order_id"],
+                "retry_allowed": False,
+            }
+
+        status = result.get("status")
+        if status == "FILLED_AND_PROTECTED":
+            transitions = ("FILLED_UNVERIFIED", "PROTECTED")
+        elif status == "REJECTED":
+            transitions = ("REJECTED",)
+        elif status == "NOT_SENT":
+            transitions = ("ABORTED",)
+        elif status == "EMERGENCY_CLOSED":
+            transitions = ("PARTIAL", "CLOSED")
+        elif status == "FILLED_POSITION_NOT_OPEN":
+            transitions = ("FILLED_UNVERIFIED", "UNKNOWN")
+        elif status == "EMERGENCY_CLOSE_UNCONFIRMED":
+            transitions = ("PARTIAL", "UNKNOWN")
+        else:
+            transitions = ("UNKNOWN",)
+        with _connect() as conn:
+            for state in transitions:
+                transition_order_intent(
+                    conn, account_id=account_id,
+                    client_order_id=candidate["client_order_id"],
+                    target_state=state, details=result,
+                )
+        return {
+            "mode": "DEMO",
+            "status": status,
+            "orders_submitted": bool(result.get("orders_submitted")),
+            "client_order_id": candidate["client_order_id"],
+            "ledger_state": transitions[-1],
+            "result": result,
+            "retry_allowed": False,
+        }
+    except HTTPException:
+        raise
+    except (DemoExecutionError, OrderLedgerError, CTraderAuthError,
+            InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="DEMO execution was blocked by a safety check.") from exc
+
+
+@app.post("/ctrader/autonomous-tick")
+def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None)):
+    """Scheduled one-pair DEMO scan; disabled unless the explicit Render flag is true."""
+    _require_start_key(x_start_key)
+    if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
+        return {
+            "mode": "DEMO", "status": "DISABLED",
+            "orders_submitted": False, "live_trading_enabled": False,
+        }
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials
+                WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        client_id = _required("CTRADER_CLIENT_ID")
+        client_secret = _required("CTRADER_CLIENT_SECRET")
+        authorised = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token,
+        )
+        if not authorised.get("trade_permission_confirmed"):
+            raise HTTPException(status_code=403, detail="cTrader token trade scope is not confirmed.")
+        demos = [
+            item for item in authorised.get("accounts", [])
+            if item.get("classification_confirmed") and item.get("isLive") is False
+        ]
+        if len(demos) != 1:
+            raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
+        account_id = int(demos[0]["ctidTraderAccountId"])
+        select_demo_account(authorised["accounts"], account_id)
+        # Rotate through one major FX pair per 15-minute tick to stay within provider limits.
+        tick_number = int(datetime.now(timezone.utc).timestamp() // 900)
+        symbol = MAJOR_PAIRS[tick_number % len(MAJOR_PAIRS)]
+        result = ctrader_execute_demo_candidate(
+            account_id=account_id, symbol=symbol, x_start_key=x_start_key,
+        )
+        return {
+            "mode": "DEMO",
+            "tick_number": tick_number,
+            "symbol_scanned": symbol,
+            "account_id": account_id,
+            "live_trading_enabled": False,
+            **result,
+        }
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Autonomous DEMO tick failed closed.") from exc

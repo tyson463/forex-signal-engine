@@ -16,7 +16,7 @@ def test_money_scaling_uses_broker_precision():
 
 
 def test_account_snapshot_reconciles_balance_equity_and_positions():
-    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0)
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0, depositAssetId=1, balanceVersion=7)
     position = Message(
         positionId=77, positionStatus=1, price=1.1, stopLoss=1.09,
         takeProfit=1.12,
@@ -32,6 +32,13 @@ def test_account_snapshot_reconciles_balance_equity_and_positions():
 
     assert result["mode"] == "DEMO"
     assert result["balance"] == 10000.0
+    assert result["balance_version"] == 7
+    assert result["deposit_asset_id"] == 1
+    assert result["manager_bonus"] == 0
+    assert result["ib_bonus"] == 0
+    assert result["non_withdrawable_bonus"] == 0
+    assert result["is_limited_risk"] is False
+    assert result["swap_free"] is False
     assert result["equity"] == 10012.5
     assert result["open_positions_count"] == 1
     assert result["open_positions"][0]["volume_units"] == 10.0
@@ -43,7 +50,7 @@ def test_account_snapshot_reconciles_balance_equity_and_positions():
 
 
 def test_account_snapshot_fails_closed_on_mismatched_account():
-    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0)
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0, depositAssetId=1)
     reconcile = Message(ctidTraderAccountId=123, position=[])
     pnl = Message(ctidTraderAccountId=49889986, moneyDigits=2, positionUnrealizedPnL=[])
 
@@ -52,7 +59,7 @@ def test_account_snapshot_fails_closed_on_mismatched_account():
 
 
 def test_account_snapshot_fails_closed_when_position_pnl_is_missing():
-    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0)
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0, depositAssetId=1)
     position = Message(
         positionId=77, positionStatus=1,
         tradeData=Message(symbolId=1, tradeSide=1, volume=1000),

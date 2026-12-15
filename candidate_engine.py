@@ -1,0 +1,166 @@
+"""Build a DEMO-only research candidate from completed MTF features and fresh prices."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from math import isfinite
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
+
+from config import DEFAULT_RISK_LIMITS, MAJOR_PAIRS
+from demo_risk import DemoRiskError, size_verified_demo_fx_trade
+from multi_timeframe import score_multi_timeframe_setup
+from order_ledger import make_signal_key, make_client_order_id
+
+
+class CandidateError(ValueError):
+    """Raised when a trade candidate cannot be verified."""
+
+
+def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
+                          contract_response, conversion_snapshot, account_state,
+                          now_timestamp=None, risk_pct=0.5):
+    """Create a fully sized but NOT submitted DEMO candidate."""
+    wanted = "".join(ch for ch in str(symbol).upper() if ch.isalpha())
+    if wanted not in MAJOR_PAIRS:
+        raise CandidateError("Only configured major FX pairs are supported.")
+    if not isinstance(contract_response, dict) or contract_response.get("mode") != "DEMO":
+        raise CandidateError("Verified DEMO broker contract is required.")
+    contract = contract_response.get("contract")
+    if not isinstance(contract, dict):
+        raise CandidateError("Broker contract metadata is missing.")
+    if "".join(ch for ch in str(contract.get("symbol_name", "")).upper() if ch.isalpha()) != wanted:
+        raise CandidateError("Broker contract symbol does not match the requested pair.")
+    if not isinstance(quote_snapshot, dict) or quote_snapshot.get("mode") != "DEMO":
+        raise CandidateError("A live DEMO quote snapshot is required.")
+    if quote_snapshot.get("account_id") != account_state.get("account_id"):
+        raise CandidateError("Quote and account snapshots do not belong to the same account.")
+    prices = quote_snapshot.get("prices")
+    rows = [row for row in prices or [] if "".join(ch for ch in str(row.get("symbol", "")).upper() if ch.isalpha()) == wanted]
+    if len(rows) != 1 or rows[0].get("status") != "available":
+        raise CandidateError("A complete broker bid/ask quote is unavailable.")
+    row = rows[0]
+    bid, ask = float(row["bid"]), float(row["ask"])
+    bid_stamp = row.get("bid_timestamp")
+    ask_stamp = row.get("ask_timestamp")
+    if bid_stamp is None or ask_stamp is None:
+        raise CandidateError("Broker bid/ask timestamps are incomplete.")
+    now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
+    bid_age = now - float(bid_stamp) / 1000.0
+    ask_age = now - float(ask_stamp) / 1000.0
+    age = max(bid_age, ask_age)
+    if any(
+        not isfinite(value) or value < 0 or value > DEFAULT_RISK_LIMITS.max_quote_age_seconds
+        for value in (bid_age, ask_age)
+    ):
+        raise CandidateError("Broker bid or ask quote is stale or timestamp is invalid.")
+
+    freshness_limits = {"H4": 8 * 3600, "H1": 2 * 3600, "M15": 30 * 60}
+    for frame, maximum_age in freshness_limits.items():
+        stamp = features_by_timeframe.get(frame, {}).get("last_timestamp")
+        try:
+            bar_age = now - float(stamp)
+        except (TypeError, ValueError):
+            raise CandidateError(f"{frame} candle timestamp is missing or invalid.")
+        if not isfinite(bar_age) or bar_age < -5 or bar_age > maximum_age:
+            raise CandidateError(f"{frame} completed candle data is stale.")
+    if conversion_snapshot.get("account_id") != account_state.get("account_id"):
+        raise CandidateError("Conversion and account snapshots do not belong to the same DEMO account.")
+    if not conversion_snapshot.get("same_currency"):
+        retrieved_at = conversion_snapshot.get("retrieved_at")
+        try:
+            conversion_time = datetime.fromisoformat(str(retrieved_at).replace("Z", "+00:00"))
+            if conversion_time.tzinfo is None:
+                raise ValueError
+            elapsed = now - conversion_time.astimezone(timezone.utc).timestamp()
+            max_side_age = max(
+                float(item["age_seconds"])
+                for item in conversion_snapshot.get("quotes", [])
+            )
+        except (TypeError, ValueError, KeyError):
+            raise CandidateError("Conversion quote timestamp or chain is incomplete.")
+        if elapsed < 0 or max_side_age + elapsed > DEFAULT_RISK_LIMITS.max_quote_age_seconds:
+            raise CandidateError("Account-currency conversion quotes became stale before evaluation.")
+    analysis = score_multi_timeframe_setup(features_by_timeframe)
+    if not analysis["ready_for_risk_review"] or analysis["direction"] not in {"BUY", "SELL"}:
+        return {
+            "mode": "DEMO", "orders_submitted": False,
+            "candidate": False, "signal": "WAIT",
+            "score": analysis["score"], "classification": analysis["classification"],
+            "reasons": analysis["reasons"],
+        }
+    if any(position.get("symbol_id") == contract.get("symbol_id")
+           for position in account_state.get("open_positions", [])):
+        raise CandidateError("An open position already exists for this symbol.")
+
+    pip_position = int(contract["pip_position"])
+    digits = int(contract["digits"])
+    if not 2 <= digits <= 10 or not 1 <= pip_position <= digits:
+        raise CandidateError("Broker pip precision is invalid.")
+    pip_size = 10 ** (-pip_position)
+    spread_pips = (ask - bid) / pip_size
+    entry = ask if analysis["direction"] == "BUY" else bid
+    m15 = features_by_timeframe["M15"]
+    atr = float(m15["atr14"])
+    recent_high = float(m15["market_structure"]["recent_high"])
+    recent_low = float(m15["market_structure"]["recent_low"])
+    if not all(isfinite(v) and v > 0 for v in (atr, recent_high, recent_low)):
+        raise CandidateError("M15 ATR or market structure is invalid.")
+
+    price_step = max(Decimal("0.00001"), Decimal(1).scaleb(-digits))
+    entry_d = Decimal(str(entry))
+    if analysis["direction"] == "BUY":
+        raw_stop = Decimal(str(min(recent_low - 0.1 * atr, entry - 1.5 * atr)))
+        stop = float((raw_stop / price_step).to_integral_value(rounding=ROUND_FLOOR) * price_step)
+        stop_distance = entry_d - Decimal(str(stop))
+        raw_take = entry_d + (stop_distance * Decimal("2"))
+        take = float((raw_take / price_step).to_integral_value(rounding=ROUND_CEILING) * price_step)
+    else:
+        raw_stop = Decimal(str(max(recent_high + 0.1 * atr, entry + 1.5 * atr)))
+        stop = float((raw_stop / price_step).to_integral_value(rounding=ROUND_CEILING) * price_step)
+        stop_distance = Decimal(str(stop)) - entry_d
+        raw_take = entry_d - (stop_distance * Decimal("2"))
+        take = float((raw_take / price_step).to_integral_value(rounding=ROUND_FLOOR) * price_step)
+
+    try:
+        sizing = size_verified_demo_fx_trade(
+            contract=contract, conversion_snapshot=conversion_snapshot,
+            account_state=account_state, side=analysis["direction"],
+            entry=entry, stop_loss=stop, take_profit=take,
+            bid=bid, ask=ask, quote_age_seconds=age,
+            spread_pips=spread_pips, risk_pct=risk_pct,
+        )
+    except DemoRiskError as exc:
+        raise CandidateError(str(exc)) from exc
+    signal_key = make_signal_key(
+        account_id=account_state["account_id"],
+        symbol=wanted, side=analysis["direction"],
+        strategy_version=analysis["strategy_version"],
+        h4_timestamp=features_by_timeframe["H4"]["last_timestamp"],
+        h1_timestamp=features_by_timeframe["H1"]["last_timestamp"],
+        m15_timestamp=features_by_timeframe["M15"]["last_timestamp"],
+    )
+    client_order_id = make_client_order_id(
+        account_id=account_state["account_id"], signal_key=signal_key,
+    )
+    return {
+        **sizing,
+        "signal_key": signal_key,
+        "client_order_id": client_order_id,
+        "candidate": True,
+        "signal": analysis["direction"],
+        "score": analysis["score"],
+        "classification": analysis["classification"],
+        "strategy_version": analysis["strategy_version"],
+        "feature_versions": {
+            frame: features_by_timeframe[frame].get("feature_version")
+            for frame in ("H4", "H1", "M15")
+        },
+        "entry_price": entry,
+        "stop_loss": stop,
+        "take_profit": take,
+        "quote_age_seconds": age,
+        "bid_age_seconds": bid_age,
+        "ask_age_seconds": ask_age,
+        "spread_pips": spread_pips,
+        "reasons": analysis["reasons"],
+        "orders_submitted": False,
+    }

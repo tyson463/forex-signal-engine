@@ -1,0 +1,37 @@
+name: DEMO Trading Scheduler
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forex-demo-trading-scheduler
+  cancel-in-progress: false
+
+jobs:
+  demo-tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - name: Wake and run one guarded DEMO scan
+        env:
+          OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
+          DEMO_SCHEDULER_ENABLED: ${{ vars.DEMO_SCHEDULER_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [ "${DEMO_SCHEDULER_ENABLED:-false}" != "true" ]; then
+            echo "DEMO scheduler is disabled until the service is deployed and verified."
+            exit 0
+          fi
+          if [ -z "${OAUTH_START_KEY}" ]; then
+            echo "::warning::Repository secret OAUTH_START_KEY is not configured."
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 320 \
+            --request POST \
+            --header "X-Start-Key: ${OAUTH_START_KEY}" \
+            "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick"
