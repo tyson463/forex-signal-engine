@@ -45,6 +45,24 @@ def _price_from_relative(value, digits: int) -> float:
         raise CTraderAuthError("Broker returned an invalid relative price.") from exc
 
 
+def _merge_spot_quote(event, digits: int, previous=None):
+    """Merge optional bid/ask fields across spot events for one symbol."""
+    quote = dict(previous or {})
+    if _has_field(event, "bid"):
+        quote["bid"] = _price_from_relative(event.bid, digits)
+    if _has_field(event, "ask"):
+        quote["ask"] = _price_from_relative(event.ask, digits)
+    if "bid" not in quote or "ask" not in quote:
+        return None
+    bid, ask = quote["bid"], quote["ask"]
+    if bid <= 0 or ask <= 0 or ask < bid:
+        return None
+    quote["spread"] = round(ask - bid, digits)
+    if _has_field(event, "timestamp"):
+        quote["event_timestamp"] = int(event.timestamp)
+    return quote
+
+
 def fetch_demo_symbols(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, timeout: float = 20.0,
@@ -283,20 +301,15 @@ def fetch_demo_spot_prices(
                     symbol_id = int(getattr(event, "symbolId", 0))
                     if symbol_id not in metadata:
                         return
-                    if not (_has_field(event, "bid") and _has_field(event, "ask")):
-                        return
-                    bid = _price_from_relative(event.bid, metadata[symbol_id]["digits"])
-                    ask = _price_from_relative(event.ask, metadata[symbol_id]["digits"])
-                    if bid <= 0 or ask <= 0 or ask < bid:
-                        return
                     pair = next((p for p, item in symbol_names.items() if item["symbol_id"] == symbol_id), None)
                     if not pair:
                         return
-                    quotes[symbol_id] = {
-                        "bid": bid, "ask": ask,
-                        "spread": round(ask - bid, metadata[symbol_id]["digits"]),
-                        "event_timestamp": int(event.timestamp) if _has_field(event, "timestamp") else None,
-                    }
+                    quote = _merge_spot_quote(
+                        event, metadata[symbol_id]["digits"], quotes.get(symbol_id)
+                    )
+                    if quote is None:
+                        return
+                    quotes[symbol_id] = quote
                     if len(quotes) == len(MAJOR_PAIRS):
                         finish()
             except Exception:
