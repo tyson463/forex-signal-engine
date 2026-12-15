@@ -382,6 +382,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                                 requested_volume=int(candidate["volume_protocol_units"]),
                                 relative_stop_loss=int(request.relativeStopLoss),
                                 relative_take_profit=int(request.relativeTakeProfit),
+                                price_tolerance=(0.5 * (10 ** -int(candidate["digits"]))) + 1e-8,
                             )
                             finish(verified)
                         except ExecutionVerificationError:
