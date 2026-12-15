@@ -234,7 +234,7 @@ def fetch_demo_conversion_quotes(
         client.setConnectedCallback(on_connected)
         client.setMessageReceivedCallback(on_message)
         client.startService()
-        reactor.callLater(timeout, finish, None, CTraderAuthError("DEMO conversion quote request timed out."))
+        reactor.callLater(max(timeout, 45.0), finish, None, CTraderAuthError("DEMO conversion quote request timed out."))
 
     reactor.callFromThread(start)
     try:
