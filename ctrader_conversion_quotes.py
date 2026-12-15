@@ -145,7 +145,10 @@ def fetch_demo_conversion_quotes(
                     merged = _merge_spot_quote(event, metadata[sid], quotes.get(sid))
                     if merged is not None:
                         quotes[sid] = merged
-                    if len(quotes) == len(chain):
+                    if len(quotes) == len(chain) and all(
+                        all(key in quotes[item["symbol_id"]] for key in ("bid", "ask", "bid_timestamp", "ask_timestamp"))
+                        for item in chain
+                    ):
                         now = time.time()
                         rows = []
                         for item in chain:
