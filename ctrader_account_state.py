@@ -45,6 +45,11 @@ def summarise_account_state(trader, reconcile, pnl):
                 "entry_price": float(position.price) if position.HasField("price") else None,
                 "stop_loss": float(position.stopLoss) if position.HasField("stopLoss") else None,
                 "take_profit": float(position.takeProfit) if position.HasField("takeProfit") else None,
+                "open_timestamp_ms": (
+                    int(trade.openTimestamp)
+                    if hasattr(trade, "HasField") and trade.HasField("openTimestamp")
+                    else None
+                ),
             })
         pnl_by_id = {}
         for item in pnl.positionUnrealizedPnL:
@@ -55,6 +60,8 @@ def summarise_account_state(trader, reconcile, pnl):
         expected_ids = {row["position_id"] for row in open_positions}
         if set(pnl_by_id) != expected_ids:
             raise CTraderAuthError("Open-position PnL snapshot is incomplete.")
+        for row in open_positions:
+            row["net_unrealized_pnl"] = round(pnl_by_id[row["position_id"]], 8)
         net_unrealized = sum(pnl_by_id.values())
         equity = balance + net_unrealized
         if balance <= 0 or equity <= 0:
