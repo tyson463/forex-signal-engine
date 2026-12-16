@@ -62,7 +62,7 @@ def test_higher_profit_but_nonnegative_slower_trade_is_not_closed():
     }
     result = choose_weaker_position(data, samples, 230_000)
     assert result["action"] == "HOLD"
-    assert result["reason"] == "higher_profit_contribution_not_clearly_weaker"
+    assert result["reason"] == "no_clear_weaker_trade_to_rotate"
 
 
 def test_higher_profit_trade_can_be_closed_if_its_momentum_turns_negative():
@@ -102,7 +102,7 @@ def test_early_reversal_protects_profitable_trade_below_combined_target():
     assert result["exit_trigger"] == "SUSTAINED_ADVERSE_MOVEMENT"
 
 
-def test_early_reversal_does_not_close_trade_that_is_already_at_a_loss():
+def test_sustained_adverse_movement_closes_even_if_trade_is_already_at_a_loss():
     data = snapshot(4.0)
     data["open_positions"][0]["net_unrealized_pnl"] = -0.5
     data["open_positions"][1]["net_unrealized_pnl"] = 4.5
@@ -111,11 +111,12 @@ def test_early_reversal_does_not_close_trade_that_is_already_at_a_loss():
         22: [(100_000, 3.5), (220_000, 4.5)],
     }
     result = choose_weaker_position(data, samples, 230_000)
-    assert result["action"] == "HOLD"
-    assert result["reason"] == "below_combined_profit_trigger"
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 11
+    assert result["exit_trigger"] == "SUSTAINED_ADVERSE_MOVEMENT"
 
 
-def test_early_reversal_requires_other_position_not_to_be_falling():
+def test_adverse_position_can_be_exited_even_if_the_other_position_is_also_falling():
     data = snapshot(4.0)
     data["open_positions"][0]["net_unrealized_pnl"] = 1.5
     data["open_positions"][1]["net_unrealized_pnl"] = 2.5
@@ -124,7 +125,9 @@ def test_early_reversal_requires_other_position_not_to_be_falling():
         22: [(100_000, 3.0), (220_000, 2.5)],
     }
     result = choose_weaker_position(data, samples, 230_000)
-    assert result["action"] == "HOLD"
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 11
+    assert result["exit_trigger"] == "SUSTAINED_ADVERSE_MOVEMENT"
 
 
 def test_single_losing_position_exits_on_sustained_adverse_movement():
