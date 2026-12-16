@@ -778,7 +778,9 @@ def close_demo_position_for_profit(*, client_id, client_secret, access_token,
                     return
                 if message.payloadType == ProtoOAExecutionEvent().payloadType and stage["value"] == "closing":
                     event = Protobuf.extract(message)
-                    if int(event.ctidTraderAccountId) == account_id:
+                    if (int(event.ctidTraderAccountId) == account_id
+                            and event.HasField("position")
+                            and int(event.position.positionId) == target_position_id):
                         reconcile()
                     return
                 if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile":
