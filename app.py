@@ -920,7 +920,8 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
         )
         if (account_snapshot.get("mode") != "DEMO"
                 or not account_snapshot.get("account_classification_confirmed")
-                or account_snapshot.get("account_id") != account_id):
+                or account_snapshot.get("account_id") != account_id
+                or not account_snapshot.get("trading_permission_confirmed")):
             raise HTTPException(status_code=403, detail="Profit manager requires a verified DEMO account snapshot.")
         manager_now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         with _connect() as conn:
@@ -969,6 +970,8 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
             keeper = by_id.get(int(decision["keep_position_id"]))
             if (not target or not keeper
                     or not target.get("volume_protocol_units")
+                    or target.get("stop_loss") is None
+                    or target.get("take_profit") is None
                     or keeper.get("stop_loss") is None
                     or keeper.get("take_profit") is None):
                 return {
