@@ -968,12 +968,10 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
             by_id = {int(p["position_id"]): p for p in account_snapshot["open_positions"]}
             target = by_id.get(int(decision["position_id"]))
             keeper = by_id.get(int(decision["keep_position_id"]))
-            if (not target or not keeper
+            if (not target or (decision.get("keep_position_id") is not None and not keeper)
                     or not target.get("volume_protocol_units")
-                    or target.get("stop_loss") is None
-                    or target.get("take_profit") is None
-                    or keeper.get("stop_loss") is None
-                    or keeper.get("take_profit") is None):
+                    or target.get("stop_loss") is None or target.get("take_profit") is None
+                    or (keeper is not None and (keeper.get("stop_loss") is None or keeper.get("take_profit") is None))):
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_HELD",
                     "reason": "position_volume_or_retained_protection_unverified",
@@ -986,7 +984,7 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
             )
             fresh_by_id = {int(p["position_id"]): p for p in fresh.get("open_positions", [])}
             fresh_target = fresh_by_id.get(int(decision["position_id"]))
-            fresh_keeper = fresh_by_id.get(int(decision["keep_position_id"]))
+            fresh_keeper = fresh_by_id.get(int(decision["keep_position_id"])) if decision.get("keep_position_id") is not None else None
             combined = float(fresh.get("net_unrealized_pnl", 0))
             early_exit = decision.get("exit_trigger") == "EARLY_PROFIT_PROTECTION"
             fresh_target_pnl = float((fresh_target or {}).get("net_unrealized_pnl", 0))
@@ -1010,7 +1008,7 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
                     CREATE TABLE IF NOT EXISTS profit_exit_intents (
                         account_id BIGINT NOT NULL,
                         position_id BIGINT NOT NULL,
-                        keep_position_id BIGINT NOT NULL,
+                        keep_position_id BIGINT,
                         state TEXT NOT NULL,
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         result JSONB,
@@ -1024,7 +1022,7 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
                     ON CONFLICT (account_id, position_id) DO NOTHING
                     RETURNING position_id
                 """, (account_id, int(fresh_target["position_id"]),
-                      int(fresh_keeper["position_id"]))).fetchone()
+                      int(fresh_keeper["position_id"]) if fresh_keeper else None)).fetchone()
             if not reserved:
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_ALREADY_ATTEMPTED",
@@ -1037,9 +1035,9 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
                 access_token=access_token, account_id=account_id,
                 target_position_id=int(fresh_target["position_id"]),
                 target_volume=int(fresh_target["volume_protocol_units"]),
-                keep_position_id=int(fresh_keeper["position_id"]),
-                expected_stop_loss=fresh_keeper["stop_loss"],
-                expected_take_profit=fresh_keeper["take_profit"],
+                keep_position_id=int(fresh_keeper["position_id"]) if fresh_keeper else None,
+                expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
+                expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
             )
             with _connect() as conn:
                 conn.execute("""
