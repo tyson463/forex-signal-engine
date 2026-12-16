@@ -49,7 +49,9 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
             elapsed = (latest_t - first[0]) / 1000.0
             velocity = (latest_pnl - first[1]) / elapsed
             age_seconds = (now_ms - opened) / 1000.0
-            if age_seconds < 0:
+            # Require the measured trend to belong to this position's actual
+            # lifetime; do not compare pre-entry or stale history.
+            if age_seconds < MIN_SAMPLE_SECONDS or first[0] < opened or latest_t - opened < MIN_SAMPLE_SECONDS * 1000:
                 raise ValueError
             scored.append({"position_id": pid, "pnl": pnl,
                            "velocity": velocity, "age_seconds": age_seconds})
@@ -67,6 +69,11 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
     stronger = b if weaker is a else a
     if stronger["velocity"] <= 0:
         return {"action": "HOLD", "reason": "no_positive_momentum_to_preserve"}
+    # A slower trade that has already banked more floating profit is not
+    # automatically the weaker one. Close it only if its momentum has turned
+    # negative; otherwise wait for clearer evidence.
+    if weaker["pnl"] > stronger["pnl"] and weaker["velocity"] >= 0:
+        return {"action": "HOLD", "reason": "higher_profit_contribution_not_clearly_weaker"}
     return {
         "action": "CLOSE_WEAKER",
         "position_id": weaker["position_id"],
