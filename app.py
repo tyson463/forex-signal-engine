@@ -995,6 +995,35 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
                     "reason": "fresh_broker_recheck_changed_or_left_profit_zone",
                     "orders_submitted": False, "live_trading_enabled": False,
                 }
+            # Durable one-shot close intent: if broker outcome is ambiguous,
+            # never resend this close automatically on a later tick.
+            with _connect() as conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS profit_exit_intents (
+                        account_id BIGINT NOT NULL,
+                        position_id BIGINT NOT NULL,
+                        keep_position_id BIGINT NOT NULL,
+                        state TEXT NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        result JSONB,
+                        PRIMARY KEY (account_id, position_id)
+                    )
+                """)
+                reserved = conn.execute("""
+                    INSERT INTO profit_exit_intents
+                        (account_id, position_id, keep_position_id, state)
+                    VALUES (%s, %s, %s, 'SENT')
+                    ON CONFLICT (account_id, position_id) DO NOTHING
+                    RETURNING position_id
+                """, (account_id, int(fresh_target["position_id"]),
+                      int(fresh_keeper["position_id"]))).fetchone()
+            if not reserved:
+                return {
+                    "mode": "DEMO", "status": "PROFIT_EXIT_ALREADY_ATTEMPTED",
+                    "position_id": int(fresh_target["position_id"]),
+                    "orders_submitted": False, "retry_allowed": False,
+                    "live_trading_enabled": False,
+                }
             exit_result = close_demo_position_for_profit(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, account_id=account_id,
@@ -1004,6 +1033,14 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
                 expected_stop_loss=fresh_keeper["stop_loss"],
                 expected_take_profit=fresh_keeper["take_profit"],
             )
+            with _connect() as conn:
+                conn.execute("""
+                    UPDATE profit_exit_intents
+                    SET state = %s, result = %s::jsonb
+                    WHERE account_id = %s AND position_id = %s
+                """, (str(exit_result.get("status", "UNKNOWN")),
+                      __import__("json").dumps(exit_result, default=str),
+                      account_id, int(fresh_target["position_id"])))
             return {
                 "mode": "DEMO", "status": exit_result.get("status"),
                 "profit_manager": decision, "result": exit_result,
