@@ -1015,6 +1015,7 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
                         PRIMARY KEY (account_id, position_id)
                     )
                 """)
+                conn.execute("ALTER TABLE profit_exit_intents ALTER COLUMN keep_position_id DROP NOT NULL")
                 reserved = conn.execute("""
                     INSERT INTO profit_exit_intents
                         (account_id, position_id, keep_position_id, state)
