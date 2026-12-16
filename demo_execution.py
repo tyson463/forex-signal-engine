@@ -688,3 +688,137 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         raise DemoExecutionError(
             "Execution result is unknown. Do not retry; reconcile broker orders and positions first."
         ) from exc
+
+
+def close_demo_position_for_profit(*, client_id, client_secret, access_token,
+                                   account_id, target_position_id, target_volume,
+                                   keep_position_id, expected_stop_loss,
+                                   expected_take_profit, timeout=20.0):
+    """Close one selected DEMO position and verify the other position's protection."""
+    if MODE != "DEMO" or LIVE_TRADING_ENABLED or os.getenv("LIVE_TRADING_ENABLED", "false").lower() == "true":
+        raise DemoExecutionError("Profit exits are DEMO-only; live trading must remain disabled.")
+    if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
+        raise DemoExecutionError("Autonomous DEMO execution is disabled.")
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+           for v in (account_id, target_position_id, target_volume, keep_position_id)):
+        raise DemoExecutionError("Profit-exit position identifiers or volume are invalid.")
+    if target_position_id == keep_position_id:
+        raise DemoExecutionError("Profit-exit target and retained positions must differ.")
+    authorised = discover_authorized_accounts(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, timeout=timeout,
+    )
+    select_demo_account(authorised.get("accounts", []), account_id)
+    account_auth = build_demo_account_auth_request(
+        authorised.get("accounts", []), account_id, access_token,
+    )
+    request = build_demo_close_position_request(
+        account_id=account_id, position_id=target_position_id, volume=target_volume,
+    )
+    reactor = _get_reactor()
+    result = Future()
+
+    def start():
+        from ctrader_open_api import Client, Protobuf, TcpProtocol
+        from ctrader_open_api.endpoints import EndPoints
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+            ProtoOAApplicationAuthRes, ProtoOAAccountAuthRes, ProtoOAErrorRes,
+            ProtoOAExecutionEvent, ProtoOAReconcileRes,
+        )
+        client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+        _configure_response_timeout(client, timeout)
+        stage = {"value": "application_auth"}
+        sent = {"value": False}
+
+        def finish(payload):
+            if result.done():
+                return
+            try:
+                client.stopService()
+            except Exception:
+                pass
+            result.set_result(payload)
+
+        def reconcile():
+            stage["value"] = "reconcile"
+            client.send(build_demo_reconcile_request(account_id)).addErrback(
+                lambda _failure: finish({"status": "UNKNOWN", "orders_submitted": sent["value"],
+                                         "requires_manual_intervention": True, "retry_allowed": False})
+            )
+
+        def on_connected(_client):
+            client.send(build_application_auth_request(client_id, client_secret)).addErrback(
+                lambda _failure: finish({"status": "NOT_SENT", "orders_submitted": False, "retry_allowed": False})
+            )
+
+        def on_message(_client, message):
+            try:
+                if message.payloadType == ProtoOAErrorRes().payloadType:
+                    finish({"status": "UNKNOWN" if sent["value"] else "NOT_SENT",
+                            "orders_submitted": sent["value"],
+                            "requires_manual_intervention": sent["value"], "retry_allowed": False})
+                    return
+                if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
+                    stage["value"] = "account_auth"
+                    client.send(account_auth).addErrback(
+                        lambda _failure: finish({"status": "NOT_SENT", "orders_submitted": False, "retry_allowed": False})
+                    )
+                    return
+                if stage["value"] == "account_auth" and message.payloadType == ProtoOAAccountAuthRes().payloadType:
+                    auth = Protobuf.extract(message)
+                    if int(auth.ctidTraderAccountId) != account_id:
+                        finish({"status": "NOT_SENT", "orders_submitted": False, "retry_allowed": False})
+                        return
+                    sent["value"] = True
+                    stage["value"] = "closing"
+                    client.send(request).addErrback(
+                        lambda _failure: finish({"status": "UNKNOWN", "orders_submitted": True,
+                                                 "requires_manual_intervention": True, "retry_allowed": False})
+                    )
+                    return
+                if message.payloadType == ProtoOAExecutionEvent().payloadType and stage["value"] == "closing":
+                    event = Protobuf.extract(message)
+                    if int(event.ctidTraderAccountId) == account_id:
+                        reconcile()
+                    return
+                if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile":
+                    state = Protobuf.extract(message)
+                    if int(state.ctidTraderAccountId) != account_id:
+                        finish({"status": "UNKNOWN", "orders_submitted": True,
+                                "requires_manual_intervention": True, "retry_allowed": False})
+                        return
+                    open_rows = [p for p in state.position if int(p.positionStatus) == 1]
+                    target_open = any(int(p.positionId) == target_position_id for p in open_rows)
+                    keep_rows = [p for p in open_rows if int(p.positionId) == keep_position_id]
+                    if not target_open and len(keep_rows) == 1:
+                        retained = keep_rows[0]
+                        sl = float(retained.stopLoss) if retained.HasField("stopLoss") else None
+                        tp = float(retained.takeProfit) if retained.HasField("takeProfit") else None
+                        if sl == expected_stop_loss and tp == expected_take_profit:
+                            finish({"status": "PROFIT_EXIT_CONFIRMED", "orders_submitted": True,
+                                    "closed_position_id": target_position_id,
+                                    "retained_position_id": keep_position_id,
+                                    "retained_stop_loss": sl, "retained_take_profit": tp,
+                                    "retry_allowed": False})
+                            return
+                    finish({"status": "UNKNOWN", "orders_submitted": True,
+                            "requires_manual_intervention": True, "retry_allowed": False})
+            except Exception:
+                finish({"status": "UNKNOWN" if sent["value"] else "NOT_SENT",
+                        "orders_submitted": sent["value"],
+                        "requires_manual_intervention": sent["value"], "retry_allowed": False})
+
+        client.setConnectedCallback(on_connected)
+        client.setMessageReceivedCallback(on_message)
+        client.startService()
+        reactor.callLater(max(timeout, 45.0), finish, {
+            "status": "UNKNOWN" if sent["value"] else "NOT_SENT",
+            "orders_submitted": sent["value"],
+            "requires_manual_intervention": sent["value"], "retry_allowed": False,
+        })
+
+    reactor.callFromThread(start)
+    try:
+        return result.result(timeout=max(timeout + 5, 50))
+    except FutureTimeout as exc:
+        raise DemoExecutionError("Profit-exit result is unknown; reconcile positions manually before retrying.") from exc
