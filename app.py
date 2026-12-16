@@ -1190,10 +1190,26 @@ def ctrader_dashboard_data(x_start_key: str | None = Header(default=None)):
         }
         try:
             daily = ctrader_demo_daily_loss(account_id=account_id, x_start_key=x_start_key)
-            if daily.get("daily_loss_status") == "VERIFIED":
-                result["daily_pnl"] = daily.get("daily_pnl")
+            if daily.get("daily_loss_status") == "VERIFIED" and daily.get("risk_ready") is True:
+                for field in (
+                    "daily_pnl", "daily_loss_pct", "daily_loss_status", "risk_ready",
+                    "day_start_balance", "realized_pnl", "unrealized_pnl",
+                    "cashflow_adjustment", "day_start_utc", "history_complete",
+                ):
+                    result[field] = daily.get(field)
+            else:
+                result.update({
+                    "daily_loss_status": daily.get("daily_loss_status", "NOT_ESTABLISHED"),
+                    "risk_ready": False,
+                    "daily_loss_pct": None,
+                })
         except HTTPException:
-            logger.info("Dashboard daily PnL unavailable; open-position snapshot remains valid.")
+            result.update({
+                "daily_loss_status": "NOT_ESTABLISHED",
+                "risk_ready": False,
+                "daily_loss_pct": None,
+            })
+            logger.info("Dashboard daily risk unavailable; open-position snapshot remains valid.")
         return result
     except HTTPException:
         raise
