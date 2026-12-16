@@ -6,16 +6,16 @@ def snapshot(combined=8.0):
         "mode": "DEMO", "open_positions_count": 2,
         "net_unrealized_pnl": combined,
         "open_positions": [
-            {"position_id": 11, "net_unrealized_pnl": 4.0, "open_timestamp_ms": 1_000},
-            {"position_id": 22, "net_unrealized_pnl": 4.0, "open_timestamp_ms": 2_000},
+            {"position_id": 11, "net_unrealized_pnl": combined / 2, "open_timestamp_ms": 1_000},
+            {"position_id": 22, "net_unrealized_pnl": combined / 2, "open_timestamp_ms": 2_000},
         ],
     }
 
 
 def history():
     return {
-        11: [(100_000, 3.0), (220_000, 3.2)],
-        22: [(100_000, 2.0), (220_000, 3.0)],
+        11: [(100_000, 3.0), (220_000, 4.0)],
+        22: [(100_000, 2.0), (220_000, 4.0)],
     }
 
 
@@ -46,8 +46,8 @@ def test_more_than_two_positions_holds():
 
 def test_no_clear_momentum_winner_holds():
     samples = {
-        11: [(100_000, 3.0), (220_000, 3.2)],
-        22: [(100_000, 2.0), (220_000, 2.2)],
+        11: [(100_000, 3.0), (220_000, 4.0)],
+        22: [(100_000, 2.0), (220_000, 4.0)],
     }
     assert choose_weaker_position(snapshot(), samples, 230_000)["action"] == "HOLD"
 
@@ -66,7 +66,7 @@ def test_higher_profit_trade_can_be_closed_if_its_momentum_turns_negative():
     data["open_positions"][0]["net_unrealized_pnl"] = 5.0
     data["open_positions"][1]["net_unrealized_pnl"] = 3.0
     samples = {
-        11: [(100_000, 3.0), (220_000, 2.0)],
+        11: [(100_000, 6.0), (220_000, 5.0)],
         22: [(100_000, 2.0), (220_000, 3.0)],
     }
     result = choose_weaker_position(data, samples, 230_000)
