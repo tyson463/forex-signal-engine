@@ -947,13 +947,13 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
             conn.execute("""
                 DELETE FROM profit_exit_pnl_samples
                 WHERE account_id = %s AND captured_at_ms < %s
-            """, (account_id, manager_now_ms - 3600000))
+            """, (account_id, manager_now_ms - 7200000))
             rows = conn.execute("""
                 SELECT position_id, captured_at_ms, net_pnl
                 FROM profit_exit_pnl_samples
                 WHERE account_id = %s AND captured_at_ms >= %s
                 ORDER BY position_id, captured_at_ms DESC
-            """, (account_id, manager_now_ms - 1800000)).fetchall()
+            """, (account_id, manager_now_ms - 3900000)).fetchall()
         pnl_history = {}
         for position_id, captured_at_ms, net_pnl in rows:
             pnl_history.setdefault(int(position_id), []).append(
@@ -990,7 +990,8 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
             combined = float(fresh.get("net_unrealized_pnl", 0))
             early_exit = decision.get("exit_trigger") == "EARLY_PROFIT_PROTECTION"
             fresh_target_pnl = float((fresh_target or {}).get("net_unrealized_pnl", 0))
-            profit_gate_failed = (fresh_target_pnl <= 0 or combined <= 0) if early_exit else combined < 7.0
+            risk_exit = decision.get("exit_trigger") in ("SUSTAINED_ADVERSE_MOVEMENT", "ONE_HOUR_STAGNATION")
+            profit_gate_failed = False if risk_exit else ((fresh_target_pnl <= 0 or combined <= 0) if early_exit else combined < 7.0)
             if (fresh.get("mode") != "DEMO" or fresh.get("account_id") != account_id
                     or profit_gate_failed or len(fresh_by_id) != 2
                     or not fresh_target or not fresh_keeper
