@@ -42,6 +42,7 @@ def summarise_account_state(trader, reconcile, pnl):
                 "symbol_id": int(trade.symbolId),
                 "side": "BUY" if int(trade.tradeSide) == 1 else "SELL",
                 "volume_units": int(trade.volume) / 100,
+                "volume_protocol_units": int(trade.volume),
                 "entry_price": float(position.price) if position.HasField("price") else None,
                 "stop_loss": float(position.stopLoss) if position.HasField("stopLoss") else None,
                 "take_profit": float(position.takeProfit) if position.HasField("takeProfit") else None,
