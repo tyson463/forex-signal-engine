@@ -28,8 +28,8 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return {"action": "HOLD", "reason": "combined_pnl_unavailable"}
-    if not PROFIT_FLOOR <= combined <= PROFIT_CEILING:
-        return {"action": "HOLD", "reason": "outside_combined_profit_zone",
+    if combined < PROFIT_FLOOR:
+        return {"action": "HOLD", "reason": "below_combined_profit_trigger",
                 "combined_pnl": combined}
 
     scored = []
