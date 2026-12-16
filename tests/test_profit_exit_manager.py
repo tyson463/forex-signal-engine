@@ -99,7 +99,7 @@ def test_early_reversal_protects_profitable_trade_below_combined_target():
     assert result["action"] == "CLOSE_WEAKER"
     assert result["position_id"] == 11
     assert result["keep_position_id"] == 22
-    assert result["exit_trigger"] == "EARLY_PROFIT_PROTECTION"
+    assert result["exit_trigger"] == "SUSTAINED_ADVERSE_MOVEMENT"
 
 
 def test_early_reversal_does_not_close_trade_that_is_already_at_a_loss():
@@ -125,3 +125,30 @@ def test_early_reversal_requires_other_position_not_to_be_falling():
     }
     result = choose_weaker_position(data, samples, 230_000)
     assert result["action"] == "HOLD"
+
+
+def test_single_losing_position_exits_on_sustained_adverse_movement():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.5,
+            "open_positions":[{"position_id":33,"net_unrealized_pnl":-0.5,"open_timestamp_ms":1000}]}
+    samples = {33:[(100000,0.5),(220000,-0.5)]}
+    result = choose_weaker_position(data,samples,230000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 33 and result["keep_position_id"] is None
+    assert result["exit_trigger"] == "SUSTAINED_ADVERSE_MOVEMENT"
+
+
+def test_single_position_exits_after_one_hour_without_forward_progress():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":0.1,
+            "open_positions":[{"position_id":44,"net_unrealized_pnl":0.1,"open_timestamp_ms":1000}]}
+    samples = {44:[(1000,0.0),(3601000,0.1)]}
+    result = choose_weaker_position(data,samples,3602000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 44 and result["keep_position_id"] is None
+    assert result["exit_trigger"] == "ONE_HOUR_STAGNATION"
+
+
+def test_single_position_does_not_exit_just_for_normal_positive_progress():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":1.0,
+            "open_positions":[{"position_id":55,"net_unrealized_pnl":1.0,"open_timestamp_ms":1000}]}
+    samples = {55:[(100000,0.5),(220000,1.0)]}
+    assert choose_weaker_position(data,samples,230000)["action"] == "HOLD"
