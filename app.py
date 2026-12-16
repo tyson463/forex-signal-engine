@@ -1070,6 +1070,7 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
             "symbol_scanned": symbol,
             "account_id": account_id,
             "live_trading_enabled": False,
+            "profit_manager": decision,
             **result,
         }
     except HTTPException:
