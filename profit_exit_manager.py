@@ -1,0 +1,79 @@
+"""Conservative combined-profit exit selection for two DEMO positions."""
+from __future__ import annotations
+
+from math import isfinite
+
+PROFIT_FLOOR = 7.0
+PROFIT_CEILING = 10.0
+MIN_SAMPLE_SECONDS = 60.0
+MIN_VELOCITY_GAP = 0.0005  # account-currency units per second
+
+
+def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
+    """Return a position id only when two fresh positions have comparable history.
+
+    history maps position_id to [(timestamp_ms, net_pnl), ...].
+    Missing/stale/ambiguous evidence always means HOLD.
+    """
+    if not isinstance(snapshot, dict) or snapshot.get("mode") != "DEMO":
+        return {"action": "HOLD", "reason": "unverified_demo_snapshot"}
+    if snapshot.get("open_positions_count") != 2:
+        return {"action": "HOLD", "reason": "requires_exactly_two_positions"}
+    positions = snapshot.get("open_positions")
+    if not isinstance(positions, list) or len(positions) != 2:
+        return {"action": "HOLD", "reason": "position_snapshot_incomplete"}
+    try:
+        combined = float(snapshot["net_unrealized_pnl"])
+        if not isfinite(combined):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return {"action": "HOLD", "reason": "combined_pnl_unavailable"}
+    if not PROFIT_FLOOR <= combined <= PROFIT_CEILING:
+        return {"action": "HOLD", "reason": "outside_combined_profit_zone",
+                "combined_pnl": combined}
+
+    scored = []
+    for row in positions:
+        try:
+            pid = int(row["position_id"])
+            pnl = float(row["net_unrealized_pnl"])
+            opened = int(row["open_timestamp_ms"])
+            samples = sorted((int(t), float(v)) for t, v in history.get(pid, []))
+            if not isfinite(pnl) or not samples or not isfinite(samples[-1][1]):
+                raise ValueError
+            latest_t, latest_pnl = samples[-1]
+            first = next((sample for sample in samples[:-1]
+                          if latest_t - sample[0] >= MIN_SAMPLE_SECONDS * 1000), None)
+            if first is None or latest_t > now_ms or now_ms - latest_t > 120_000:
+                raise ValueError
+            elapsed = (latest_t - first[0]) / 1000.0
+            velocity = (latest_pnl - first[1]) / elapsed
+            age_seconds = (now_ms - opened) / 1000.0
+            if age_seconds < 0:
+                raise ValueError
+            scored.append({"position_id": pid, "pnl": pnl,
+                           "velocity": velocity, "age_seconds": age_seconds})
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return {"action": "HOLD", "reason": "insufficient_or_invalid_position_history"}
+
+    if scored[0]["position_id"] == scored[1]["position_id"]:
+        return {"action": "HOLD", "reason": "duplicate_position_id"}
+    a, b = scored
+    # Require a material momentum difference. Do not close a trade merely because
+    # it is older or temporarily contributes less profit.
+    if abs(a["velocity"] - b["velocity"]) < MIN_VELOCITY_GAP:
+        return {"action": "HOLD", "reason": "no_clear_momentum_winner"}
+    weaker = a if a["velocity"] < b["velocity"] else b
+    stronger = b if weaker is a else a
+    if stronger["velocity"] <= 0:
+        return {"action": "HOLD", "reason": "no_positive_momentum_to_preserve"}
+    return {
+        "action": "CLOSE_WEAKER",
+        "position_id": weaker["position_id"],
+        "keep_position_id": stronger["position_id"],
+        "combined_pnl": combined,
+        "weaker_velocity": weaker["velocity"],
+        "stronger_velocity": stronger["velocity"],
+        "weaker_age_seconds": weaker["age_seconds"],
+        "stronger_age_seconds": stronger["age_seconds"],
+    }
