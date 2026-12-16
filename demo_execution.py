@@ -692,18 +692,21 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
 
 def close_demo_position_for_profit(*, client_id, client_secret, access_token,
                                    account_id, target_position_id, target_volume,
-                                   keep_position_id, expected_stop_loss,
-                                   expected_take_profit, timeout=20.0):
+                                   keep_position_id=None, expected_stop_loss=None,
+                                   expected_take_profit=None, timeout=20.0):
     """Close one selected DEMO position and verify the other position's protection."""
     if MODE != "DEMO" or LIVE_TRADING_ENABLED or os.getenv("LIVE_TRADING_ENABLED", "false").lower() == "true":
         raise DemoExecutionError("Profit exits are DEMO-only; live trading must remain disabled.")
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
         raise DemoExecutionError("Autonomous DEMO execution is disabled.")
     if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
-           for v in (account_id, target_position_id, target_volume, keep_position_id)):
+           for v in (account_id, target_position_id, target_volume)):
         raise DemoExecutionError("Profit-exit position identifiers or volume are invalid.")
-    if target_position_id == keep_position_id:
-        raise DemoExecutionError("Profit-exit target and retained positions must differ.")
+    if keep_position_id is not None and (
+        isinstance(keep_position_id, bool) or not isinstance(keep_position_id, int)
+        or keep_position_id <= 0 or target_position_id == keep_position_id
+    ):
+        raise DemoExecutionError("Retained position identifier is invalid.")
     authorised = discover_authorized_accounts(
         client_id=client_id, client_secret=client_secret,
         access_token=access_token, timeout=timeout,
