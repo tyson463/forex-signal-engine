@@ -28,9 +28,6 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return {"action": "HOLD", "reason": "combined_pnl_unavailable"}
-    if combined < PROFIT_FLOOR:
-        return {"action": "HOLD", "reason": "below_combined_profit_trigger",
-                "combined_pnl": combined}
 
     try:
         position_total = sum(float(row["net_unrealized_pnl"]) for row in positions)
@@ -72,6 +69,31 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
     a, b = scored
     # Require a material momentum difference. Do not close a trade merely because
     # it is older or temporarily contributes less profit.
+    # Early profit protection is independent of the $7-$10 combined target:
+    # close only a position that is still individually profitable and has a
+    # meaningful negative PnL slope, while the other position is not falling.
+    falling = [row for row in scored if row["pnl"] > 0 and row["velocity"] <= -MIN_VELOCITY_GAP]
+    if falling:
+        candidate = min(falling, key=lambda row: row["velocity"])
+        keeper = b if candidate is a else a
+        if keeper["velocity"] >= 0:
+            return {
+                "action": "CLOSE_WEAKER",
+                "position_id": candidate["position_id"],
+                "keep_position_id": keeper["position_id"],
+                "combined_pnl": combined,
+                "weaker_velocity": candidate["velocity"],
+                "stronger_velocity": keeper["velocity"],
+                "weaker_age_seconds": candidate["age_seconds"],
+                "stronger_age_seconds": keeper["age_seconds"],
+                "exit_trigger": "EARLY_PROFIT_PROTECTION",
+            }
+
+    # The combined target remains a separate exit trigger. Below $7, hold
+    # unless the early-reversal rule above has been met.
+    if combined < PROFIT_FLOOR:
+        return {"action": "HOLD", "reason": "below_combined_profit_trigger",
+                "combined_pnl": combined}
     if abs(a["velocity"] - b["velocity"]) < MIN_VELOCITY_GAP:
         return {"action": "HOLD", "reason": "no_clear_momentum_winner"}
     weaker = a if a["velocity"] < b["velocity"] else b
@@ -92,4 +114,5 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
         "stronger_velocity": stronger["velocity"],
         "weaker_age_seconds": weaker["age_seconds"],
         "stronger_age_seconds": stronger["age_seconds"],
+        "exit_trigger": "COMBINED_PROFIT_TARGET",
     }
