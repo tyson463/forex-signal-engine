@@ -50,3 +50,25 @@ def test_no_clear_momentum_winner_holds():
         22: [(100_000, 2.0), (220_000, 2.2)],
     }
     assert choose_weaker_position(snapshot(), samples, 230_000)["action"] == "HOLD"
+
+
+def test_higher_profit_but_nonnegative_slower_trade_is_not_closed():
+    data = snapshot()
+    data["open_positions"][0]["net_unrealized_pnl"] = 5.0
+    data["open_positions"][1]["net_unrealized_pnl"] = 3.0
+    result = choose_weaker_position(data, history(), 230_000)
+    assert result["action"] == "HOLD"
+    assert result["reason"] == "higher_profit_contribution_not_clearly_weaker"
+
+
+def test_higher_profit_trade_can_be_closed_if_its_momentum_turns_negative():
+    data = snapshot()
+    data["open_positions"][0]["net_unrealized_pnl"] = 5.0
+    data["open_positions"][1]["net_unrealized_pnl"] = 3.0
+    samples = {
+        11: [(100_000, 3.0), (220_000, 2.0)],
+        22: [(100_000, 2.0), (220_000, 3.0)],
+    }
+    result = choose_weaker_position(data, samples, 230_000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 11
