@@ -1,0 +1,53 @@
+name: DEMO Profit Manager Monitor
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Share the same lock as the 15-minute entry scheduler so close decisions
+# cannot race an entry tick.
+concurrency:
+  group: forex-demo-trading-scheduler
+  cancel-in-progress: false
+
+jobs:
+  profit-manager:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run guarded DEMO profit-manager check only
+        env:
+          OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
+          DEMO_SCHEDULER_ENABLED: ${{ vars.DEMO_SCHEDULER_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [ "${DEMO_SCHEDULER_ENABLED:-false}" != "true" ]; then
+            echo "DEMO scheduler is disabled; profit manager will not run."
+            exit 0
+          fi
+          if [ -z "${OAUTH_START_KEY}" ]; then
+            echo "::warning::Repository secret OAUTH_START_KEY is not configured."
+            exit 0
+          fi
+
+          response_file="$(mktemp)"
+          http_code="$(curl --silent --show-error --max-time 240 \
+            --output "$response_file" --write-out "%{http_code}" \
+            --request POST \
+            --header "X-Start-Key: ${OAUTH_START_KEY}" \
+            "https://forex-signal-engine-v2.onrender.com/ctrader/profit-manager-tick")"
+
+          if [ "$http_code" = "404" ]; then
+            echo "The dedicated manager endpoint is not deployed yet; safely skipping."
+            exit 0
+          fi
+          if [ "$http_code" != "200" ]; then
+            cat "$response_file"
+            echo "Profit-manager check failed with HTTP $http_code."
+            exit 1
+          fi
+          cat "$response_file"
