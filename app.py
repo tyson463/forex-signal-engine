@@ -911,9 +911,9 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
         account_id = int(demos[0]["ctidTraderAccountId"])
         select_demo_account(authorised["accounts"], account_id)
 
-        # Profit manager runs before scanning for new entries. It only acts on
-        # two positions, a combined 7-10 account-currency profit, and sufficient
-        # fresh PnL history to identify a materially weaker momentum position.
+        # Profit manager runs before scanning for new entries. It can protect
+        # an individually profitable position on a confirmed negative PnL trend,
+        # or rotate the weaker position once combined profit reaches $7+.
         account_snapshot = fetch_demo_account_state(
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
@@ -988,8 +988,11 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
             fresh_target = fresh_by_id.get(int(decision["position_id"]))
             fresh_keeper = fresh_by_id.get(int(decision["keep_position_id"]))
             combined = float(fresh.get("net_unrealized_pnl", 0))
+            early_exit = decision.get("exit_trigger") == "EARLY_PROFIT_PROTECTION"
+            fresh_target_pnl = float((fresh_target or {}).get("net_unrealized_pnl", 0))
+            profit_gate_failed = (fresh_target_pnl <= 0 or combined <= 0) if early_exit else combined < 7.0
             if (fresh.get("mode") != "DEMO" or fresh.get("account_id") != account_id
-                    or combined < 7.0 or len(fresh_by_id) != 2
+                    or profit_gate_failed or len(fresh_by_id) != 2
                     or not fresh_target or not fresh_keeper
                     or int(fresh_target.get("volume_protocol_units", 0)) != int(target["volume_protocol_units"])
                     or fresh_keeper.get("stop_loss") != keeper["stop_loss"]
