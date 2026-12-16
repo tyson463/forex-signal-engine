@@ -1115,7 +1115,7 @@ table{width:100%;border-collapse:collapse;min-width:650px}th,td{text-align:left;
 <div id="account" class="panel" hidden><div class="grid">
 <div class="metric">Balance<b id="balance">—</b></div><div class="metric">Equity<b id="equity">—</b></div>
 <div class="metric">Floating P/L<b id="floating">—</b></div><div class="metric">Open positions<b id="count">—</b></div>
-<div class="metric">Today's P/L<b id="daily">—</b></div><div class="metric">Account mode<b>DEMO</b></div>
+<div class="metric">Today's P/L<b id="daily">—</b></div><div class="metric">Daily loss %<b id="lossPct">—</b></div><div class="metric">Realized P/L<b id="realized">—</b></div><div class="metric">Unrealized P/L<b id="unrealized">—</b></div><div class="metric">Day-start balance<b id="dayStart">—</b></div><div class="metric">Risk verification<b id="riskStatus">NOT ESTABLISHED</b></div><div class="metric">Account mode<b>DEMO</b></div>
 </div></div>
 <div class="panel"><h2>Open trades</h2><div class="tablewrap"><table><thead><tr><th>Position</th><th>Symbol ID</th><th>Side</th><th>Volume</th><th>Entry</th><th>Stop loss</th><th>Take profit</th><th>Floating P/L</th></tr></thead><tbody id="positions"><tr><td colspan="8" class="muted">No account data loaded.</td></tr></tbody></table></div></div>
 <div class="panel"><h2>Trade visibility</h2><p id="history" class="muted">Closed-trade history is not yet included in this dashboard. The figures above come directly from the broker's current open-position snapshot.</p><small id="updated"></small></div>
@@ -1134,9 +1134,15 @@ async function load(){
   $("floating").textContent=fmt(data.net_unrealized_pnl);
   $("count").textContent=String(data.open_positions_count);
   $("daily").textContent=data.daily_pnl===null?"Not available":fmt(data.daily_pnl);
+  const verified=data.daily_loss_status==="VERIFIED" && data.risk_ready===true && data.history_complete===true;
+  $("lossPct").textContent=verified?fmt(data.daily_loss_pct)+"%":"Not verified";
+  $("realized").textContent=verified?fmt(data.realized_pnl):"Not verified";
+  $("unrealized").textContent=verified?fmt(data.unrealized_pnl):"Not verified";
+  $("dayStart").textContent=verified?fmt(data.day_start_balance):"Not verified";
+  $("riskStatus").textContent=verified?"VERIFIED · READY":"NOT VERIFIED · RISK BLOCKED";
   const rows=data.open_positions||[];
   $("positions").innerHTML=rows.length?rows.map(p=>'<tr><td>'+esc(p.position_id)+'</td><td>'+esc(p.symbol_id)+'</td><td>'+esc(p.side)+'</td><td>'+esc(p.volume_units)+'</td><td>'+fmt(p.entry_price)+'</td><td>'+fmt(p.stop_loss)+'</td><td>'+fmt(p.take_profit)+'</td><td class="'+(Number(p.net_unrealized_pnl)>=0?"positive":"negative")+'">'+fmt(p.net_unrealized_pnl)+'</td></tr>').join(''):'<tr><td colspan="8">No open positions at the broker right now.</td></tr>';
-  $("history").textContent="Broker confirms "+rows.length+" currently open position(s). Today's realized P/L is shown only when daily history reconciliation succeeds.";
+  $("history").textContent=verified?"Daily risk figures reconciled from broker history. History complete; risk checks ready.":"Broker confirms "+rows.length+" open position(s), but daily risk is not verified. Risk-dependent actions must remain blocked until reconciliation succeeds.";
   $("updated").textContent="Broker snapshot: "+new Date(data.as_of_utc).toLocaleString();
   $("status").textContent="Connected · DEMO account verified · read-only snapshot";
  }catch(e){$("status").textContent="Unable to load trades: "+e.message;}
