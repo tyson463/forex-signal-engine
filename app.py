@@ -990,14 +990,22 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
             fresh_target_pnl = float((fresh_target or {}).get("net_unrealized_pnl", 0))
             risk_exit = decision.get("exit_trigger") in ("SUSTAINED_ADVERSE_MOVEMENT", "ONE_HOUR_STAGNATION")
             profit_gate_failed = False if risk_exit else ((fresh_target_pnl <= 0 or combined <= 0) if early_exit else combined < 7.0)
-            if (fresh.get("mode") != "DEMO" or fresh.get("account_id") != account_id
+            expected_keeper_id = decision.get("keep_position_id")
+            keeper_state_invalid = (
+                (expected_keeper_id is None and len(fresh_by_id) != 1)
+                or (expected_keeper_id is not None and (
+                    fresh_keeper is None or len(fresh_by_id) != 2
+                    or fresh_keeper.get("stop_loss") != keeper["stop_loss"]
+                    or fresh_keeper.get("take_profit") != keeper["take_profit"]
+                ))
+            )
+            if (fresh.get("mode") != "DEMO"
+                    or not fresh.get("account_classification_confirmed")
+                    or not fresh.get("trading_permission_confirmed")
+                    or fresh.get("account_id") != account_id
                     or profit_gate_failed or len(fresh_by_id) not in (1, 2)
-                    or not fresh_target
-                    or (fresh_keeper is None and len(fresh_by_id) != 1)
-                    or int(fresh_target.get("volume_protocol_units", 0)) != int(target["volume_protocol_units"])
-                    or (fresh_keeper is not None and (
-                        fresh_keeper.get("stop_loss") != keeper["stop_loss"]
-                        or fresh_keeper.get("take_profit") != keeper["take_profit"]))):
+                    or not fresh_target or keeper_state_invalid
+                    or int(fresh_target.get("volume_protocol_units", 0)) != int(target["volume_protocol_units"])):
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_HELD",
                     "reason": "fresh_broker_recheck_changed_or_left_profit_zone",
