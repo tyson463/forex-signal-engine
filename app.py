@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code
@@ -871,8 +871,9 @@ def ctrader_execute_demo_candidate(
         raise HTTPException(status_code=503, detail="DEMO execution was blocked by a safety check.") from exc
 
 
+@app.post("/ctrader/profit-manager-tick")
 @app.post("/ctrader/autonomous-tick")
-def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None)):
+def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Header(default=None)):
     """Scheduled one-pair DEMO scan; disabled unless the explicit Render flag is true."""
     _require_start_key(x_start_key)
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
@@ -1063,6 +1064,17 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
                 "profit_manager": decision, "result": exit_result,
                 "orders_submitted": bool(exit_result.get("orders_submitted")),
                 "live_trading_enabled": False, "retry_allowed": False,
+            }
+
+        # The dedicated 5-minute manager route must never open or scan new trades.
+        # Entry evaluation remains exclusively on the existing 15-minute route.
+        if request.url.path == "/ctrader/profit-manager-tick":
+            return {
+                "mode": "DEMO", "status": "PROFIT_MANAGER_MONITORED",
+                "account_id": account_id,
+                "open_positions_count": account_snapshot.get("open_positions_count"),
+                "profit_manager": decision,
+                "orders_submitted": False, "live_trading_enabled": False,
             }
 
         # Rotate through one major FX pair per 15-minute tick to stay within provider limits.
