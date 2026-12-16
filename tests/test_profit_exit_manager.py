@@ -85,3 +85,43 @@ def test_profit_above_target_band_is_still_managed_if_tick_skips_band():
     }
     result = choose_weaker_position(snapshot(10.5), samples, 230_000)
     assert result["action"] == "CLOSE_WEAKER"
+
+
+def test_early_reversal_protects_profitable_trade_below_combined_target():
+    data = snapshot(4.0)
+    data["open_positions"][0]["net_unrealized_pnl"] = 1.5
+    data["open_positions"][1]["net_unrealized_pnl"] = 2.5
+    samples = {
+        11: [(100_000, 2.0), (220_000, 1.5)],
+        22: [(100_000, 2.0), (220_000, 2.5)],
+    }
+    result = choose_weaker_position(data, samples, 230_000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 11
+    assert result["keep_position_id"] == 22
+    assert result["exit_trigger"] == "EARLY_PROFIT_PROTECTION"
+
+
+def test_early_reversal_does_not_close_trade_that_is_already_at_a_loss():
+    data = snapshot(4.0)
+    data["open_positions"][0]["net_unrealized_pnl"] = -0.5
+    data["open_positions"][1]["net_unrealized_pnl"] = 4.5
+    samples = {
+        11: [(100_000, 0.0), (220_000, -0.5)],
+        22: [(100_000, 3.5), (220_000, 4.5)],
+    }
+    result = choose_weaker_position(data, samples, 230_000)
+    assert result["action"] == "HOLD"
+    assert result["reason"] == "below_combined_profit_trigger"
+
+
+def test_early_reversal_requires_other_position_not_to_be_falling():
+    data = snapshot(4.0)
+    data["open_positions"][0]["net_unrealized_pnl"] = 1.5
+    data["open_positions"][1]["net_unrealized_pnl"] = 2.5
+    samples = {
+        11: [(100_000, 2.0), (220_000, 1.5)],
+        22: [(100_000, 3.0), (220_000, 2.5)],
+    }
+    result = choose_weaker_position(data, samples, 230_000)
+    assert result["action"] == "HOLD"
