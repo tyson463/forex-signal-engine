@@ -26,7 +26,7 @@ from multi_timeframe import score_multi_timeframe_setup
 from candidate_engine import CandidateError, build_demo_candidate
 from ctrader_historical_data import fetch_demo_historical_candles
 from oauth_security import generate_oauth_state, validate_redirect_uri
-from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order
+from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
 from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
     transition_order_intent, order_fingerprint,
@@ -34,6 +34,7 @@ from order_ledger import (
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
 from config import MAJOR_PAIRS
+from profit_exit_manager import choose_weaker_position
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
@@ -908,6 +909,108 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
             raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
         account_id = int(demos[0]["ctidTraderAccountId"])
         select_demo_account(authorised["accounts"], account_id)
+
+        # Profit manager runs before scanning for new entries. It only acts on
+        # two positions, a combined 7-10 account-currency profit, and sufficient
+        # fresh PnL history to identify a materially weaker momentum position.
+        account_snapshot = fetch_demo_account_state(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+        )
+        if (account_snapshot.get("mode") != "DEMO"
+                or not account_snapshot.get("account_classification_confirmed")
+                or account_snapshot.get("account_id") != account_id):
+            raise HTTPException(status_code=403, detail="Profit manager requires a verified DEMO account snapshot.")
+        manager_now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        with _connect() as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS profit_exit_pnl_samples (
+                    account_id BIGINT NOT NULL,
+                    position_id BIGINT NOT NULL,
+                    captured_at_ms BIGINT NOT NULL,
+                    net_pnl DOUBLE PRECISION NOT NULL,
+                    PRIMARY KEY (account_id, position_id, captured_at_ms)
+                )
+            """)
+            for position in account_snapshot.get("open_positions", []):
+                if position.get("net_unrealized_pnl") is None:
+                    raise HTTPException(status_code=503, detail="Individual position PnL is unavailable.")
+                conn.execute("""
+                    INSERT INTO profit_exit_pnl_samples
+                        (account_id, position_id, captured_at_ms, net_pnl)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT DO NOTHING
+                """, (account_id, int(position["position_id"]), manager_now_ms,
+                      float(position["net_unrealized_pnl"])))
+            conn.execute("""
+                DELETE FROM profit_exit_pnl_samples
+                WHERE account_id = %s AND captured_at_ms < %s
+            """, (account_id, manager_now_ms - 3600000))
+            rows = conn.execute("""
+                SELECT position_id, captured_at_ms, net_pnl
+                FROM profit_exit_pnl_samples
+                WHERE account_id = %s AND captured_at_ms >= %s
+                ORDER BY position_id, captured_at_ms DESC
+            """, (account_id, manager_now_ms - 1800000)).fetchall()
+        pnl_history = {}
+        for position_id, captured_at_ms, net_pnl in rows:
+            pnl_history.setdefault(int(position_id), []).append(
+                (int(captured_at_ms), float(net_pnl))
+            )
+        for position_id in pnl_history:
+            pnl_history[position_id].reverse()
+        decision = choose_weaker_position(
+            account_snapshot, pnl_history, manager_now_ms,
+        )
+        if decision.get("action") == "CLOSE_WEAKER":
+            by_id = {int(p["position_id"]): p for p in account_snapshot["open_positions"]}
+            target = by_id.get(int(decision["position_id"]))
+            keeper = by_id.get(int(decision["keep_position_id"]))
+            if (not target or not keeper
+                    or not target.get("volume_protocol_units")
+                    or keeper.get("stop_loss") is None
+                    or keeper.get("take_profit") is None):
+                return {
+                    "mode": "DEMO", "status": "PROFIT_EXIT_HELD",
+                    "reason": "position_volume_or_retained_protection_unverified",
+                    "decision": decision, "orders_submitted": False,
+                    "live_trading_enabled": False,
+                }
+            fresh = fetch_demo_account_state(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+            )
+            fresh_by_id = {int(p["position_id"]): p for p in fresh.get("open_positions", [])}
+            fresh_target = fresh_by_id.get(int(decision["position_id"]))
+            fresh_keeper = fresh_by_id.get(int(decision["keep_position_id"]))
+            combined = float(fresh.get("net_unrealized_pnl", 0))
+            if (fresh.get("mode") != "DEMO" or fresh.get("account_id") != account_id
+                    or not 7.0 <= combined <= 10.0 or len(fresh_by_id) != 2
+                    or not fresh_target or not fresh_keeper
+                    or int(fresh_target.get("volume_protocol_units", 0)) != int(target["volume_protocol_units"])
+                    or fresh_keeper.get("stop_loss") != keeper["stop_loss"]
+                    or fresh_keeper.get("take_profit") != keeper["take_profit"]):
+                return {
+                    "mode": "DEMO", "status": "PROFIT_EXIT_HELD",
+                    "reason": "fresh_broker_recheck_changed_or_left_profit_zone",
+                    "orders_submitted": False, "live_trading_enabled": False,
+                }
+            exit_result = close_demo_position_for_profit(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                target_position_id=int(fresh_target["position_id"]),
+                target_volume=int(fresh_target["volume_protocol_units"]),
+                keep_position_id=int(fresh_keeper["position_id"]),
+                expected_stop_loss=fresh_keeper["stop_loss"],
+                expected_take_profit=fresh_keeper["take_profit"],
+            )
+            return {
+                "mode": "DEMO", "status": exit_result.get("status"),
+                "profit_manager": decision, "result": exit_result,
+                "orders_submitted": bool(exit_result.get("orders_submitted")),
+                "live_trading_enabled": False, "retry_allowed": False,
+            }
+
         # Rotate through one major FX pair per 15-minute tick to stay within provider limits.
         tick_number = int(datetime.now(timezone.utc).timestamp() // 900)
         symbol = MAJOR_PAIRS[tick_number % len(MAJOR_PAIRS)]
