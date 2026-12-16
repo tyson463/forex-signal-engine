@@ -56,7 +56,11 @@ def test_higher_profit_but_nonnegative_slower_trade_is_not_closed():
     data = snapshot()
     data["open_positions"][0]["net_unrealized_pnl"] = 5.0
     data["open_positions"][1]["net_unrealized_pnl"] = 3.0
-    result = choose_weaker_position(data, history(), 230_000)
+    samples = {
+        11: [(100_000, 4.5), (220_000, 5.0)],
+        22: [(100_000, 2.0), (220_000, 3.0)],
+    }
+    result = choose_weaker_position(data, samples, 230_000)
     assert result["action"] == "HOLD"
     assert result["reason"] == "higher_profit_contribution_not_clearly_weaker"
 
@@ -75,5 +79,9 @@ def test_higher_profit_trade_can_be_closed_if_its_momentum_turns_negative():
 
 
 def test_profit_above_target_band_is_still_managed_if_tick_skips_band():
-    result = choose_weaker_position(snapshot(10.5), history(), 230_000)
+    samples = {
+        11: [(100_000, 4.0), (220_000, 5.25)],
+        22: [(100_000, 2.0), (220_000, 5.25)],
+    }
+    result = choose_weaker_position(snapshot(10.5), samples, 230_000)
     assert result["action"] == "CLOSE_WEAKER"
