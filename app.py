@@ -1091,3 +1091,112 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         logger.exception("Autonomous DEMO tick failed closed; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Autonomous DEMO tick failed closed.") from exc
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def trade_dashboard():
+    """Serve a read-only browser dashboard; account data still requires the start key."""
+    return HTMLResponse(r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Forex Signal Engine — Trades</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101722;color:#edf2f7}
+body{margin:0;padding:20px;max-width:1050px;margin:auto}h1{font-size:24px}small,.muted{color:#aab7c6}
+.panel{background:#1b2735;border:1px solid #344255;border-radius:12px;padding:16px;margin:14px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}
+.metric{background:#111c29;padding:12px;border-radius:9px}.metric b{display:block;font-size:20px;margin-top:5px}
+input,button{font:inherit;padding:11px;border-radius:8px;border:1px solid #52647a;background:#111c29;color:#fff}
+button{background:#2563eb;border:0;cursor:pointer;margin-left:6px}
+table{width:100%;border-collapse:collapse;min-width:650px}th,td{text-align:left;padding:10px;border-bottom:1px solid #344255}
+.tablewrap{overflow-x:auto}.positive{color:#5ee0a0}.negative{color:#ff8888}.status{font-weight:700}
+</style></head><body>
+<h1>Forex Signal Engine</h1><div class="muted">Broker-sourced DEMO trades · Read only · Live trading disabled</div>
+<div class="panel"><label for="key">Dashboard access key</label><br><input id="key" type="password" autocomplete="off" placeholder="Enter your OAUTH_START_KEY" style="width:min(520px,90%)"><button id="load">Load trades</button><p id="status" class="muted">Enter your access key to securely load the broker snapshot.</p></div>
+<div id="account" class="panel" hidden><div class="grid">
+<div class="metric">Balance<b id="balance">—</b></div><div class="metric">Equity<b id="equity">—</b></div>
+<div class="metric">Floating P/L<b id="floating">—</b></div><div class="metric">Open positions<b id="count">—</b></div>
+<div class="metric">Today's P/L<b id="daily">—</b></div><div class="metric">Account mode<b>DEMO</b></div>
+</div></div>
+<div class="panel"><h2>Open trades</h2><div class="tablewrap"><table><thead><tr><th>Position</th><th>Symbol ID</th><th>Side</th><th>Volume</th><th>Entry</th><th>Stop loss</th><th>Take profit</th><th>Floating P/L</th></tr></thead><tbody id="positions"><tr><td colspan="8" class="muted">No account data loaded.</td></tr></tbody></table></div></div>
+<div class="panel"><h2>Trade visibility</h2><p id="history" class="muted">Closed-trade history is not yet included in this dashboard. The figures above come directly from the broker's current open-position snapshot.</p><small id="updated"></small></div>
+<script>
+const $=id=>document.getElementById(id);
+const fmt=v=>v===null||v===undefined?"—":Number(v).toFixed(2);
+function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+async function load(){
+ const key=$("key").value.trim(); if(!key){$("status").textContent="Enter the access key first.";return;}
+ $("status").textContent="Contacting cTrader DEMO account…"; $("load").disabled=true;
+ try{
+  const r=await fetch("/ctrader/dashboard-data",{headers:{"X-Start-Key":key},cache:"no-store"});
+  const data=await r.json(); if(!r.ok)throw new Error(data.detail||"Could not load broker data.");
+  $("account").hidden=false;
+  $("balance").textContent=fmt(data.balance); $("equity").textContent=fmt(data.equity);
+  $("floating").textContent=fmt(data.net_unrealized_pnl);
+  $("count").textContent=String(data.open_positions_count);
+  $("daily").textContent=data.daily_pnl===null?"Not available":fmt(data.daily_pnl);
+  const rows=data.open_positions||[];
+  $("positions").innerHTML=rows.length?rows.map(p=>'<tr><td>'+esc(p.position_id)+'</td><td>'+esc(p.symbol_id)+'</td><td>'+esc(p.side)+'</td><td>'+esc(p.volume_units)+'</td><td>'+fmt(p.entry_price)+'</td><td>'+fmt(p.stop_loss)+'</td><td>'+fmt(p.take_profit)+'</td><td class="'+(Number(p.net_unrealized_pnl)>=0?"positive":"negative")+'">'+fmt(p.net_unrealized_pnl)+'</td></tr>').join(''):'<tr><td colspan="8">No open positions at the broker right now.</td></tr>';
+  $("history").textContent="Broker confirms "+rows.length+" currently open position(s). Today's realized P/L is shown only when daily history reconciliation succeeds.";
+  $("updated").textContent="Broker snapshot: "+new Date(data.as_of_utc).toLocaleString();
+  $("status").textContent="Connected · DEMO account verified · read-only snapshot";
+ }catch(e){$("status").textContent="Unable to load trades: "+e.message;}
+ finally{$("load").disabled=false;}
+}
+$("load").addEventListener("click",load);
+</script></body></html>""", headers={"Cache-Control":"no-store"})
+
+
+@app.get("/ctrader/dashboard-data")
+def ctrader_dashboard_data(x_start_key: str | None = Header(default=None)):
+    """Return broker-confirmed DEMO positions for the protected read-only dashboard."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        client_id = _required("CTRADER_CLIENT_ID")
+        client_secret = _required("CTRADER_CLIENT_SECRET")
+        authorised = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret, access_token=access_token,
+        )
+        demos = [
+            item for item in authorised.get("accounts", [])
+            if item.get("classification_confirmed") and item.get("isLive") is False
+        ]
+        if len(demos) != 1:
+            raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
+        account_id = int(demos[0]["ctidTraderAccountId"])
+        snapshot = fetch_demo_account_state(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+        )
+        if (snapshot.get("mode") != "DEMO"
+                or not snapshot.get("account_classification_confirmed")
+                or snapshot.get("account_id") != account_id):
+            raise HTTPException(status_code=403, detail="A verified DEMO account snapshot is required.")
+        result = {
+            "mode": "DEMO", "read_only": True, "live_trading_enabled": False,
+            **snapshot, "as_of_utc": datetime.now(timezone.utc).isoformat(),
+            "daily_pnl": None,
+        }
+        try:
+            daily = ctrader_demo_daily_loss(account_id=account_id, x_start_key=x_start_key)
+            if daily.get("daily_loss_status") == "VERIFIED":
+                result["daily_pnl"] = daily.get("daily_pnl")
+        except HTTPException:
+            logger.info("Dashboard daily PnL unavailable; open-position snapshot remains valid.")
+        return result
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        logger.exception("Read-only dashboard snapshot failed; exception_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="DEMO broker trade snapshot could not be verified.") from exc
