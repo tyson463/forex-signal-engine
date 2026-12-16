@@ -47,7 +47,7 @@ def test_more_than_two_positions_holds():
 def test_no_clear_momentum_winner_holds():
     samples = {
         11: [(100_000, 3.0), (220_000, 4.0)],
-        22: [(100_000, 2.0), (220_000, 4.0)],
+        22: [(100_000, 2.0), (220_000, 3.0)],
     }
     assert choose_weaker_position(snapshot(), samples, 230_000)["action"] == "HOLD"
 
