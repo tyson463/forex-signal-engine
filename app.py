@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -1039,7 +1040,7 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
                     SET state = %s, result = %s::jsonb
                     WHERE account_id = %s AND position_id = %s
                 """, (str(exit_result.get("status", "UNKNOWN")),
-                      __import__("json").dumps(exit_result, default=str),
+                      json.dumps(exit_result, default=str),
                       account_id, int(fresh_target["position_id"])))
             return {
                 "mode": "DEMO", "status": exit_result.get("status"),
