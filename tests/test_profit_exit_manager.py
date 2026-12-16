@@ -72,3 +72,8 @@ def test_higher_profit_trade_can_be_closed_if_its_momentum_turns_negative():
     result = choose_weaker_position(data, samples, 230_000)
     assert result["action"] == "CLOSE_WEAKER"
     assert result["position_id"] == 11
+
+
+def test_profit_above_target_band_is_still_managed_if_tick_skips_band():
+    result = choose_weaker_position(snapshot(10.5), history(), 230_000)
+    assert result["action"] == "CLOSE_WEAKER"
