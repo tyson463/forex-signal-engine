@@ -986,7 +986,7 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
             fresh_keeper = fresh_by_id.get(int(decision["keep_position_id"]))
             combined = float(fresh.get("net_unrealized_pnl", 0))
             if (fresh.get("mode") != "DEMO" or fresh.get("account_id") != account_id
-                    or not 7.0 <= combined <= 10.0 or len(fresh_by_id) != 2
+                    or combined < 7.0 or len(fresh_by_id) != 2
                     or not fresh_target or not fresh_keeper
                     or int(fresh_target.get("volume_protocol_units", 0)) != int(target["volume_protocol_units"])
                     or fresh_keeper.get("stop_loss") != keeper["stop_loss"]
