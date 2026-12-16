@@ -32,6 +32,13 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
         return {"action": "HOLD", "reason": "below_combined_profit_trigger",
                 "combined_pnl": combined}
 
+    try:
+        position_total = sum(float(row["net_unrealized_pnl"]) for row in positions)
+        if not isfinite(position_total) or abs(position_total - combined) > 0.02:
+            return {"action": "HOLD", "reason": "combined_and_individual_pnl_do_not_match"}
+    except (KeyError, TypeError, ValueError):
+        return {"action": "HOLD", "reason": "individual_pnl_unavailable"}
+
     scored = []
     for row in positions:
         try:
@@ -42,6 +49,8 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
             if not isfinite(pnl) or not samples or not isfinite(samples[-1][1]):
                 raise ValueError
             latest_t, latest_pnl = samples[-1]
+            if abs(latest_pnl - pnl) > 0.02:
+                raise ValueError
             first = next((sample for sample in samples[:-1]
                           if latest_t - sample[0] >= MIN_SAMPLE_SECONDS * 1000), None)
             if first is None or latest_t > now_ms or now_ms - latest_t > 120_000:
