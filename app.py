@@ -967,7 +967,7 @@ def ctrader_autonomous_demo_tick(x_start_key: str | None = Header(default=None))
         if decision.get("action") == "CLOSE_WEAKER":
             by_id = {int(p["position_id"]): p for p in account_snapshot["open_positions"]}
             target = by_id.get(int(decision["position_id"]))
-            keeper = by_id.get(int(decision["keep_position_id"]))
+            keeper = by_id.get(int(decision["keep_position_id"])) if decision.get("keep_position_id") is not None else None
             if (not target or (decision.get("keep_position_id") is not None and not keeper)
                     or not target.get("volume_protocol_units")
                     or target.get("stop_loss") is None or target.get("take_profit") is None
