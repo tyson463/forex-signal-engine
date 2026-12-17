@@ -34,7 +34,7 @@ from order_ledger import (
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
-from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY
+from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
@@ -950,7 +950,7 @@ def ctrader_execute_demo_candidate(
 @app.post("/ctrader/profit-manager-tick")
 @app.post("/ctrader/autonomous-tick")
 def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Header(default=None)):
-    """Scheduled one-pair DEMO scan; disabled unless the explicit Render flag is true."""
+    """Run profit protection, then one rotating DEMO market scan every five minutes."""
     _require_start_key(x_start_key)
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
         return {
@@ -1174,8 +1174,9 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 "live_trading_enabled": False, "retry_allowed": False,
             }
 
-        # The dedicated 5-minute manager route must never open or scan new trades.
-        # Entry evaluation remains exclusively on the existing 15-minute route.
+        # The dedicated manager-only route never opens trades. The unified
+        # scheduler calls /autonomous-tick every five minutes; protection above
+        # always completes before the rotating entry scan below.
         if request.url.path == "/ctrader/profit-manager-tick":
             return {
                 "mode": "DEMO", "status": "PROFIT_MANAGER_MONITORED",
