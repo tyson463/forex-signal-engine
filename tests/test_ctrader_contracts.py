@@ -125,3 +125,33 @@ def test_gold_contract_accepts_verified_ounce_measurement_units():
     result = parse_symbol_contract(light, full, expected_symbol_id=1)
     assert result["lot_size"] == 10000
     assert result["measurement_units"] == "TROY OUNCE"
+
+
+def test_unknown_optional_measurement_units_field_is_unavailable_for_fx():
+    light, full = pair()
+    original_has_field = full.HasField
+
+    def has_field(name):
+        if name == "measurementUnits":
+            raise ValueError("unknown field")
+        return original_has_field(name)
+
+    full.HasField = has_field
+    result = parse_symbol_contract(light, full, expected_symbol_id=1)
+    assert result["measurement_units"] is None
+
+
+def test_gold_still_fails_closed_when_measurement_units_field_is_unavailable():
+    light, full = pair()
+    light.symbolName = "XAUUSD"
+    full.lotSize = 10000
+    original_has_field = full.HasField
+
+    def has_field(name):
+        if name == "measurementUnits":
+            raise ValueError("unknown field")
+        return original_has_field(name)
+
+    full.HasField = has_field
+    with pytest.raises(ContractMetadataError, match="measurementUnits"):
+        parse_symbol_contract(light, full, expected_symbol_id=1)

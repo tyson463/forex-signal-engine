@@ -37,7 +37,21 @@ def _optional_string(message, field: str):
             return None
         value = str(getattr(message, field) or "").strip()
         return value or None
-    except (AttributeError, TypeError, ValueError) as exc:
+    except ValueError as exc:
+        # Some generated cTrader protobuf versions omit optional fields such as
+        # measurementUnits. Treat an unknown field as unavailable metadata.
+        # Instrument-specific safety checks (notably XAUUSD ounces) still fail
+        # closed when the required value is absent.
+        descriptor = getattr(message, "DESCRIPTOR", None)
+        fields = getattr(descriptor, "fields_by_name", {}) if descriptor else {}
+        field_descriptor = fields.get(field)
+        if field_descriptor is None:
+            return None
+        if not getattr(field_descriptor, "has_presence", True):
+            value = str(getattr(message, field, "") or "").strip()
+            return value or None
+        raise ContractMetadataError(f"Broker contract field {field} is invalid.") from exc
+    except (AttributeError, TypeError) as exc:
         raise ContractMetadataError(f"Broker contract field {field} is invalid.") from exc
 
 
