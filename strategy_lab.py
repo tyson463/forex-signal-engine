@@ -57,19 +57,26 @@ def evaluate_strategy_set(features_by_timeframe, *, spread_price):
     trend_not_extended = (
         close >= m15_ema50 if h4_dir == "BUY" else close <= m15_ema50
     ) and trend_extension_atr <= MAX_TREND_EXTENSION_ATR
+    structure_confirmed = structure_dir == wanted_structure
+    # Match the MTF score's confirmation rule: with aligned H4/H1/M15 trends,
+    # either directional momentum OR directional structure supplies the
+    # additional 5 points needed to reach the 70-point candidate threshold.
+    # Requiring both here would silently veto valid MTF candidates.
+    confirmation_ok = momentum_ok or structure_confirmed
     trend_signal = h4_dir if (
-        aligned and m15_dir == h4_dir and momentum_ok
-        and structure_dir == wanted_structure and cost_ok and trend_not_extended
+        aligned and m15_dir == h4_dir and confirmation_ok
+        and cost_ok and trend_not_extended
     ) else "WAIT"
     results["trend_continuation"] = {
         "signal": trend_signal,
-        "reason": "Aligned H4/H1/M15 trend, directional RSI and structure; costs pass."
+        "reason": "Aligned H4/H1/M15 trend with RSI or structure confirmation; costs and extension pass."
         if trend_signal != "WAIT" else "One or more trend-continuation gates failed.",
         "checks": {
             "h4_h1_aligned": aligned,
             "m15_aligned": m15_dir == h4_dir,
             "rsi_in_directional_band": momentum_ok,
-            "structure_confirmed": structure_dir == wanted_structure,
+            "structure_confirmed": structure_confirmed,
+            "momentum_or_structure_confirmed": confirmation_ok,
             "spread_cost_passed": cost_ok,
             "not_overextended": trend_not_extended,
             "rsi": rsi,
