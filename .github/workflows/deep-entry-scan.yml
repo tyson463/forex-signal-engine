@@ -1,0 +1,75 @@
+name: DEMO Deep Entry Scan Every 15 Minutes
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Shared with the five-minute profit manager workflow. This serializes
+# protective management and entry scans across both workflows.
+concurrency:
+  group: forex-demo-trading-scheduler
+  cancel-in-progress: false
+
+jobs:
+  guarded-deep-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify protection, then run the 15-minute deep scan
+        env:
+          OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
+          DEMO_SCHEDULER_ENABLED: ${{ vars.DEMO_SCHEDULER_ENABLED }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${DEMO_SCHEDULER_ENABLED:-false}" != "true" ]; then
+            echo "DEMO scheduler is disabled; no broker request will be made."
+            exit 0
+          fi
+          if [ -z "${OAUTH_START_KEY}" ]; then
+            echo "::warning::Repository secret OAUTH_START_KEY is not configured."
+            exit 0
+          fi
+
+          manager_response="$(mktemp)"
+          manager_code="$(curl --silent --show-error --max-time 120 \
+            --output "$manager_response" --write-out "%{http_code}" \
+            --request POST \
+            --header "X-Start-Key: ${OAUTH_START_KEY}" \
+            "https://forex-signal-engine-v2.onrender.com/ctrader/profit-manager-tick")"
+          cat "$manager_response"
+          if [ "$manager_code" != "200" ]; then
+            echo "Profit manager failed with HTTP $manager_code; deep scan is blocked."
+            exit 1
+          fi
+
+          echo "Protective manager passed. Starting scheduled 15-minute deep entry scan."
+          scan_response="$(mktemp)"
+          scan_code="$(curl --silent --show-error --max-time 240 \
+            --output "$scan_response" --write-out "%{http_code}" \
+            --request POST \
+            --header "X-Start-Key: ${OAUTH_START_KEY}" \
+            "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
+
+          # A single 520 retry is retained only for the known Cloudflare edge
+          # case. Engine-side durable signal reservations prevent duplicate
+          # entries; other failures are never retried.
+          if [ "$scan_code" = "520" ]; then
+            echo "::warning::Cloudflare returned 520; retrying this scan once."
+            sleep 3
+            scan_code="$(curl --silent --show-error --max-time 240 \
+              --output "$scan_response" --write-out "%{http_code}" \
+              --request POST \
+              --header "X-Start-Key: ${OAUTH_START_KEY}" \
+              "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
+          fi
+
+          cat "$scan_response"
+          if [ "$scan_code" != "200" ]; then
+            echo "Deep entry scan returned HTTP $scan_code; no further retry."
+            exit 1
+          fi
