@@ -115,7 +115,14 @@ def fetch_demo_symbol_contract(*, client_id, client_secret, access_token,
                         "contract": contract,
                     })
             except (CTraderAuthError, ContractMetadataError) as exc:
-                finish(error=CTraderAuthError("Broker contract metadata failed validation."))
+                # These exception messages are authored by our validation code and
+                # contain field/reason diagnostics only. Do not include broker
+                # payloads, tokens, account identifiers, or raw protobuf objects.
+                safe_reason = str(exc).strip() or "unspecified validation failure"
+                finish(error=CTraderAuthError(
+                    f"Broker contract metadata failed validation "
+                    f"({type(exc).__name__}): {safe_reason}"
+                ))
             except Exception:
                 finish(error=CTraderAuthError("cTrader returned malformed DEMO contract metadata."))
 
