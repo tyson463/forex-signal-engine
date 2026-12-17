@@ -81,6 +81,7 @@ def test_conflicting_strategy_directions_produce_wait():
         "H1": feature(1.15, 1.1, 57, "BULLISH"),
         "M15": feature(1.12, 1.1, 70, "RANGE", close=1.205, prior_high=1.2, prior_low=0.8),
     }
+    rows["M15"]["atr14"] = 0.2
     result = evaluate_strategy_set(rows, spread_price=0.0002)
     assert result["selected_signal"] == "WAIT"
 
