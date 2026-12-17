@@ -85,7 +85,9 @@ def evaluate_strategy_set(features_by_timeframe, *, spread_price):
 
     active = [name for name, item in results.items() if item["signal"] in {"BUY", "SELL"}]
     directions = {results[name]["signal"] for name in active}
-    selected = next(iter(directions)) if len(active) == 1 else "WAIT"
+    # Multiple strategies agreeing is stronger confirmation, not ambiguity.
+    # Only conflicting directions (or no active strategy) should produce WAIT.
+    selected = next(iter(directions)) if len(directions) == 1 and active else "WAIT"
     return {
         "strategy_lab_version": STRATEGY_LAB_VERSION,
         "signals": results,
