@@ -1,8 +1,8 @@
-name: DEMO Deep Entry Scan Every 15 Minutes
+name: DEMO Profit Protection and Entry Scan Every 5 Minutes
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -76,4 +76,19 @@ jobs:
             echo "Deep entry scan returned HTTP $scan_code; no further retry."
             exit 1
           fi
+
+          # HTTP 200 alone is not proof that the scheduler actually scanned.
+          # Require the engine's explicit DEMO response and reject disabled/
+          # malformed payloads so skipped scans cannot appear green.
+          if ! jq -e '
+            .mode == "DEMO"
+            and .live_trading_enabled == false
+            and .status != "DISABLED"
+            and (.symbol_scanned | type == "string")
+          ' "$scan_response" >/dev/null; then
+            echo "::error::Engine response did not confirm an active DEMO symbol scan."
+            exit 1
+          fi
+          echo "Verified DEMO scan response:"
+          jq '{mode, tick_number, symbol_scanned, status, candidate, orders_submitted, live_trading_enabled}' "$scan_response"
           echo "Deep scan completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
