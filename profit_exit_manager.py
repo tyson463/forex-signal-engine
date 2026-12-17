@@ -48,8 +48,18 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
             latest_t, latest_pnl = samples[-1]
             if abs(latest_pnl-pnl) > 0.02 or latest_t > now_ms or now_ms-latest_t > 120_000 or opened <= 0 or latest_t < opened:
                 raise ValueError
-            first2 = next((s for s in samples[:-1] if latest_t-s[0] >= ADVERSE_CONFIRM_SECONDS*1000 and s[0] >= opened), None)
-            first1h = next((s for s in samples[:-1] if latest_t-s[0] >= STAGNATION_SECONDS*1000 and s[0] >= opened), None)
+            # Use the closest valid baseline, not the oldest sample in the
+            # retention window. An old baseline can hide a fresh reversal.
+            first2 = max(
+                (s for s in samples[:-1]
+                 if latest_t-s[0] >= ADVERSE_CONFIRM_SECONDS*1000 and s[0] >= opened),
+                key=lambda s: s[0], default=None,
+            )
+            first1h = max(
+                (s for s in samples[:-1]
+                 if latest_t-s[0] >= STAGNATION_SECONDS*1000 and s[0] >= opened),
+                key=lambda s: s[0], default=None,
+            )
             loss_window = [s for s in samples[:-1]
                            if latest_t-s[0] >= LOSING_STAGNATION_SECONDS*1000 and s[0] >= opened]
             loss_baseline = max(loss_window, key=lambda s: s[0]) if loss_window else None
