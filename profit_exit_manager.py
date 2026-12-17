@@ -52,7 +52,11 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
     protected = [x for x in scored if x["peak_pnl"] > 0 and x["pnl"] > 0 and x["peak_pnl"] - x["pnl"] >= x["peak_pnl"] * PROFIT_PROTECTION_RETRACE_FRACTION]
     adverse = [x for x in scored if x["velocity"] is not None and x["velocity"] <= -MIN_VELOCITY_GAP]
     stagnant = [x for x in scored if x["age_seconds"] >= STAGNATION_SECONDS and x["delta1h"] is not None and x["delta1h"] < MIN_FORWARD_PROGRESS]
-    candidates = protected or adverse or stagnant
+    # Capital protection takes priority: an actively deteriorating losing trade
+    # must not be left open while the manager closes a merely fading winner.
+    loss_adverse = [x for x in adverse if x["pnl"] < 0]
+    loss_stagnant = [x for x in stagnant if x["pnl"] < 0]
+    candidates = loss_adverse or loss_stagnant or protected or adverse or stagnant
     if candidates:
         target = min(candidates, key=lambda x:(x["velocity"] if x["velocity"] is not None else 0.0,x["pnl"]))
         keeper = next((x for x in scored if x["position_id"] != target["position_id"]), None)

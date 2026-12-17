@@ -116,6 +116,21 @@ def test_sustained_adverse_movement_closes_even_if_trade_is_already_at_a_loss():
     assert result["exit_trigger"] == "SUSTAINED_ADVERSE_MOVEMENT"
 
 
+def test_active_losing_trade_is_prioritized_over_fading_profit():
+    data = snapshot(1.5)
+    data["open_positions"][0]["net_unrealized_pnl"] = -0.5
+    data["open_positions"][1]["net_unrealized_pnl"] = 2.0
+    samples = {
+        11: [(100_000, 0.2), (220_000, -0.5)],
+        22: [(100_000, 4.0), (220_000, 2.0)],
+    }
+    result = choose_weaker_position(data, samples, 230_000, {22: 4.0})
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 11
+    assert result["keep_position_id"] == 22
+    assert result["exit_trigger"] == "SUSTAINED_ADVERSE_MOVEMENT"
+
+
 def test_adverse_position_can_be_exited_even_if_the_other_position_is_also_falling():
     data = snapshot(4.0)
     data["open_positions"][0]["net_unrealized_pnl"] = 1.5
