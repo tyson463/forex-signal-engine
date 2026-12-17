@@ -2,8 +2,8 @@ name: DEMO Profit Protection and Entry Scan Every 5 Minutes
 
 on:
   schedule:
-    # Avoid the busiest top-of-hour minute; keep a five-minute cadence.
-    - cron: "2-59/5 * * * *"
+    # Standard five-minute cadence; GitHub Actions may still delay scheduled starts.
+    - cron: "*/5 * * * *"
   workflow_dispatch:
   # A workflow-file change also wakes the scanner immediately after recovery.
   push:
