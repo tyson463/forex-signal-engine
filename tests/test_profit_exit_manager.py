@@ -324,6 +324,32 @@ def test_fresh_exit_recheck_requires_loss_to_remain_negative_and_not_recovered()
     )
 
 
+
+def test_fresh_exit_recheck_holds_when_adverse_trade_recovers_from_original_baseline():
+    decision = {
+        "exit_trigger": "SUSTAINED_ADVERSE_MOVEMENT",
+        "target_pnl": -1.2,
+        "recheck_baseline_pnl": -1.0,
+        "min_forward_progress": 0.10,
+    }
+    # It remains below the old decision PnL only by a tiny amount, but has
+    # recovered materially above the original adverse-movement baseline.
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=-0.8, fresh_combined_pnl=-0.8,
+    )
+
+
+def test_fresh_exit_recheck_requires_original_baseline_for_adverse_triggers():
+    decision = {
+        "exit_trigger": "SUSTAINED_ADVERSE_MOVEMENT",
+        "target_pnl": -1.0,
+        "min_forward_progress": 0.10,
+    }
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=-1.2, fresh_combined_pnl=-1.2,
+    )
+
+
 def test_fresh_exit_recheck_respects_combined_profit_floor():
     decision = {"exit_trigger": "COMBINED_PROFIT_TARGET"}
     assert fresh_exit_still_valid(
