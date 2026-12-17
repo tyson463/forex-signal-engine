@@ -35,7 +35,7 @@ from order_ledger import (
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
 from config import MAJOR_PAIRS
-from profit_exit_manager import choose_weaker_position
+from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 
 logger = logging.getLogger(__name__)
@@ -1063,36 +1063,12 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             fresh_target = fresh_by_id.get(int(decision["position_id"]))
             fresh_keeper = fresh_by_id.get(int(decision["keep_position_id"])) if decision.get("keep_position_id") is not None else None
             combined = float(fresh.get("net_unrealized_pnl", 0))
-            early_exit = decision.get("exit_trigger") == "EARLY_PROFIT_PROTECTION"
             fresh_target_pnl = float((fresh_target or {}).get("net_unrealized_pnl", 0))
-            loss_exit = decision.get("exit_trigger") == "LOSS_NOT_RECOVERING"
-            risk_exit = decision.get("exit_trigger") in (
-                "SUSTAINED_ADVERSE_MOVEMENT", "ONE_HOUR_STAGNATION",
-                "LOSS_NOT_RECOVERING",
+            profit_gate_failed = not fresh_exit_still_valid(
+                decision,
+                fresh_target_pnl=fresh_target_pnl,
+                fresh_combined_pnl=combined,
             )
-            progress = float(decision.get("min_forward_progress", 0.50))
-            if loss_exit:
-                baseline = decision.get("loss_baseline_pnl")
-                loss_recovered = (
-                    baseline is None or fresh_target_pnl >= 0
-                    or fresh_target_pnl - float(baseline) >= progress
-                )
-                profit_gate_failed = loss_recovered
-            elif early_exit:
-                # Recheck the actual retracement floor on the fresh broker PnL.
-                # If price bounced back above it, do not close on a stale signal.
-                floor = decision.get("profit_protection_threshold")
-                profit_gate_failed = floor is None or fresh_target_pnl > float(floor)
-            elif risk_exit:
-                # Sustained adverse/stagnation decisions are also revalidated
-                # against the latest broker PnL to avoid closing after recovery.
-                decision_pnl = decision.get("target_pnl")
-                profit_gate_failed = (
-                    decision_pnl is None
-                    or fresh_target_pnl - float(decision_pnl) >= progress
-                )
-            else:
-                profit_gate_failed = combined < 7.0
             expected_keeper_id = decision.get("keep_position_id")
             keeper_state_invalid = (
                 (expected_keeper_id is None and len(fresh_by_id) != 1)
