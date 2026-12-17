@@ -7,9 +7,12 @@ MIN_VELOCITY_GAP = 0.0005
 ADVERSE_CONFIRM_SECONDS = 120.0
 STAGNATION_SECONDS = 3600.0
 MIN_FORWARD_PROGRESS = 0.50
+PROFIT_PROTECTION_MIN_PEAK = 2.0
+PROFIT_PROTECTION_MIN_RETRACE = 0.75
+PROFIT_PROTECTION_RETRACE_FRACTION = 0.35
 
 
-def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
+def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl: dict | None = None):
     """Exit on sustained adverse movement, one-hour stagnation, or combined profit."""
     if not isinstance(snapshot, dict) or snapshot.get("mode") != "DEMO":
         return {"action": "HOLD", "reason": "unverified_demo_snapshot"}
@@ -24,6 +27,7 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return {"action": "HOLD", "reason": "pnl_snapshot_incomplete"}
+    peak_pnl = peak_pnl or {}
     scored = []
     for row in positions:
         try:
@@ -39,14 +43,18 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
             velocity = (latest_pnl-first2[1])/((latest_t-first2[0])/1000) if first2 else None
             age = max(0.0, (now_ms-opened)/1000)
             delta1h = latest_pnl-first1h[1] if first1h else None
-            scored.append({"position_id":pid,"pnl":pnl,"velocity":velocity,"age_seconds":age,"delta1h":delta1h})
+            peak = max(pnl, float(peak_pnl.get(pid, pnl)))
+            if not isfinite(peak):
+                raise ValueError
+            scored.append({"position_id":pid,"pnl":pnl,"peak_pnl":peak,"velocity":velocity,"age_seconds":age,"delta1h":delta1h})
         except (KeyError, TypeError, ValueError, OverflowError):
             return {"action":"HOLD","reason":"insufficient_or_invalid_position_history"}
     if len({x["position_id"] for x in scored}) != len(scored):
         return {"action":"HOLD","reason":"duplicate_position_id"}
+    protected = [x for x in scored if x["peak_pnl"] >= PROFIT_PROTECTION_MIN_PEAK and x["pnl"] > 0 and x["peak_pnl"] - x["pnl"] >= max(PROFIT_PROTECTION_MIN_RETRACE, x["peak_pnl"] * PROFIT_PROTECTION_RETRACE_FRACTION)]
     adverse = [x for x in scored if x["velocity"] is not None and x["velocity"] <= -MIN_VELOCITY_GAP]
     stagnant = [x for x in scored if x["age_seconds"] >= STAGNATION_SECONDS and x["delta1h"] is not None and x["delta1h"] < MIN_FORWARD_PROGRESS]
-    candidates = adverse or stagnant
+    candidates = protected or adverse or stagnant
     if candidates:
         target = min(candidates, key=lambda x:(x["velocity"] if x["velocity"] is not None else 0.0,x["pnl"]))
         keeper = next((x for x in scored if x["position_id"] != target["position_id"]), None)
@@ -54,7 +62,7 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int):
                 "keep_position_id":keeper["position_id"] if keeper else None,
                 "combined_pnl":combined,"weaker_velocity":target["velocity"],
                 "weaker_age_seconds":target["age_seconds"],
-                "exit_trigger":"SUSTAINED_ADVERSE_MOVEMENT" if target in adverse else "ONE_HOUR_STAGNATION"}
+                "exit_trigger":"EARLY_PROFIT_PROTECTION" if target in protected else ("SUSTAINED_ADVERSE_MOVEMENT" if target in adverse else "ONE_HOUR_STAGNATION")}
     if len(scored) != 2 or combined < PROFIT_FLOOR:
         return {"action":"HOLD","reason":"no_risk_exit_and_profit_below_target","combined_pnl":combined}
     a,b=scored
