@@ -97,3 +97,31 @@ def test_gold_contract_preserves_broker_lot_size_and_measurement_units():
     assert result["lot_size"] == 10000
     assert result["measurement_units"] == "OZ"
     assert result["risk_sizing_ready"] is False
+
+
+def test_gold_contract_rejects_missing_lot_size():
+    light, full = pair()
+    light.symbolName = "XAUUSD"
+    full.lotSize = 0
+    full.measurementUnits = "OZ"
+    with pytest.raises(ContractMetadataError, match="lotSize"):
+        parse_symbol_contract(light, full, expected_symbol_id=1)
+
+
+def test_gold_contract_rejects_non_ounce_measurement_units():
+    light, full = pair()
+    light.symbolName = "XAUUSD"
+    full.lotSize = 10000
+    full.measurementUnits = "GRAMS"
+    with pytest.raises(ContractMetadataError, match="measurementUnits"):
+        parse_symbol_contract(light, full, expected_symbol_id=1)
+
+
+def test_gold_contract_accepts_verified_ounce_measurement_units():
+    light, full = pair()
+    light.symbolName = "XAUUSD"
+    full.lotSize = 10000
+    full.measurementUnits = "TROY OUNCE"
+    result = parse_symbol_contract(light, full, expected_symbol_id=1)
+    assert result["lot_size"] == 10000
+    assert result["measurement_units"] == "TROY OUNCE"
