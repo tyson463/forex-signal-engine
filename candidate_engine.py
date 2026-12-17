@@ -86,6 +86,32 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         features_by_timeframe, spread_price=bid_ask_spread,
     )
     strategy_signal = strategy_research.get("selected_signal")
+
+    # A confirmed breakout is an independent setup, not a trend-continuation
+    # setup. Previously it was evaluated here, then silently discarded whenever
+    # the generic MTF score missed its RSI/structure points. Permit only a
+    # completed-close breakout in the already aligned H4/H1 direction, with the
+    # strategy lab's own extension and spread/cost checks passed.
+    h4_direction = "BUY" if features_by_timeframe["H4"]["ema50"] > features_by_timeframe["H4"]["ema200"] else "SELL" if features_by_timeframe["H4"]["ema50"] < features_by_timeframe["H4"]["ema200"] else "WAIT"
+    h1_direction = "BUY" if features_by_timeframe["H1"]["ema50"] > features_by_timeframe["H1"]["ema200"] else "SELL" if features_by_timeframe["H1"]["ema50"] < features_by_timeframe["H1"]["ema200"] else "WAIT"
+    breakout_confirmed = (
+        strategy_research.get("signals", {}).get("breakout", {}).get("signal")
+        in {"BUY", "SELL"}
+        and strategy_research["signals"]["breakout"]["signal"] == h4_direction == h1_direction
+        and strategy_research.get("cost_filter_passed") is True
+    )
+    if breakout_confirmed and not analysis["ready_for_risk_review"]:
+        analysis = {
+            **analysis,
+            "direction": strategy_signal,
+            "score": max(70, analysis["score"]),
+            "classification": "CANDIDATE",
+            "ready_for_risk_review": True,
+            "reasons": analysis["reasons"] + [
+                "Independent completed-bar breakout confirmed in aligned H4/H1 direction; breakout extension and spread filters passed."
+            ],
+        }
+
     if (not analysis["ready_for_risk_review"]
             or analysis["direction"] not in {"BUY", "SELL"}
             or strategy_signal != analysis["direction"]):
