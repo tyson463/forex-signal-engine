@@ -207,10 +207,10 @@ def test_candidate_engine_rejects_conversion_quotes_that_age_during_pipeline():
 
 
 
-def test_candidate_engine_blocks_when_no_independent_strategy_confirms_direction():
+def test_candidate_engine_still_rejects_mtf_score_below_risk_review_threshold():
     features, quote, contract, conversion, account = fixtures()
     features["M15"]["market_structure"]["direction"] = "RANGE"
-    features["M15"]["rsi14"] = 45  # Neither BUY momentum nor structure confirms.
+    features["M15"]["rsi14"] = 45  # MTF score falls below the 70-point threshold.
     result = build_demo_candidate(
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
@@ -219,7 +219,25 @@ def test_candidate_engine_blocks_when_no_independent_strategy_confirms_direction
     )
     assert result["candidate"] is False
     assert result["signal"] == "WAIT"
-    assert result["strategy_gate"]["passed"] is False
+    assert result["score"] == 65
+    assert result["orders_submitted"] is False
+
+
+def test_candidate_engine_does_not_let_research_extension_filter_veto_strong_mtf_setup():
+    features, quote, contract, conversion, account = fixtures()
+    features["M15"]["rsi14"] = 45  # Structure supplies the MTF confirmation.
+    features["M15"]["last_close"] = 1.114  # Research strategy sees >1.5 ATR extension.
+    result = build_demo_candidate(
+        symbol="EURUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1000,
+    )
+    assert result["candidate"] is True
+    assert result["signal"] == "BUY"
+    assert result["score"] == 85
+    assert result["strategy_research"]["research_only"] is True
+    assert result["strategy_research"]["selected_signal"] == "WAIT"
     assert result["orders_submitted"] is False
 
 
