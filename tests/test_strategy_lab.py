@@ -60,3 +60,24 @@ def test_missing_timeframe_and_invalid_cost_are_rejected():
         evaluate_strategy_set({"H4": {}, "H1": {}}, spread_price=0)
     with pytest.raises(ValueError, match="Spread must be non-negative"):
         evaluate_strategy_set(aligned(), spread_price=-1)
+
+
+
+def test_multiple_strategies_agreeing_on_same_direction_confirm_signal():
+    rows = aligned()
+    rows["M15"] = feature(1.12, 1.1, 62, "BULLISH", close=1.205, prior_high=1.2)
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    assert result["signals"]["trend_continuation"]["signal"] == "BUY"
+    assert result["signals"]["breakout"]["signal"] == "BUY"
+    assert result["selected_signal"] == "BUY"
+    assert len(result["active_strategies"]) == 2
+
+
+def test_conflicting_strategy_directions_produce_wait():
+    rows = {
+        "H4": feature(1.2, 1.1, 58, "BULLISH"),
+        "H1": feature(1.15, 1.1, 57, "BULLISH"),
+        "M15": feature(1.12, 1.1, 70, "RANGE", close=1.199, prior_high=1.2, prior_low=0.8),
+    }
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    assert result["selected_signal"] == "WAIT"
