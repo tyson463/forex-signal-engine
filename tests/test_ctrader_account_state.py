@@ -28,9 +28,12 @@ def test_account_snapshot_reconciles_balance_equity_and_positions():
         positionUnrealizedPnL=[Message(positionId=77, netUnrealizedPnL=1250)],
     )
 
-    result = summarise_account_state(trader, reconcile, pnl)
+    result = summarise_account_state(
+        trader, reconcile, pnl, assets=[Message(assetId=1, name="USD")]
+    )
 
     assert result["mode"] == "DEMO"
+    assert result["deposit_asset_code"] == "USD"
     assert result["balance"] == 10000.0
     assert result["balance_version"] == 7
     assert result["deposit_asset_id"] == 1
@@ -69,3 +72,20 @@ def test_account_snapshot_fails_closed_when_position_pnl_is_missing():
 
     with pytest.raises(CTraderAuthError, match="incomplete"):
         summarise_account_state(trader, reconcile, pnl)
+
+
+
+def test_deposit_currency_is_not_guessed_from_asset_id_or_display_name():
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0, depositAssetId=15)
+    reconcile = Message(ctidTraderAccountId=49889986, position=[])
+    pnl = Message(ctidTraderAccountId=49889986, moneyDigits=2, positionUnrealizedPnL=[])
+
+    unknown = summarise_account_state(
+        trader, reconcile, pnl, assets=[Message(assetId=15, name="US Dollar")]
+    )
+    wrong_asset = summarise_account_state(
+        trader, reconcile, pnl, assets=[Message(assetId=16, name="USD")]
+    )
+
+    assert unknown["deposit_asset_code"] is None
+    assert wrong_asset["deposit_asset_code"] is None
