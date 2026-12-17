@@ -72,8 +72,9 @@ def size_verified_demo_trade(*, contract, conversion_snapshot, account_state,
             measurement_units = str(contract.get("measurement_units") or "").strip()
         except (TypeError, ValueError):
             raise DemoRiskError("Gold broker lot size or measurement units are invalid.")
-        if lot_size <= 0 or not measurement_units:
-            raise DemoRiskError("Gold sizing requires broker-verified lotSize and measurementUnits.")
+        accepted_units = {"OZ", "OUNCE", "OUNCES", "TROY OZ", "TROY OUNCE", "TROY OUNCES"}
+        if lot_size <= 0 or measurement_units.upper() not in accepted_units:
+            raise DemoRiskError("Gold sizing requires a positive broker lotSize and ounce-based measurementUnits.")
     if int(contract.get("trading_mode", -1)) != 0:
         raise DemoRiskError("Broker symbol is not in ENABLED trading mode.")
     side = str(side).upper()
@@ -154,6 +155,8 @@ def size_verified_demo_trade(*, contract, conversion_snapshot, account_state,
         "approved_for_sizing": True,
         "symbol": contract["symbol_name"],
         "instrument_type": "METAL_CFD" if is_gold else "FX",
+        "broker_lot_size_underlying_units": (int(contract["lot_size"]) / 100) if is_gold else None,
+        "measurement_units": contract.get("measurement_units") if is_gold else None,
         "symbol_id": int(contract["symbol_id"]),
         "digits": int(contract["digits"]),
         "pip_position": int(contract["pip_position"]),
