@@ -686,6 +686,7 @@ def ctrader_strategy_research_summary(
             "orders_submitted": False,
             "performance_status": "FORWARD_MARKOUTS_TRACKED_NET_OF_ENTRY_AND_EXIT_SPREAD",
             "minimum_sample_warning": "Do not promote a strategy from a small sample; compare all horizons and symbols.",
+            "markout_cost_model": "Executable bid/ask sides include spread; commissions, slippage and swaps are not modelled.",
             "strategies": rows,
         }
     except (RuntimeError, ValueError) as exc:
