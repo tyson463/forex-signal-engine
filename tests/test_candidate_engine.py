@@ -80,6 +80,23 @@ def test_candidate_engine_returns_wait_without_a_confluent_signal():
     assert result["strategy_research"]["research_only"] is True
 
 
+def test_candidate_engine_allows_independent_aligned_breakout_when_generic_mtf_score_is_watch():
+    features, quote, contract, conversion, account = fixtures()
+    features["M15"]["market_structure"]["direction"] = "RANGE"
+    features["M15"]["market_structure"]["previous_high"] = 1.115
+    features["M15"]["last_close"] = 1.116
+    result = build_demo_candidate(
+        symbol="EURUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1000,
+    )
+    assert result["candidate"] is True
+    assert result["signal"] == "BUY"
+    assert any("Independent completed-bar breakout" in reason for reason in result["reasons"])
+    assert result["orders_submitted"] is False
+
+
 def test_candidate_engine_rejects_stale_quote_and_wrong_account():
     features, quote, contract, conversion, account = fixtures()
     with pytest.raises(CandidateError, match="stale"):
