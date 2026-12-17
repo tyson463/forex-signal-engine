@@ -291,6 +291,7 @@ def test_fresh_exit_recheck_allows_adverse_close_if_no_meaningful_recovery():
     decision = {
         "exit_trigger": "SUSTAINED_ADVERSE_MOVEMENT",
         "target_pnl": -1.0,
+        "recheck_baseline_pnl": -1.0,
         "min_forward_progress": 0.10,
     }
     assert fresh_exit_still_valid(
