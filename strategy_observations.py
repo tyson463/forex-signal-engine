@@ -92,7 +92,7 @@ def record_strategy_observations(conn, *, account_id, symbol, strategy_research,
 
 def get_strategy_observation_summary(conn, *, account_id):
     rows = conn.execute("""
-        SELECT strategy_name, side, COUNT(*) AS signals,
+        SELECT strategy_name, side, symbol, COUNT(*) AS signals,
                COUNT(*) FILTER (WHERE outcome_15m_pips IS NOT NULL) AS n15,
                AVG(outcome_15m_pips), COUNT(*) FILTER (WHERE outcome_15m_pips > 0),
                AVG(elapsed_15m_seconds),
@@ -104,22 +104,22 @@ def get_strategy_observation_summary(conn, *, account_id):
                AVG(elapsed_4h_seconds)
         FROM strategy_observations
         WHERE account_id = %s
-        GROUP BY strategy_name, side
-        ORDER BY strategy_name, side
+        GROUP BY strategy_name, side, symbol
+        ORDER BY strategy_name, side, symbol
     """, (int(account_id),)).fetchall()
     return [
         {
-            "strategy": row[0], "side": row[1], "signals": int(row[2]),
+            "strategy": row[0], "side": row[1], "symbol": row[2], "signals": int(row[3]),
             "outcomes": {
-                "15m": {"samples": int(row[3]), "average_spread_adjusted_pips": round(float(row[4]), 3) if row[4] is not None else None,
-                        "positive_rate": round(int(row[5]) / int(row[3]), 4) if row[3] else None,
-                        "average_elapsed_seconds": round(float(row[6]), 1) if row[6] is not None else None},
-                "1h": {"samples": int(row[7]), "average_spread_adjusted_pips": round(float(row[8]), 3) if row[8] is not None else None,
-                       "positive_rate": round(int(row[9]) / int(row[7]), 4) if row[7] else None,
-                       "average_elapsed_seconds": round(float(row[10]), 1) if row[10] is not None else None},
-                "4h": {"samples": int(row[11]), "average_spread_adjusted_pips": round(float(row[12]), 3) if row[12] is not None else None,
-                       "positive_rate": round(int(row[13]) / int(row[11]), 4) if row[11] else None,
-                       "average_elapsed_seconds": round(float(row[14]), 1) if row[14] is not None else None},
+                "15m": {"samples": int(row[4]), "average_spread_adjusted_pips": round(float(row[5]), 3) if row[5] is not None else None,
+                        "positive_rate": round(int(row[6]) / int(row[4]), 4) if row[4] else None,
+                        "average_elapsed_seconds": round(float(row[7]), 1) if row[7] is not None else None},
+                "1h": {"samples": int(row[8]), "average_spread_adjusted_pips": round(float(row[9]), 3) if row[9] is not None else None,
+                       "positive_rate": round(int(row[10]) / int(row[8]), 4) if row[8] else None,
+                       "average_elapsed_seconds": round(float(row[11]), 1) if row[11] is not None else None},
+                "4h": {"samples": int(row[12]), "average_spread_adjusted_pips": round(float(row[13]), 3) if row[13] is not None else None,
+                       "positive_rate": round(int(row[14]) / int(row[12]), 4) if row[12] else None,
+                       "average_elapsed_seconds": round(float(row[15]), 1) if row[15] is not None else None},
             },
         }
         for row in rows
