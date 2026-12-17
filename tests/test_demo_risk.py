@@ -139,3 +139,13 @@ def test_sizing_rejects_unmodeled_precise_commission_and_conversion_fees():
     kwargs["contract"]["pnl_conversion_fee_rate"] = 1
     with pytest.raises(DemoRiskError, match="commission or PnL conversion fee"):
         size_verified_demo_fx_trade(**kwargs)
+
+
+def test_gold_sizing_rejects_non_ounce_contract_units():
+    kwargs = inputs()
+    kwargs["contract"] = {
+        **kwargs["contract"], "symbol_name": "XAUUSD",
+        "lot_size": 10000, "measurement_units": "GRAMS",
+    }
+    with pytest.raises(DemoRiskError, match="ounce-based"):
+        size_verified_demo_trade(**kwargs)
