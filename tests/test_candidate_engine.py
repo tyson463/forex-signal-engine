@@ -85,6 +85,7 @@ def test_candidate_engine_allows_independent_aligned_breakout_when_generic_mtf_s
     features["M15"]["market_structure"]["direction"] = "RANGE"
     features["M15"]["market_structure"]["previous_high"] = 1.115
     features["M15"]["last_close"] = 1.1158
+    features["M15"]["rsi14"] = 75  # Generic trend momentum gate must fail; breakout gate must still qualify.
     result = build_demo_candidate(
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
