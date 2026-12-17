@@ -22,7 +22,7 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
     """Create a fully sized but NOT submitted DEMO candidate."""
     wanted = "".join(ch for ch in str(symbol).upper() if ch.isalpha())
     if wanted not in EXECUTION_SYMBOLS:
-        raise CandidateError("Only configured FX majors and the gold symbol are supported.")
+        raise CandidateError("Only configured DEMO execution symbols are supported.")
     if not isinstance(contract_response, dict) or contract_response.get("mode") != "DEMO":
         raise CandidateError("Verified DEMO broker contract is required.")
     contract = contract_response.get("contract")
