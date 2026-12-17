@@ -155,3 +155,22 @@ def test_single_position_does_not_exit_just_for_normal_positive_progress():
             "open_positions":[{"position_id":55,"net_unrealized_pnl":1.0,"open_timestamp_ms":1000}]}
     samples = {55:[(100000,0.5),(220000,1.0)]}
     assert choose_weaker_position(data,samples,230000)["action"] == "HOLD"
+
+
+
+def test_persistent_peak_profit_protects_two_dollar_profit():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":1.20,
+            "open_positions":[{"position_id":77,"net_unrealized_pnl":1.20,"open_timestamp_ms":1000}]}
+    samples = {77:[(400000,1.20),(520000,1.20)]}
+    result = choose_weaker_position(data,samples,530000,{77:2.00})
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 77
+    assert result["keep_position_id"] is None
+    assert result["exit_trigger"] == "EARLY_PROFIT_PROTECTION"
+
+
+def test_peak_profit_rule_does_not_close_on_small_pullback():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":1.60,
+            "open_positions":[{"position_id":78,"net_unrealized_pnl":1.60,"open_timestamp_ms":1000}]}
+    samples = {78:[(400000,1.60),(520000,1.60)]}
+    assert choose_weaker_position(data,samples,530000,{78:2.00})["action"] == "HOLD"
