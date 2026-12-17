@@ -36,7 +36,7 @@ jobs:
           fi
 
           minute="$(date -u +%M)"
-          if (( 10#$minute % 15 == 0 )); then
+          if [[ "${GITHUB_EVENT_NAME}" == "push" || "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] || (( 10#$minute % 15 == 0 )); then
             route="scheduled-deep-scan"
             url="https://forex-signal-engine-v2.onrender.com/ctrader/scheduled-deep-scan"
             echo "Running full seven-pair DEMO scan; profit protection runs first."
