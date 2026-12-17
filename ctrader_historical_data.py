@@ -25,7 +25,7 @@ def fetch_demo_historical_candles(
     if not all((client_id, client_secret, access_token)):
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if _normalise_symbol_name(symbol) not in WATCH_SYMBOLS:
-        raise CTraderAuthError("Only configured major FX pairs are supported.")
+        raise CTraderAuthError("Only configured DEMO watchlist symbols are supported.")
     if period not in {"M15", "H1", "H4"}:
         raise CTraderAuthError("Only M15, H1 and H4 candles are supported.")
     if isinstance(count, bool) or not isinstance(count, int) or not 200 <= count <= 500:
