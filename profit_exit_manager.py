@@ -107,6 +107,10 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
                 "loss_recovery":target["loss_recovery"],
                 "loss_baseline_pnl":target["loss_baseline_pnl"],
                 "target_pnl":target["pnl"],
+                "profit_protection_threshold": (
+                    target["peak_pnl"] * (1.0 - PROFIT_PROTECTION_RETRACE_FRACTION)
+                    if target["peak_pnl"] > 0 else None
+                ),
                 "min_forward_progress":min_forward_progress}
     if len(scored) != 2 or combined < PROFIT_FLOOR:
         return {"action":"HOLD","reason":"no_risk_exit_and_profit_below_target","combined_pnl":combined}
