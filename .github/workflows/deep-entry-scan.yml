@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Verify protection, then run the 15-minute deep scan
+      - name: Run the unified five-minute profit-protection and entry tick
         env:
           OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
           DEMO_SCHEDULER_ENABLED: ${{ vars.DEMO_SCHEDULER_ENABLED }}
@@ -36,20 +36,7 @@ jobs:
             exit 1
           fi
 
-          manager_response="$(mktemp)"
-          manager_code="$(curl --silent --show-error --max-time 120 \
-            --output "$manager_response" --write-out "%{http_code}" \
-            --request POST \
-            --header "X-Start-Key: ${OAUTH_START_KEY}" \
-            "https://forex-signal-engine-v2.onrender.com/ctrader/profit-manager-tick")"
-          echo "Profit manager HTTP status: $manager_code"
-          cat "$manager_response"
-          if [ "$manager_code" != "200" ]; then
-            echo "Profit manager failed with HTTP $manager_code; deep scan is blocked."
-            exit 1
-          fi
-
-          echo "Protective manager passed. Starting scheduled 15-minute deep entry scan."
+          echo "Starting unified five-minute tick: the engine runs profit protection first, then one rotating FX scan."
           scan_response="$(mktemp)"
           scan_code="$(curl --silent --show-error --max-time 240 \
             --output "$scan_response" --write-out "%{http_code}" \
@@ -91,4 +78,4 @@ jobs:
           fi
           echo "Verified DEMO scan response:"
           jq '{mode, tick_number, symbol_scanned, status, candidate, orders_submitted, live_trading_enabled}' "$scan_response"
-          echo "Deep scan completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+          echo "Protected scan completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
