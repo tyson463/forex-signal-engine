@@ -172,12 +172,12 @@ def test_gold_markouts_use_the_saved_broker_pip_size():
         def execute(self, sql, params):
             self.calls.append((sql, params))
             if sql.lstrip().startswith("SELECT id, side"):
-                return OutcomeRows([(1, "BUY", 2000.2, 0.01), (2, "SELL", 2000.0, 0.01)])
+                return OutcomeRows([(1, "BUY", 2000.2, 0.01), (2, "SELL", 2000.3, 0.01)])
             return OutcomeRows([])
 
     conn = GoldRows()
     resolved = resolve_strategy_observations(
-        conn, account_id=7, symbol="XAUUSD", bid=2000.3, ask=2000.1,
+        conn, account_id=7, symbol="XAUUSD", bid=2000.3, ask=2000.4,
         now=datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc),
     )
     assert resolved == {"15m": 2, "1h": 2, "4h": 2}
