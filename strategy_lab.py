@@ -8,6 +8,8 @@ from math import isfinite
 
 STRATEGY_LAB_VERSION = "strategy-lab-0.1"
 MAX_SPREAD_TO_ATR = 0.10
+MAX_TREND_EXTENSION_ATR = 1.5
+MAX_BREAKOUT_EXTENSION_ATR = 0.5
 
 
 def _finite(value, name):
@@ -49,25 +51,42 @@ def evaluate_strategy_set(features_by_timeframe, *, spread_price):
     aligned = h4_dir == h1_dir and h4_dir in {"BUY", "SELL"}
     momentum_ok = (52 <= rsi <= 68) if h4_dir == "BUY" else (32 <= rsi <= 48)
     wanted_structure = "BULLISH" if h4_dir == "BUY" else "BEARISH"
-    trend_signal = h4_dir if aligned and m15_dir == h4_dir and momentum_ok and structure_dir == wanted_structure and cost_ok else "WAIT"
+    close = _finite(m15.get("last_close"), "M15 last_close")
+    m15_ema50 = _finite(m15.get("ema50"), "M15 ema50")
+    trend_extension_atr = abs(close - m15_ema50) / atr
+    trend_not_extended = (
+        close >= m15_ema50 if h4_dir == "BUY" else close <= m15_ema50
+    ) and trend_extension_atr <= MAX_TREND_EXTENSION_ATR
+    trend_signal = h4_dir if (
+        aligned and m15_dir == h4_dir and momentum_ok
+        and structure_dir == wanted_structure and cost_ok and trend_not_extended
+    ) else "WAIT"
     results["trend_continuation"] = {
         "signal": trend_signal,
         "reason": "Aligned H4/H1/M15 trend, directional RSI and structure; costs pass."
-        if trend_signal != "WAIT" else "Trend, momentum, structure or cost filter did not align.",
+        if trend_signal != "WAIT" else "Trend, momentum, structure, extension or cost filter did not align.",
     }
 
     previous_high = _finite(structure.get("previous_high"), "previous_high")
     previous_low = _finite(structure.get("previous_low"), "previous_low")
     close = _finite(m15.get("last_close"), "last_close")
-    breakout_signal = "BUY" if close > previous_high and h4_dir == h1_dir == "BUY" else (
-        "SELL" if close < previous_low and h4_dir == h1_dir == "SELL" else "WAIT"
+    breakout_extension_atr = (
+        (close - previous_high) / atr if close > previous_high
+        else (previous_low - close) / atr if close < previous_low else float("inf")
+    )
+    breakout_signal = "BUY" if (
+        close > previous_high and h4_dir == h1_dir == "BUY"
+        and breakout_extension_atr <= MAX_BREAKOUT_EXTENSION_ATR
+    ) else (
+        "SELL" if close < previous_low and h4_dir == h1_dir == "SELL"
+        and breakout_extension_atr <= MAX_BREAKOUT_EXTENSION_ATR else "WAIT"
     )
     if not cost_ok:
         breakout_signal = "WAIT"
     results["breakout"] = {
         "signal": breakout_signal,
         "reason": "Completed M15 close broke prior structure in the H4/H1 direction."
-        if breakout_signal != "WAIT" else "No confirmed aligned close beyond prior structure or costs too high.",
+        if breakout_signal != "WAIT" else "No fresh aligned breakout within the extension limit, or costs too high.",
     }
 
     near_low = close <= previous_low + 0.20 * atr
