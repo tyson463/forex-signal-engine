@@ -37,15 +37,24 @@ def test_higher_timeframe_disagreement_rejects_setup():
     assert result["ready_for_risk_review"] is False
 
 
-def test_m15_trend_conflict_is_a_hard_veto_even_if_other_indicators_agree():
+def test_m15_trend_conflict_can_pass_only_with_momentum_and_structure_confirmation():
     rows = aligned_buy()
     rows["M15"] = features(1.0, 1.1, 60, "BULLISH")
     result = score_multi_timeframe_setup(rows)
-    assert result["direction"] == "WAIT"
-    assert result["score"] == 0
-    assert result["classification"] == "REJECT"
+    assert result["direction"] == "BUY"
+    assert result["score"] == 85
+    assert result["classification"] == "STRONG"
+    assert result["ready_for_risk_review"] is True
+    assert "momentum and structure must both confirm" in result["reasons"][1]
+
+
+def test_m15_trend_conflict_without_both_confirmations_stays_watch():
+    rows = aligned_buy()
+    rows["M15"] = features(1.0, 1.1, 60, "RANGE")
+    result = score_multi_timeframe_setup(rows)
+    assert result["direction"] == "BUY"
+    assert result["score"] == 65
     assert result["ready_for_risk_review"] is False
-    assert "countertrend entry blocked" in result["reasons"][0]
 
 
 def test_missing_timeframe_is_rejected():
