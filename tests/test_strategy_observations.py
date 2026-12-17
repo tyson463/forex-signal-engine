@@ -67,3 +67,47 @@ def test_wait_signals_are_not_counted_as_entries():
         m15_timestamp=1234, bid=1.1, ask=1.1002,
     ) == 0
     assert not conn.calls
+
+
+
+class OutcomeConnection:
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, sql, params):
+        self.calls.append((sql, params))
+        if sql.lstrip().startswith("SELECT id, side"):
+            return OutcomeRows([(1, "BUY", 1.1002), (2, "SELL", 1.1000)])
+        return OutcomeRows([])
+
+
+class OutcomeRows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchall(self):
+        return self.rows
+
+
+def test_resolves_matured_signals_at_executable_quote_sides_for_each_horizon():
+    from strategy_observations import resolve_strategy_observations
+
+    conn = OutcomeConnection()
+    resolved = resolve_strategy_observations(
+        conn, account_id=7, symbol="EURUSD", bid=1.1010, ask=1.1012,
+        now=datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc),
+    )
+    assert resolved == {"15m": 2, "1h": 2, "4h": 2}
+    updates = [params for sql, params in conn.calls if sql.lstrip().startswith("UPDATE strategy_observations")]
+    assert updates[0][0] == pytest.approx(8.0)   # BUY: exit at bid, entry at ask
+    assert updates[1][0] == pytest.approx(-12.0) # SELL: exit at ask, entry at bid
+    assert len(updates) == 6
+
+
+def test_resolver_rejects_invalid_market_quotes():
+    from strategy_observations import resolve_strategy_observations
+
+    with pytest.raises(ValueError, match="valid bid/ask"):
+        resolve_strategy_observations(
+            OutcomeConnection(), account_id=7, symbol="EURUSD", bid=1.2, ask=1.1,
+        )
