@@ -43,3 +43,14 @@ def test_non_finite_profit_is_unverified():
     )
     assert result["status"] == "UNVERIFIED"
     assert result["target_met"] is False
+
+
+def test_currency_source_is_preserved_for_user_confirmed_demo_currency():
+    result = evaluate_daily_profit_objective(
+        daily_net_pnl=-3.16, currency="USD", verified=True,
+        currency_source="USER_CONFIRMED",
+    )
+    assert result["status"] == "BELOW_TARGET"
+    assert result["target_currency"] == "USD"
+    assert result["currency_source"] == "USER_CONFIRMED"
+    assert result["remaining_to_target"] == pytest.approx(23.16)
