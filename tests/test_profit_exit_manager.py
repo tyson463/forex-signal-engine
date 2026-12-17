@@ -208,3 +208,31 @@ def test_any_profit_peak_is_remembered_but_minor_retracement_is_not_closed():
     samples = {89:[(400000,0.19),(520000,0.19)]}
     result = choose_weaker_position(data,samples,530000,{89:0.20})
     assert result["action"] == "HOLD"
+
+
+
+def test_losing_position_that_fails_to_recover_after_15_minutes_exits():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-1.2,
+            "open_positions":[{"position_id":90,"net_unrealized_pnl":-1.2,"open_timestamp_ms":1000}]}
+    samples = {90:[(1000,-0.8),(901000,-1.2)]}
+    result = choose_weaker_position(data,samples,902000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 90
+    assert result["exit_trigger"] == "LOSS_NOT_RECOVERING"
+    assert result["loss_recovery"] == -0.4
+
+
+def test_losing_position_is_not_closed_by_loss_stagnation_if_it_is_recovering():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.8,
+            "open_positions":[{"position_id":91,"net_unrealized_pnl":-0.8,"open_timestamp_ms":1000}]}
+    samples = {91:[(1000,-2.0),(901000,-0.8)]}
+    result = choose_weaker_position(data,samples,902000)
+    assert result["action"] == "HOLD"
+
+
+def test_loss_stagnation_requires_a_full_history_window():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-1.0,
+            "open_positions":[{"position_id":92,"net_unrealized_pnl":-1.0,"open_timestamp_ms":1000}]}
+    samples = {92:[(400000,-0.8),(800000,-1.0)]}
+    result = choose_weaker_position(data,samples,801000)
+    assert result["action"] == "HOLD"
