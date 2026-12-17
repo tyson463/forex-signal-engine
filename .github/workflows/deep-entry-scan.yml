@@ -1,15 +1,14 @@
-name: DEMO Deep Entry Scan Every 15 Minutes
+name: DEMO Profit Protection and Entry Scan Every 5 Minutes
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Shared with the five-minute profit manager workflow. This serializes
-# protective management and entry scans across both workflows.
+# One serialized five-minute workflow runs profit protection before any entry scan.
 concurrency:
   group: forex-demo-trading-scheduler
   cancel-in-progress: false
@@ -19,35 +18,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Verify protection, then run the 15-minute deep scan
+      - name: Run the unified five-minute profit-protection and entry tick
         env:
           OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
           DEMO_SCHEDULER_ENABLED: ${{ vars.DEMO_SCHEDULER_ENABLED }}
         shell: bash
         run: |
           set -euo pipefail
+          echo "Unified DEMO scheduler started at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
           if [ "${DEMO_SCHEDULER_ENABLED:-false}" != "true" ]; then
-            echo "DEMO scheduler is disabled; no broker request will be made."
-            exit 0
+            echo "::error::DEMO_SCHEDULER_ENABLED is not true; scan did not run."
+            exit 1
           fi
           if [ -z "${OAUTH_START_KEY}" ]; then
-            echo "::warning::Repository secret OAUTH_START_KEY is not configured."
-            exit 0
-          fi
-
-          manager_response="$(mktemp)"
-          manager_code="$(curl --silent --show-error --max-time 120 \
-            --output "$manager_response" --write-out "%{http_code}" \
-            --request POST \
-            --header "X-Start-Key: ${OAUTH_START_KEY}" \
-            "https://forex-signal-engine-v2.onrender.com/ctrader/profit-manager-tick")"
-          cat "$manager_response"
-          if [ "$manager_code" != "200" ]; then
-            echo "Profit manager failed with HTTP $manager_code; deep scan is blocked."
+            echo "::error::Repository secret OAUTH_START_KEY is missing; scan did not run."
             exit 1
           fi
 
-          echo "Protective manager passed. Starting scheduled 15-minute deep entry scan."
+          echo "Starting unified five-minute tick: the engine runs profit protection first, then one rotating FX scan."
           scan_response="$(mktemp)"
           scan_code="$(curl --silent --show-error --max-time 240 \
             --output "$scan_response" --write-out "%{http_code}" \
@@ -68,8 +56,27 @@ jobs:
               "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
           fi
 
+          echo "Protected DEMO tick HTTP status: $scan_code"
           cat "$scan_response"
           if [ "$scan_code" != "200" ]; then
             echo "Deep entry scan returned HTTP $scan_code; no further retry."
             exit 1
           fi
+
+          # HTTP 200 alone is not proof that the scheduler actually scanned.
+          # Require the engine's explicit DEMO response and reject disabled/
+          # malformed payloads so skipped scans cannot appear green.
+          if ! jq -e '
+            .mode == "DEMO"
+            and .live_trading_enabled == false
+            and .status != "DISABLED"
+            and ((.symbol_scanned | type == "string")
+                 or (.profit_manager | type == "object")
+                 or (.decision | type == "object"))
+          ' "$scan_response" >/dev/null; then
+            echo "::error::Engine response did not confirm an active DEMO symbol scan."
+            exit 1
+          fi
+          echo "Verified DEMO scan response:"
+          jq '{mode, tick_number, symbol_scanned, status, candidate, orders_submitted, live_trading_enabled}' "$scan_response"
+          echo "Protected scan completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)."

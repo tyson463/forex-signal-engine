@@ -22,10 +22,10 @@ MAJOR_PAIRS = (
 )
 RESEARCH_CROSS_PAIRS = ("EURJPY", "GBPJPY", "EURGBP", "AUDJPY")
 GOLD_SYMBOL = "XAUUSD"
-EXECUTION_SYMBOLS = MAJOR_PAIRS + (GOLD_SYMBOL,)
+EXECUTION_SYMBOLS = MAJOR_PAIRS
 
-# Gold is enabled for DEMO candidate evaluation only after broker-specific
-# contract metadata is verified. Research crosses remain read-only.
+# Gold remains on the research watchlist but is excluded from automatic execution
+# until the broker's ounces measurement-unit metadata can be verified. Research crosses remain read-only.
 WATCH_SYMBOLS = MAJOR_PAIRS + RESEARCH_CROSS_PAIRS + (GOLD_SYMBOL,)
 ANALYSIS_TIMEFRAMES = ("H4", "H1", "M15")
 
@@ -42,3 +42,10 @@ class RiskLimits:
 
 
 DEFAULT_RISK_LIMITS = RiskLimits()
+
+
+def execution_symbol_for_tick(tick_number: int) -> str:
+    """Return the deterministic rotating DEMO execution symbol for a 5-minute tick."""
+    if isinstance(tick_number, bool) or not isinstance(tick_number, int) or tick_number < 0:
+        raise ValueError("tick_number must be a non-negative integer")
+    return EXECUTION_SYMBOLS[tick_number % len(EXECUTION_SYMBOLS)]

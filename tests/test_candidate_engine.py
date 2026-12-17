@@ -204,38 +204,33 @@ def test_candidate_engine_blocks_when_no_independent_strategy_confirms_direction
     assert result["orders_submitted"] is False
 
 
-def test_candidate_engine_builds_gold_demo_candidate_with_broker_contract_metadata():
+def test_candidate_engine_blocks_gold_until_broker_ounces_units_are_verified():
     features, quote, contract, conversion, account = fixtures()
-    features["H4"].update({"ema50": 2001.0, "ema200": 2000.0})
-    features["H1"].update({"ema50": 2001.0, "ema200": 2000.0})
-    features["M15"].update({
-        "ema50": 2001.0, "ema200": 2000.0, "rsi14": 60,
-        "atr14": 4.0, "last_close": 2001.0,
-        "market_structure": {
-            "direction": "BULLISH", "previous_high": 2005.0,
-            "previous_low": 1980.0, "recent_high": 2008.0,
-            "recent_low": 1990.0,
-        },
-    })
-    contract["contract"].update({
-        "symbol_id": 99, "symbol_name": "XAUUSD", "digits": 2,
-        "pip_position": 2, "lot_size": 10000, "measurement_units": "OZ",
-        "min_volume": 100, "max_volume": 10_000_000, "step_volume": 100,
-    })
-    quote["prices"][0].update({
-        "symbol": "XAUUSD", "bid": 2000.0, "ask": 2000.2,
-        "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000,
-        "ask_timestamp": 1_000_000,
-    })
-    result = build_demo_candidate(
-        symbol="XAUUSD", features_by_timeframe=features,
-        quote_snapshot=quote, contract_response=contract,
-        conversion_snapshot=conversion, account_state=account,
-        now_timestamp=1000,
-    )
-    assert result["candidate"] is True
-    assert result["symbol"] == "XAUUSD"
-    assert result["instrument_type"] == "METAL_CFD"
-    assert result["spread_to_atr"] == pytest.approx(0.05)
-    assert result["orders_submitted"] is False
-    assert result["estimated_stop_loss"] <= result["risk_budget"]
+    with pytest.raises(CandidateError, match="Only configured DEMO execution symbols"):
+        build_demo_candidate(
+            symbol="XAUUSD", features_by_timeframe=features,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1000,
+        )
+
+
+def test_execution_symbol_rotation_covers_all_configured_fx_majors_in_seven_ticks():
+    from config import EXECUTION_SYMBOLS, execution_symbol_for_tick
+
+    first_cycle = [execution_symbol_for_tick(tick) for tick in range(len(EXECUTION_SYMBOLS))]
+    second_cycle = [
+        execution_symbol_for_tick(tick + len(EXECUTION_SYMBOLS))
+        for tick in range(len(EXECUTION_SYMBOLS))
+    ]
+    assert len(first_cycle) == 7
+    assert set(first_cycle) == set(EXECUTION_SYMBOLS)
+    assert second_cycle == first_cycle
+
+
+@pytest.mark.parametrize("invalid_tick", [-1, True, 1.5, "3"])
+def test_execution_symbol_rotation_rejects_invalid_tick(invalid_tick):
+    from config import execution_symbol_for_tick
+
+    with pytest.raises(ValueError):
+        execution_symbol_for_tick(invalid_tick)
