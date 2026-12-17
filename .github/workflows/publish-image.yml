@@ -1,4 +1,4 @@
-name: Build and publish Forex Signal Engine image
+name: Publish Forex Signal Engine image
 
 on:
   push:
@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
   packages: write
+
+concurrency:
+  group: forex-signal-engine-image-publish
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -31,5 +35,6 @@ jobs:
         with:
           context: .
           push: true
-          platforms: linux/amd64
-          tags: ghcr.io/tyson463/forex-signal-engine:latest
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ github.sha }}
