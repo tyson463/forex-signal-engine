@@ -19,7 +19,7 @@ def aligned():
     return {
         "H4": feature(1.2, 1.1, 58, "BULLISH"),
         "H1": feature(1.15, 1.1, 57, "BULLISH"),
-        "M15": feature(1.12, 1.1, 60, "BULLISH"),
+        "M15": feature(1.12, 1.1, 60, "BULLISH", close=1.12),
     }
 
 
@@ -41,6 +41,7 @@ def test_spread_cost_filter_blocks_every_strategy():
 def test_breakout_requires_completed_close_beyond_prior_range_and_trend():
     rows = aligned()
     rows["M15"] = feature(1.12, 1.1, 62, "BULLISH", close=1.205, prior_high=1.2)
+    rows["M15"]["atr14"] = 0.2
     result = evaluate_strategy_set(rows, spread_price=0.0002)
     assert result["signals"]["breakout"]["signal"] == "BUY"
 
@@ -66,6 +67,7 @@ def test_missing_timeframe_and_invalid_cost_are_rejected():
 def test_multiple_strategies_agreeing_on_same_direction_confirm_signal():
     rows = aligned()
     rows["M15"] = feature(1.12, 1.1, 62, "BULLISH", close=1.205, prior_high=1.2)
+    rows["M15"]["atr14"] = 0.2
     result = evaluate_strategy_set(rows, spread_price=0.0002)
     assert result["signals"]["trend_continuation"]["signal"] == "BUY"
     assert result["signals"]["breakout"]["signal"] == "BUY"
@@ -81,3 +83,18 @@ def test_conflicting_strategy_directions_produce_wait():
     }
     result = evaluate_strategy_set(rows, spread_price=0.0002)
     assert result["selected_signal"] == "WAIT"
+
+
+
+def test_trend_continuation_rejects_price_far_above_ema50():
+    rows = aligned()
+    rows["M15"]["last_close"] = 1.20
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    assert result["signals"]["trend_continuation"]["signal"] == "WAIT"
+
+
+def test_breakout_rejects_a_late_entry_more_than_half_atr_past_boundary():
+    rows = aligned()
+    rows["M15"] = feature(1.12, 1.1, 62, "BULLISH", close=1.30, prior_high=1.2)
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    assert result["signals"]["breakout"]["signal"] == "WAIT"
