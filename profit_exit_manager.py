@@ -6,6 +6,7 @@ PROFIT_FLOOR = 7.0
 MIN_VELOCITY_GAP = 0.0005
 ADVERSE_CONFIRM_SECONDS = 120.0
 STAGNATION_SECONDS = 3600.0
+LOSING_STAGNATION_SECONDS = 900.0
 MIN_FORWARD_PROGRESS = 0.50
 PROFIT_PROTECTION_RETRACE_FRACTION = 0.35
 
@@ -38,13 +39,18 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
                 raise ValueError
             first2 = next((s for s in samples[:-1] if latest_t-s[0] >= ADVERSE_CONFIRM_SECONDS*1000 and s[0] >= opened), None)
             first1h = next((s for s in samples[:-1] if latest_t-s[0] >= STAGNATION_SECONDS*1000 and s[0] >= opened), None)
+            loss_window = [s for s in samples[:-1]
+                           if latest_t-s[0] >= LOSING_STAGNATION_SECONDS*1000 and s[0] >= opened]
+            loss_baseline = max(loss_window, key=lambda s: s[0]) if loss_window else None
             velocity = (latest_pnl-first2[1])/((latest_t-first2[0])/1000) if first2 else None
             age = max(0.0, (now_ms-opened)/1000)
             delta1h = latest_pnl-first1h[1] if first1h else None
+            loss_recovery = latest_pnl-loss_baseline[1] if loss_baseline else None
             peak = max(pnl, float(peak_pnl.get(pid, pnl)))
             if not isfinite(peak):
                 raise ValueError
-            scored.append({"position_id":pid,"pnl":pnl,"peak_pnl":peak,"velocity":velocity,"age_seconds":age,"delta1h":delta1h})
+            scored.append({"position_id":pid,"pnl":pnl,"peak_pnl":peak,"velocity":velocity,
+                           "age_seconds":age,"delta1h":delta1h,"loss_recovery":loss_recovery})
         except (KeyError, TypeError, ValueError, OverflowError):
             return {"action":"HOLD","reason":"insufficient_or_invalid_position_history"}
     if len({x["position_id"] for x in scored}) != len(scored):
@@ -52,11 +58,17 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
     protected = [x for x in scored if x["peak_pnl"] > 0 and x["pnl"] > 0 and x["peak_pnl"] - x["pnl"] >= x["peak_pnl"] * PROFIT_PROTECTION_RETRACE_FRACTION]
     adverse = [x for x in scored if x["velocity"] is not None and x["velocity"] <= -MIN_VELOCITY_GAP]
     stagnant = [x for x in scored if x["age_seconds"] >= STAGNATION_SECONDS and x["delta1h"] is not None and x["delta1h"] < MIN_FORWARD_PROGRESS]
+    loss_not_recovering = [
+        x for x in scored
+        if x["pnl"] < 0 and x["age_seconds"] >= LOSING_STAGNATION_SECONDS
+        and x["loss_recovery"] is not None
+        and x["loss_recovery"] < MIN_FORWARD_PROGRESS
+    ]
     # Capital protection takes priority: an actively deteriorating losing trade
     # must not be left open while the manager closes a merely fading winner.
     loss_adverse = [x for x in adverse if x["pnl"] < 0]
     loss_stagnant = [x for x in stagnant if x["pnl"] < 0]
-    candidates = loss_adverse or loss_stagnant or protected or adverse or stagnant
+    candidates = loss_adverse or loss_stagnant or loss_not_recovering or protected or adverse or stagnant
     if candidates:
         target = min(candidates, key=lambda x:(x["velocity"] if x["velocity"] is not None else 0.0,x["pnl"]))
         keeper = next((x for x in scored if x["position_id"] != target["position_id"]), None)
@@ -64,7 +76,13 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
                 "keep_position_id":keeper["position_id"] if keeper else None,
                 "combined_pnl":combined,"weaker_velocity":target["velocity"],
                 "weaker_age_seconds":target["age_seconds"],
-                "exit_trigger":"EARLY_PROFIT_PROTECTION" if target in protected else ("SUSTAINED_ADVERSE_MOVEMENT" if target in adverse else "ONE_HOUR_STAGNATION")}
+                "exit_trigger":(
+                    "EARLY_PROFIT_PROTECTION" if target in protected
+                    else "SUSTAINED_ADVERSE_MOVEMENT" if target in adverse
+                    else "LOSS_NOT_RECOVERING" if target in loss_not_recovering
+                    else "ONE_HOUR_STAGNATION"
+                ),
+                "loss_recovery":target["loss_recovery"]}
     if len(scored) != 2 or combined < PROFIT_FLOOR:
         return {"action":"HOLD","reason":"no_risk_exit_and_profit_below_target","combined_pnl":combined}
     a,b=scored
