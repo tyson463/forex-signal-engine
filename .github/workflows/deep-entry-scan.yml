@@ -17,7 +17,7 @@ concurrency:
 jobs:
   guarded-deep-scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Verify protection, then run the 15-minute deep scan
         env:
@@ -51,7 +51,7 @@ jobs:
 
           echo "Protective manager passed. Starting scheduled 15-minute deep entry scan."
           scan_response="$(mktemp)"
-          scan_code="$(curl --silent --show-error --max-time 840 \
+          scan_code="$(curl --silent --show-error --max-time 240 \
             --output "$scan_response" --write-out "%{http_code}" \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
@@ -63,7 +63,7 @@ jobs:
           if [ "$scan_code" = "520" ]; then
             echo "::warning::Cloudflare returned 520; retrying this scan once."
             sleep 3
-            scan_code="$(curl --silent --show-error --max-time 840 \
+            scan_code="$(curl --silent --show-error --max-time 240 \
               --output "$scan_response" --write-out "%{http_code}" \
               --request POST \
               --header "X-Start-Key: ${OAUTH_START_KEY}" \
