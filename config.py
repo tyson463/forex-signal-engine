@@ -5,14 +5,16 @@ from dataclasses import dataclass
 MODE = "DEMO"
 LIVE_TRADING_ENABLED = False
 
-# Locked V1 universe and analysis timeframes.
+# V1 execution universe. Crosses are research-only until broker contracts,
+# conversion paths, trading costs and out-of-sample performance are verified.
 MAJOR_PAIRS = (
     "EURUSD", "GBPUSD", "USDJPY", "USDCHF",
     "AUDUSD", "USDCAD", "NZDUSD",
 )
+RESEARCH_CROSS_PAIRS = ("EURJPY", "GBPJPY", "EURGBP", "AUDJPY")
 
-# Read-only market watchlist; gold is excluded from the FX execution/risk allowlist.
-WATCH_SYMBOLS = MAJOR_PAIRS + ("XAUUSD",)
+# Read-only discovery universe; gold remains research-only and is not FX execution.
+WATCH_SYMBOLS = MAJOR_PAIRS + RESEARCH_CROSS_PAIRS + ("XAUUSD",)
 ANALYSIS_TIMEFRAMES = ("H4", "H1", "M15")
 
 
