@@ -935,9 +935,25 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     PRIMARY KEY (account_id, position_id, captured_at_ms)
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS profit_exit_peak_pnl (
+                    account_id BIGINT NOT NULL,
+                    position_id BIGINT NOT NULL,
+                    peak_net_pnl DOUBLE PRECISION NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (account_id, position_id)
+                )
+            """)
             for position in account_snapshot.get("open_positions", []):
                 if position.get("net_unrealized_pnl") is None:
                     raise HTTPException(status_code=503, detail="Individual position PnL is unavailable.")
+                conn.execute("""
+                    INSERT INTO profit_exit_peak_pnl (account_id, position_id, peak_net_pnl, updated_at)
+                    VALUES (%s, %s, %s, NOW())
+                    ON CONFLICT (account_id, position_id) DO UPDATE SET
+                        peak_net_pnl = GREATEST(profit_exit_peak_pnl.peak_net_pnl, EXCLUDED.peak_net_pnl),
+                        updated_at = NOW()
+                """, (account_id, int(position["position_id"]), float(position["net_unrealized_pnl"])))
                 conn.execute("""
                     INSERT INTO profit_exit_pnl_samples
                         (account_id, position_id, captured_at_ms, net_pnl)
@@ -949,6 +965,10 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 DELETE FROM profit_exit_pnl_samples
                 WHERE account_id = %s AND captured_at_ms < %s
             """, (account_id, manager_now_ms - 7200000))
+            peak_rows = conn.execute("""
+                SELECT position_id, peak_net_pnl FROM profit_exit_peak_pnl WHERE account_id = %s
+            """, (account_id,)).fetchall()
+            conn.execute("DELETE FROM profit_exit_peak_pnl WHERE account_id = %s AND updated_at < NOW() - INTERVAL '30 days'", (account_id,))
             rows = conn.execute("""
                 SELECT position_id, captured_at_ms, net_pnl
                 FROM profit_exit_pnl_samples
@@ -962,9 +982,8 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             )
         for position_id in pnl_history:
             pnl_history[position_id].reverse()
-        decision = choose_weaker_position(
-            account_snapshot, pnl_history, manager_now_ms,
-        )
+        peak_pnl = {int(position_id): float(value) for position_id, value in peak_rows}
+        decision = choose_weaker_position(account_snapshot, pnl_history, manager_now_ms, peak_pnl)
         if decision.get("action") == "CLOSE_WEAKER":
             by_id = {int(p["position_id"]): p for p in account_snapshot["open_positions"]}
             target = by_id.get(int(decision["position_id"]))
