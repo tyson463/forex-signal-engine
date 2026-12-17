@@ -17,6 +17,32 @@ def _money(value, digits):
     return int(value) / (10 ** digits)
 
 
+# Exact broker asset labels only; unknown or ambiguous labels remain unverified.
+_CURRENCY_NAME_TO_CODE = {
+    "US DOLLAR": "USD",
+    "EURO": "EUR",
+    "BRITISH POUND": "GBP",
+    "POUND STERLING": "GBP",
+    "JAPANESE YEN": "JPY",
+    "SWISS FRANC": "CHF",
+    "CANADIAN DOLLAR": "CAD",
+    "AUSTRALIAN DOLLAR": "AUD",
+    "NEW ZEALAND DOLLAR": "NZD",
+    "KENYAN SHILLING": "KES",
+}
+
+
+def _asset_currency_code(asset):
+    candidates = set()
+    for field in ("name", "displayName"):
+        raw = str(getattr(asset, field, "") or "").strip().upper()
+        if len(raw) == 3 and raw.isascii() and raw.isalpha():
+            candidates.add(raw)
+        elif raw in _CURRENCY_NAME_TO_CODE:
+            candidates.add(_CURRENCY_NAME_TO_CODE[raw])
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 def summarise_account_state(trader, reconcile, pnl, assets=None):
     """Convert broker account, open-position and PnL responses into safe numbers."""
     try:
@@ -33,9 +59,7 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
                 if int(getattr(item, "assetId", 0) or 0) == deposit_asset_id
             ]
             if len(matches) == 1:
-                name = str(getattr(matches[0], "name", "") or "").strip().upper()
-                if len(name) == 3 and name.isalpha() and name.isascii():
-                    deposit_asset_code = name
+                deposit_asset_code = _asset_currency_code(matches[0])
         if int(reconcile.ctidTraderAccountId) != account_id or int(pnl.ctidTraderAccountId) != account_id:
             raise CTraderAuthError("cTrader account-state responses do not match.")
         if not trader.HasField("moneyDigits"):
