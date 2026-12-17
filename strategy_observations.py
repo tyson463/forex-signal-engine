@@ -28,6 +28,9 @@ def ensure_strategy_observation_schema(conn):
             resolved_15m_at TIMESTAMPTZ,
             resolved_1h_at TIMESTAMPTZ,
             resolved_4h_at TIMESTAMPTZ,
+            elapsed_15m_seconds DOUBLE PRECISION,
+            elapsed_1h_seconds DOUBLE PRECISION,
+            elapsed_4h_seconds DOUBLE PRECISION,
             UNIQUE (account_id, symbol, strategy_name, signal_bar_timestamp, strategy_lab_version)
         )
     """)
@@ -40,6 +43,9 @@ def ensure_strategy_observation_schema(conn):
         ("resolved_15m_at", "TIMESTAMPTZ"),
         ("resolved_1h_at", "TIMESTAMPTZ"),
         ("resolved_4h_at", "TIMESTAMPTZ"),
+        ("elapsed_15m_seconds", "DOUBLE PRECISION"),
+        ("elapsed_1h_seconds", "DOUBLE PRECISION"),
+        ("elapsed_4h_seconds", "DOUBLE PRECISION"),
     ):
         conn.execute(f"ALTER TABLE strategy_observations ADD COLUMN IF NOT EXISTS {column} {sql_type}")
     conn.execute("""
@@ -89,10 +95,13 @@ def get_strategy_observation_summary(conn, *, account_id):
         SELECT strategy_name, side, COUNT(*) AS signals,
                COUNT(*) FILTER (WHERE outcome_15m_pips IS NOT NULL) AS n15,
                AVG(outcome_15m_pips), COUNT(*) FILTER (WHERE outcome_15m_pips > 0),
+               AVG(elapsed_15m_seconds),
                COUNT(*) FILTER (WHERE outcome_1h_pips IS NOT NULL) AS n1h,
                AVG(outcome_1h_pips), COUNT(*) FILTER (WHERE outcome_1h_pips > 0),
+               AVG(elapsed_1h_seconds),
                COUNT(*) FILTER (WHERE outcome_4h_pips IS NOT NULL) AS n4h,
-               AVG(outcome_4h_pips), COUNT(*) FILTER (WHERE outcome_4h_pips > 0)
+               AVG(outcome_4h_pips), COUNT(*) FILTER (WHERE outcome_4h_pips > 0),
+               AVG(elapsed_4h_seconds)
         FROM strategy_observations
         WHERE account_id = %s
         GROUP BY strategy_name, side
@@ -103,11 +112,14 @@ def get_strategy_observation_summary(conn, *, account_id):
             "strategy": row[0], "side": row[1], "signals": int(row[2]),
             "outcomes": {
                 "15m": {"samples": int(row[3]), "average_spread_adjusted_pips": round(float(row[4]), 3) if row[4] is not None else None,
-                        "positive_rate": round(int(row[5]) / int(row[3]), 4) if row[3] else None},
-                "1h": {"samples": int(row[6]), "average_spread_adjusted_pips": round(float(row[7]), 3) if row[7] is not None else None,
-                       "positive_rate": round(int(row[8]) / int(row[6]), 4) if row[6] else None},
-                "4h": {"samples": int(row[9]), "average_spread_adjusted_pips": round(float(row[10]), 3) if row[10] is not None else None,
-                       "positive_rate": round(int(row[11]) / int(row[9]), 4) if row[9] else None},
+                        "positive_rate": round(int(row[5]) / int(row[3]), 4) if row[3] else None,
+                        "average_elapsed_seconds": round(float(row[6]), 1) if row[6] is not None else None},
+                "1h": {"samples": int(row[7]), "average_spread_adjusted_pips": round(float(row[8]), 3) if row[8] is not None else None,
+                       "positive_rate": round(int(row[9]) / int(row[7]), 4) if row[7] else None,
+                       "average_elapsed_seconds": round(float(row[10]), 1) if row[10] is not None else None},
+                "4h": {"samples": int(row[11]), "average_spread_adjusted_pips": round(float(row[12]), 3) if row[12] is not None else None,
+                       "positive_rate": round(int(row[13]) / int(row[11]), 4) if row[11] else None,
+                       "average_elapsed_seconds": round(float(row[14]), 1) if row[14] is not None else None},
             },
         }
         for row in rows
@@ -116,10 +128,11 @@ def get_strategy_observation_summary(conn, *, account_id):
 
 
 def resolve_strategy_observations(conn, *, account_id, symbol, bid, ask, now=None):
-    """Resolve matured paper-signal markouts using executable quote sides.
+    """Resolve first available quote at or after each minimum paper horizon.
 
-    BUY exits at bid; SELL exits at ask. Results are price pips net of the
-    entry/exit spread, not broker-account PnL and never drive order execution.
+    Symbols are scanned in rotation, so a 15m outcome may be sampled later than
+    15m. Store actual elapsed seconds to make this delay visible. BUY exits at
+    bid; SELL exits at ask. This is not broker-account PnL and never executes.
     """
     bid, ask = float(bid), float(ask)
     if bid <= 0 or ask < bid:
@@ -132,6 +145,7 @@ def resolve_strategy_observations(conn, *, account_id, symbol, bid, ask, now=Non
     for label, seconds in horizons:
         column = f"outcome_{label}_pips"
         stamp_column = f"resolved_{label}_at"
+        elapsed_column = f"elapsed_{label}_seconds"
         rows = conn.execute(
             f"""SELECT id, side, reference_entry_price
                 FROM strategy_observations
@@ -147,9 +161,10 @@ def resolve_strategy_observations(conn, *, account_id, symbol, bid, ask, now=Non
             pips = signed_move / pip_size
             conn.execute(
                 f"""UPDATE strategy_observations
-                    SET {column} = %s, {stamp_column} = %s
+                    SET {column} = %s, {stamp_column} = %s,
+                        {elapsed_column} = EXTRACT(EPOCH FROM (%s - observed_at))
                     WHERE id = %s AND {column} IS NULL""",
-                (pips, now, int(observation_id)),
+                (pips, now, now, int(observation_id)),
             )
             count += 1
         resolved[label] = count
