@@ -125,3 +125,35 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
             "keep_position_id":stronger["position_id"],"combined_pnl":combined,
             "weaker_velocity":weaker["velocity"],"weaker_age_seconds":weaker["age_seconds"],
             "exit_trigger":"COMBINED_PROFIT_TARGET"}
+
+
+
+def fresh_exit_still_valid(decision: dict, *, fresh_target_pnl: float, fresh_combined_pnl: float) -> bool:
+    """Return whether a previously selected exit still holds on a fresh broker snapshot."""
+    try:
+        target_pnl = float(fresh_target_pnl)
+        combined_pnl = float(fresh_combined_pnl)
+        progress = float(decision.get("min_forward_progress", MIN_FORWARD_PROGRESS))
+        if not all(isfinite(value) for value in (target_pnl, combined_pnl, progress)) or progress < 0:
+            return False
+        trigger = decision.get("exit_trigger")
+        if trigger == "LOSS_NOT_RECOVERING":
+            baseline = decision.get("loss_baseline_pnl")
+            if baseline is None or target_pnl >= 0:
+                return False
+            return target_pnl - float(baseline) < progress
+        if trigger == "EARLY_PROFIT_PROTECTION":
+            floor = decision.get("profit_protection_threshold")
+            if floor is None:
+                return False
+            return target_pnl <= float(floor)
+        if trigger in {"SUSTAINED_ADVERSE_MOVEMENT", "ONE_HOUR_STAGNATION"}:
+            baseline = decision.get("target_pnl")
+            if baseline is None:
+                return False
+            return target_pnl - float(baseline) < progress
+        if trigger == "COMBINED_PROFIT_TARGET":
+            return combined_pnl >= PROFIT_FLOOR
+        return False
+    except (TypeError, ValueError, OverflowError):
+        return False
