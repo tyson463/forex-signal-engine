@@ -101,3 +101,5 @@ jobs:
             jq '{mode, tick_number, symbol_scanned, status, candidate, orders_submitted, profit_manager, live_trading_enabled}' "$response"
           fi
           echo "Protected scan completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+
+# Immediate protected full-universe scan after the guarded M15 pullback release.
