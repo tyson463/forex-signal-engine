@@ -48,7 +48,8 @@ jobs:
           fi
 
           minute="$(date -u +%M)"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] || (( 10#$minute % 15 == 0 )); then
+          # Allow a few minutes of GitHub schedule delay after each 15-minute boundary.
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] || (( 10#$minute % 15 < 5 )); then
             echo "Running the entry scan after the protective manager check."
             curl --fail-with-body --silent --show-error --max-time 240 \
               --request POST \
