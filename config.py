@@ -5,6 +5,10 @@ from dataclasses import dataclass
 MODE = "DEMO"
 LIVE_TRADING_ENABLED = False
 
+# Performance objective only: never changes trade frequency, size or risk.
+DAILY_MINIMUM_PROFIT_TARGET = 20.00
+DAILY_PROFIT_TARGET_CURRENCY = "USD"
+
 # V1 execution universe. Crosses are research-only until broker contracts,
 # conversion paths, trading costs and out-of-sample performance are verified.
 MAJOR_PAIRS = (
