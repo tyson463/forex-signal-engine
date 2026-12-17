@@ -118,9 +118,12 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
             ],
         }
 
+    # The MTF engine is the execution candidate gate. strategy_lab is explicitly
+    # research-only: its momentum/extension hypotheses are recorded for forward
+    # evaluation and must not veto an otherwise qualified MTF setup. A separately
+    # qualified breakout can still promote a WATCH MTF setup above.
     if (not analysis["ready_for_risk_review"]
-            or analysis["direction"] not in {"BUY", "SELL"}
-            or execution_strategy_signal != analysis["direction"]):
+            or analysis["direction"] not in {"BUY", "SELL"}):
         return {
             "mode": "DEMO", "orders_submitted": False,
             "candidate": False, "signal": "WAIT",
@@ -131,6 +134,8 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
                 "required_direction": analysis["direction"],
                 "selected_direction": execution_strategy_signal,
                 "passed": execution_strategy_signal == analysis["direction"],
+                "research_only": True,
+                "vetoes_execution": False,
             },
         }
     if any(position.get("symbol_id") == contract.get("symbol_id")
