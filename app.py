@@ -1070,18 +1070,29 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 "SUSTAINED_ADVERSE_MOVEMENT", "ONE_HOUR_STAGNATION",
                 "LOSS_NOT_RECOVERING",
             )
+            progress = float(decision.get("min_forward_progress", 0.50))
             if loss_exit:
                 baseline = decision.get("loss_baseline_pnl")
-                progress = float(decision.get("min_forward_progress", 0.50))
                 loss_recovered = (
                     baseline is None or fresh_target_pnl >= 0
                     or fresh_target_pnl - float(baseline) >= progress
                 )
                 profit_gate_failed = loss_recovered
-            else:
-                profit_gate_failed = False if risk_exit else (
-                    (fresh_target_pnl <= 0) if early_exit else combined < 7.0
+            elif early_exit:
+                # Recheck the actual retracement floor on the fresh broker PnL.
+                # If price bounced back above it, do not close on a stale signal.
+                floor = decision.get("profit_protection_threshold")
+                profit_gate_failed = floor is None or fresh_target_pnl > float(floor)
+            elif risk_exit:
+                # Sustained adverse/stagnation decisions are also revalidated
+                # against the latest broker PnL to avoid closing after recovery.
+                decision_pnl = decision.get("target_pnl")
+                profit_gate_failed = (
+                    decision_pnl is None
+                    or fresh_target_pnl - float(decision_pnl) >= progress
                 )
+            else:
+                profit_gate_failed = combined < 7.0
             expected_keeper_id = decision.get("keep_position_id")
             keeper_state_invalid = (
                 (expected_keeper_id is None and len(fresh_by_id) != 1)
