@@ -284,7 +284,7 @@ def test_candidate_engine_allows_m15_pullback_only_when_momentum_and_structure_c
     result = build_demo_candidate(
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
-        conversion_snapshot=conversion, account_state=account,
+        conversion_snapshot=conversion, account_state=account, now_timestamp=1000,
     )
 
     assert result["candidate"] is True
@@ -302,7 +302,7 @@ def test_candidate_engine_keeps_m15_conflict_blocked_without_both_confirmations(
     result = build_demo_candidate(
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
-        conversion_snapshot=conversion, account_state=account,
+        conversion_snapshot=conversion, account_state=account, now_timestamp=1000,
     )
 
     assert result["candidate"] is False
