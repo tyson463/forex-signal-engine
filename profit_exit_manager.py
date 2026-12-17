@@ -27,6 +27,17 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
     except (KeyError, TypeError, ValueError):
         return {"action": "HOLD", "reason": "pnl_snapshot_incomplete"}
     peak_pnl = peak_pnl or {}
+    # PnL progress is expressed in the account deposit currency. Scale the
+    # recovery threshold with account size so a small account is not judged
+    # against a fixed half-unit recovery requirement.
+    try:
+        balance = float(snapshot.get("balance", 0.0))
+    except (TypeError, ValueError):
+        balance = 0.0
+    min_forward_progress = (
+        max(0.01, min(MIN_FORWARD_PROGRESS, balance * 0.0005))
+        if isfinite(balance) and balance > 0 else MIN_FORWARD_PROGRESS
+    )
     scored = []
     for row in positions:
         try:
@@ -58,12 +69,12 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
         return {"action":"HOLD","reason":"duplicate_position_id"}
     protected = [x for x in scored if x["peak_pnl"] > 0 and x["pnl"] > 0 and x["peak_pnl"] - x["pnl"] >= x["peak_pnl"] * PROFIT_PROTECTION_RETRACE_FRACTION]
     adverse = [x for x in scored if x["velocity"] is not None and x["velocity"] <= -MIN_VELOCITY_GAP]
-    stagnant = [x for x in scored if x["age_seconds"] >= STAGNATION_SECONDS and x["delta1h"] is not None and x["delta1h"] < MIN_FORWARD_PROGRESS]
+    stagnant = [x for x in scored if x["age_seconds"] >= STAGNATION_SECONDS and x["delta1h"] is not None and x["delta1h"] < min_forward_progress]
     loss_not_recovering = [
         x for x in scored
         if x["pnl"] < 0 and x["age_seconds"] >= LOSING_STAGNATION_SECONDS
         and x["loss_recovery"] is not None
-        and x["loss_recovery"] < MIN_FORWARD_PROGRESS
+        and x["loss_recovery"] < min_forward_progress
     ]
     # Capital protection takes priority: an actively deteriorating losing trade
     # must not be left open while the manager closes a merely fading winner.
@@ -86,7 +97,7 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
                 "loss_recovery":target["loss_recovery"],
                 "loss_baseline_pnl":target["loss_baseline_pnl"],
                 "target_pnl":target["pnl"],
-                "min_forward_progress":MIN_FORWARD_PROGRESS}
+                "min_forward_progress":min_forward_progress}
     if len(scored) != 2 or combined < PROFIT_FLOOR:
         return {"action":"HOLD","reason":"no_risk_exit_and_profit_below_target","combined_pnl":combined}
     a,b=scored
