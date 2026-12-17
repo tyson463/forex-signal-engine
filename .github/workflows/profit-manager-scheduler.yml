@@ -1,4 +1,4 @@
-name: DEMO Trading and Profit Protection Scheduler
+name: DEMO Profit Protection Manager
 
 on:
   schedule:
@@ -8,18 +8,18 @@ on:
 permissions:
   contents: read
 
-# One scheduled workflow serializes both manager and entry operations.
-# This avoids two independent cron streams replacing each other's pending run.
+# Shared with the 15-minute scan workflow so broker management and entries
+# never execute concurrently.
 concurrency:
   group: forex-demo-trading-scheduler
   cancel-in-progress: false
 
 jobs:
-  guarded-demo-cycle:
+  profit-protection:
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
-      - name: Protect existing positions, then scan on 15-minute boundaries
+      - name: Run protective manager every five minutes
         env:
           OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
           DEMO_SCHEDULER_ENABLED: ${{ vars.DEMO_SCHEDULER_ENABLED }}
@@ -35,49 +35,14 @@ jobs:
             exit 0
           fi
 
-          manager_response="$(mktemp)"
-          manager_code="$(curl --silent --show-error --max-time 120 \
-            --output "$manager_response" --write-out "%{http_code}" \
+          response="$(mktemp)"
+          code="$(curl --silent --show-error --max-time 120 \
+            --output "$response" --write-out "%{http_code}" \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
             "https://forex-signal-engine-v2.onrender.com/ctrader/profit-manager-tick")"
-          cat "$manager_response"
-          if [ "$manager_code" != "200" ]; then
-            echo "Profit manager failed with HTTP $manager_code; entry scan is blocked."
+          cat "$response"
+          if [ "$code" != "200" ]; then
+            echo "Profit manager failed with HTTP $code."
             exit 1
-          fi
-
-          minute="$(date -u +%M)"
-          # Allow a few minutes of GitHub schedule delay after each 15-minute boundary.
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] || (( 10#$minute % 15 < 5 )); then
-            echo "Running the entry scan after the protective manager check."
-            entry_response="$(mktemp)"
-            entry_code="$(curl --silent --show-error --max-time 240 \
-              --output "$entry_response" --write-out "%{http_code}" \
-              --request POST \
-              --header "X-Start-Key: ${OAUTH_START_KEY}" \
-              "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
-
-            # Cloudflare can return 520 after Render has already logged a
-            # completed 200 response. A single retry is safe here: the engine
-            # reserves each signal with a durable unique client_order_id and
-            # profit exits have one-shot durable intents. Never retry other
-            # errors, and never retry the manager request.
-            if [ "$entry_code" = "520" ]; then
-              echo "::warning::Cloudflare returned 520 for the entry scan; retrying once against the same completed-candle signal."
-              sleep 3
-              entry_code="$(curl --silent --show-error --max-time 240 \
-                --output "$entry_response" --write-out "%{http_code}" \
-                --request POST \
-                --header "X-Start-Key: ${OAUTH_START_KEY}" \
-                "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
-            fi
-
-            cat "$entry_response"
-            if [ "$entry_code" != "200" ]; then
-              echo "Entry scan returned HTTP $entry_code; no further automatic retry will be attempted."
-              exit 1
-            fi
-          else
-            echo "Manager-only cycle at UTC minute $minute; next entry scan remains on a 15-minute boundary."
           fi
