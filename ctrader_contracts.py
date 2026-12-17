@@ -44,8 +44,12 @@ def _optional_string(message, field: str):
         # closed when the required value is absent.
         descriptor = getattr(message, "DESCRIPTOR", None)
         fields = getattr(descriptor, "fields_by_name", {}) if descriptor else {}
-        if field not in fields:
+        field_descriptor = fields.get(field)
+        if field_descriptor is None:
             return None
+        if not getattr(field_descriptor, "has_presence", True):
+            value = str(getattr(message, field, "") or "").strip()
+            return value or None
         raise ContractMetadataError(f"Broker contract field {field} is invalid.") from exc
     except (AttributeError, TypeError) as exc:
         raise ContractMetadataError(f"Broker contract field {field} is invalid.") from exc
