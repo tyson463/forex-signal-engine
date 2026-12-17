@@ -22,9 +22,26 @@ def ensure_strategy_observation_schema(conn):
             spread_to_atr DOUBLE PRECISION NOT NULL,
             outcome_status TEXT NOT NULL DEFAULT 'PENDING'
                 CHECK (outcome_status IN ('PENDING', 'RESOLVED')),
+            outcome_15m_pips DOUBLE PRECISION,
+            outcome_1h_pips DOUBLE PRECISION,
+            outcome_4h_pips DOUBLE PRECISION,
+            resolved_15m_at TIMESTAMPTZ,
+            resolved_1h_at TIMESTAMPTZ,
+            resolved_4h_at TIMESTAMPTZ,
             UNIQUE (account_id, symbol, strategy_name, signal_bar_timestamp, strategy_lab_version)
         )
     """)
+    # Safe additive migration for databases created before forward outcomes
+    # were tracked. Each horizon is resolved independently and only once.
+    for column, sql_type in (
+        ("outcome_15m_pips", "DOUBLE PRECISION"),
+        ("outcome_1h_pips", "DOUBLE PRECISION"),
+        ("outcome_4h_pips", "DOUBLE PRECISION"),
+        ("resolved_15m_at", "TIMESTAMPTZ"),
+        ("resolved_1h_at", "TIMESTAMPTZ"),
+        ("resolved_4h_at", "TIMESTAMPTZ"),
+    ):
+        conn.execute(f"ALTER TABLE strategy_observations ADD COLUMN IF NOT EXISTS {column} {sql_type}")
     conn.execute("""
         CREATE INDEX IF NOT EXISTS strategy_observations_account_time_idx
         ON strategy_observations (account_id, observed_at DESC)
@@ -82,3 +99,53 @@ def get_strategy_observation_summary(conn, *, account_id):
          "pending": int(row[3]), "resolved": int(row[4])}
         for row in rows
     ]
+
+
+
+def resolve_strategy_observations(conn, *, account_id, symbol, bid, ask, now=None):
+    """Resolve matured paper-signal markouts using executable quote sides.
+
+    BUY exits at bid; SELL exits at ask. Results are price pips net of the
+    entry/exit spread, not broker-account PnL and never drive order execution.
+    """
+    bid, ask = float(bid), float(ask)
+    if bid <= 0 or ask < bid:
+        raise ValueError("A valid bid/ask quote is required.")
+    now = now or datetime.now(timezone.utc)
+    clean_symbol = str(symbol).upper()
+    pip_size = 0.01 if "JPY" in clean_symbol else 0.0001
+    horizons = (("15m", 900), ("1h", 3600), ("4h", 14400))
+    resolved = {}
+    for label, seconds in horizons:
+        column = f"outcome_{label}_pips"
+        stamp_column = f"resolved_{label}_at"
+        rows = conn.execute(
+            f"""SELECT id, side, reference_entry_price
+                FROM strategy_observations
+                WHERE account_id = %s AND symbol = %s
+                  AND observed_at <= %s - (%s * INTERVAL '1 second')
+                  AND {column} IS NULL""",
+            (int(account_id), clean_symbol, now, seconds),
+        ).fetchall()
+        count = 0
+        for observation_id, side, entry in rows:
+            exit_price = bid if side == "BUY" else ask
+            signed_move = (exit_price - float(entry)) if side == "BUY" else (float(entry) - exit_price)
+            pips = signed_move / pip_size
+            conn.execute(
+                f"""UPDATE strategy_observations
+                    SET {column} = %s, {stamp_column} = %s
+                    WHERE id = %s AND {column} IS NULL""",
+                (pips, now, int(observation_id)),
+            )
+            count += 1
+        resolved[label] = count
+    conn.execute("""
+        UPDATE strategy_observations
+        SET outcome_status = 'RESOLVED'
+        WHERE account_id = %s AND symbol = %s
+          AND outcome_15m_pips IS NOT NULL
+          AND outcome_1h_pips IS NOT NULL
+          AND outcome_4h_pips IS NOT NULL
+    """, (int(account_id), clean_symbol))
+    return resolved
