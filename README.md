@@ -29,6 +29,7 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 ## Locked V1 operating profile
 
 - Seven major FX pairs plus XAUUSD (Gold) as a broker-verified DEMO-only pilot.
+- Gold uses its broker-returned `lotSize` and `measurementUnits`, the account-currency conversion chain, and a spread-to-ATR ceiling of 0.10; no Gold candidate can be sized if those contract fields are absent.
 - Analysis timeframes: H4, H1 and M15.
 - Maximum risk per trade: 0.5% of equity.
 - Daily loss circuit breaker: 1.5%.
