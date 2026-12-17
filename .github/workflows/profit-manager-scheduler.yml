@@ -51,10 +51,33 @@ jobs:
           # Allow a few minutes of GitHub schedule delay after each 15-minute boundary.
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] || (( 10#$minute % 15 < 5 )); then
             echo "Running the entry scan after the protective manager check."
-            curl --fail-with-body --silent --show-error --max-time 240 \
+            entry_response="$(mktemp)"
+            entry_code="$(curl --silent --show-error --max-time 240 \
+              --output "$entry_response" --write-out "%{http_code}" \
               --request POST \
               --header "X-Start-Key: ${OAUTH_START_KEY}" \
-              "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick"
+              "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
+
+            # Cloudflare can return 520 after Render has already logged a
+            # completed 200 response. A single retry is safe here: the engine
+            # reserves each signal with a durable unique client_order_id and
+            # profit exits have one-shot durable intents. Never retry other
+            # errors, and never retry the manager request.
+            if [ "$entry_code" = "520" ]; then
+              echo "::warning::Cloudflare returned 520 for the entry scan; retrying once against the same completed-candle signal."
+              sleep 3
+              entry_code="$(curl --silent --show-error --max-time 240 \
+                --output "$entry_response" --write-out "%{http_code}" \
+                --request POST \
+                --header "X-Start-Key: ${OAUTH_START_KEY}" \
+                "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
+            fi
+
+            cat "$entry_response"
+            if [ "$entry_code" != "200" ]; then
+              echo "Entry scan returned HTTP $entry_code; no further automatic retry will be attempted."
+              exit 1
+            fi
           else
             echo "Manager-only cycle at UTC minute $minute; next entry scan remains on a 15-minute boundary."
           fi
