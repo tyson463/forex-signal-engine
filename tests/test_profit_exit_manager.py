@@ -236,3 +236,22 @@ def test_loss_stagnation_requires_a_full_history_window():
     samples = {92:[(400000,-0.8),(800000,-1.0)]}
     result = choose_weaker_position(data,samples,801000)
     assert result["action"] == "HOLD"
+
+
+def test_loss_recovery_threshold_scales_down_for_a_small_account():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.78,
+            "balance":5.0,
+            "open_positions":[{"position_id":93,"net_unrealized_pnl":-0.78,"open_timestamp_ms":1000}]}
+    samples = {93:[(1000,-0.8),(901000,-0.78)]}
+    result = choose_weaker_position(data,samples,902000)
+    assert result["action"] == "HOLD"
+
+
+def test_loss_recovery_threshold_remains_bounded_for_larger_account():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.78,
+            "balance":1000.0,
+            "open_positions":[{"position_id":94,"net_unrealized_pnl":-0.78,"open_timestamp_ms":1000}]}
+    samples = {94:[(1000,-0.8),(901000,-0.78)]}
+    result = choose_weaker_position(data,samples,902000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["min_forward_progress"] == 0.5
