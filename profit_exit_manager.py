@@ -82,7 +82,13 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
                     else "LOSS_NOT_RECOVERING" if target in loss_not_recovering
                     else "ONE_HOUR_STAGNATION"
                 ),
-                "loss_recovery":target["loss_recovery"]}
+                "loss_recovery":target["loss_recovery"],
+                "loss_baseline_pnl":next((s[1] for s in samples.get(target["position_id"], [])
+                                          if target["loss_recovery"] is not None
+                                          and abs((target["pnl"] - s[1]) - target["loss_recovery"]) < 1e-9
+                                          and target["age_seconds"] >= LOSING_STAGNATION_SECONDS), None),
+                "target_pnl":target["pnl"],
+                "min_forward_progress":MIN_FORWARD_PROGRESS}
     if len(scored) != 2 or combined < PROFIT_FLOOR:
         return {"action":"HOLD","reason":"no_risk_exit_and_profit_below_target","combined_pnl":combined}
     a,b=scored
