@@ -37,6 +37,13 @@ def test_account_snapshot_reconciles_balance_equity_and_positions():
     assert result["balance"] == 10000.0
     assert result["balance_version"] == 7
     assert result["deposit_asset_id"] == 1
+    assert result["deposit_asset_diagnostic"] == {
+        "asset_count": 1,
+        "matching_asset_count": 1,
+        "matched_asset_name": "USD",
+        "matched_asset_display_name": None,
+        "resolved": True,
+    }
     assert result["manager_bonus"] == 0
     assert result["ib_bonus"] == 0
     assert result["non_withdrawable_bonus"] == 0
