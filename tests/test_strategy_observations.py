@@ -98,11 +98,15 @@ def test_resolves_matured_signals_at_executable_quote_sides_for_each_horizon():
         now=datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc),
     )
     assert resolved == {"15m": 2, "1h": 2, "4h": 2}
-    updates = [params for sql, params in conn.calls if sql.lstrip().startswith("UPDATE strategy_observations")]
-    assert updates[0][0] == pytest.approx(8.0)   # BUY: exit at bid, entry at ask
-    assert updates[1][0] == pytest.approx(-12.0) # SELL: exit at ask, entry at bid
-    assert "EXTRACT(EPOCH FROM (%s - observed_at))" in conn.calls[1][0]
-    assert updates[0][2] == datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    updates = [
+        (sql, params) for sql, params in conn.calls
+        if sql.lstrip().startswith("UPDATE strategy_observations")
+        and "SET outcome_" in sql
+    ]
+    assert updates[0][1][0] == pytest.approx(8.0)   # BUY: exit at bid, entry at ask
+    assert updates[1][1][0] == pytest.approx(-12.0) # SELL: exit at ask, entry at bid
+    assert "EXTRACT(EPOCH FROM (%s - observed_at))" in updates[0][0]
+    assert updates[0][1][2] == datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
     assert len(updates) == 6
 
 
