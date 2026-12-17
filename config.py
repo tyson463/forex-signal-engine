@@ -9,6 +9,11 @@ LIVE_TRADING_ENABLED = False
 DAILY_MINIMUM_PROFIT_TARGET = 20.00
 DAILY_PROFIT_TARGET_CURRENCY = "USD"
 
+# The owner explicitly confirmed the currently connected DEMO account is USD.
+# This is a dashboard-only fallback when cTrader returns no asset catalogue;
+# broker-resolved currency always takes precedence and conflicts fail closed.
+USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY = "USD"
+
 # V1 execution universe. Crosses are research-only until broker contracts,
 # conversion paths, trading costs and out-of-sample performance are verified.
 MAJOR_PAIRS = (
