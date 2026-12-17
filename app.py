@@ -34,7 +34,7 @@ from order_ledger import (
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
-from config import EXECUTION_SYMBOLS
+from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
@@ -1267,9 +1267,10 @@ async function load(){
   const rows=data.open_positions||[];
   $("positions").innerHTML=rows.length?rows.map(p=>'<tr><td>'+esc(p.position_id)+'</td><td>'+esc(p.symbol_id)+'</td><td>'+esc(p.side)+'</td><td>'+esc(p.volume_units)+'</td><td>'+fmt(p.entry_price)+'</td><td>'+fmt(p.stop_loss)+'</td><td>'+fmt(p.take_profit)+'</td><td class="'+(Number(p.net_unrealized_pnl)>=0?"positive":"negative")+'">'+fmt(p.net_unrealized_pnl)+'</td></tr>').join(''):'<tr><td colspan="8">No open positions at the broker right now.</td></tr>';
   const currency=data.deposit_asset_code||"UNRESOLVED";
+   const currencySource=data.deposit_currency_source||"UNRESOLVED";
   const assetDiag=data.deposit_asset_diagnostic||{};
   const dailyDiag=data.daily_reconciliation_diagnostic||{};
-  const diagnosticText="Deposit currency: "+currency+"; broker asset matches: "+String(assetDiag.matching_asset_count??"unknown")+"/"+String(assetDiag.asset_count??"unknown")+". Daily reconciliation: "+String(dailyDiag.status||data.daily_loss_status||"UNKNOWN")+(dailyDiag.reason? " ("+String(dailyDiag.reason).slice(0,180)+")":"")+".";
+  const diagnosticText="Deposit currency: "+currency+" ("+currencySource+"); broker asset matches: "+String(assetDiag.matching_asset_count??"unknown")+"/"+String(assetDiag.asset_count??"unknown")+". Daily reconciliation: "+String(dailyDiag.status||data.daily_loss_status||"UNKNOWN")+(dailyDiag.reason? " ("+String(dailyDiag.reason).slice(0,180)+")":"")+".";
   $("history").textContent=(verified?"Daily risk figures reconciled from broker history. History complete; risk checks ready.":"Broker confirms "+rows.length+" open position(s), but daily risk is not verified. Risk-dependent actions must remain blocked until reconciliation succeeds.")+" "+diagnosticText;
   $("updated").textContent="Broker snapshot: "+new Date(data.as_of_utc).toLocaleString();
   $("status").textContent="Connected · DEMO account verified · read-only snapshot";
@@ -1321,8 +1322,13 @@ def ctrader_dashboard_data(x_start_key: str | None = Header(default=None)):
             "mode": "DEMO", "read_only": True, "live_trading_enabled": False,
             **snapshot, "as_of_utc": datetime.now(timezone.utc).isoformat(),
             "daily_pnl": None,
+            "deposit_currency_source": "BROKER_VERIFIED" if snapshot.get("deposit_asset_code") else "USER_CONFIRMED",
+            "deposit_asset_code": snapshot.get("deposit_asset_code") or USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY,
             "daily_profit_objective": evaluate_daily_profit_objective(
-                daily_net_pnl=None, currency=snapshot.get("deposit_asset_code"), verified=False,
+                daily_net_pnl=None,
+                currency=snapshot.get("deposit_asset_code") or USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY,
+                currency_source="BROKER_VERIFIED" if snapshot.get("deposit_asset_code") else "USER_CONFIRMED",
+                verified=False,
             ),
             "daily_reconciliation_diagnostic": {
                 "status": "NOT_ATTEMPTED", "reason": "Daily history reconciliation has not completed.",
@@ -1335,9 +1341,18 @@ def ctrader_dashboard_data(x_start_key: str | None = Header(default=None)):
                     "daily_pnl", "daily_loss_pct", "daily_loss_status", "risk_ready",
                     "day_start_balance", "realized_pnl", "unrealized_pnl",
                     "cashflow_adjustment", "day_start_utc", "history_complete",
-                    "deposit_asset_code", "daily_profit_objective",
+                    "deposit_asset_code",
                 ):
                     result[field] = daily.get(field)
+                broker_currency = daily.get("deposit_asset_code") or snapshot.get("deposit_asset_code")
+                currency = broker_currency or USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY
+                currency_source = "BROKER_VERIFIED" if broker_currency else "USER_CONFIRMED"
+                result["deposit_asset_code"] = currency
+                result["deposit_currency_source"] = currency_source
+                result["daily_profit_objective"] = evaluate_daily_profit_objective(
+                    daily_net_pnl=daily.get("daily_pnl"), currency=currency,
+                    currency_source=currency_source, verified=True,
+                )
                 result["daily_reconciliation_diagnostic"] = {
                     "status": "VERIFIED", "reason": None,
                 }
