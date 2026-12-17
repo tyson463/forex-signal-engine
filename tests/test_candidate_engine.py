@@ -210,6 +210,7 @@ def test_candidate_engine_rejects_conversion_quotes_that_age_during_pipeline():
 def test_candidate_engine_blocks_when_no_independent_strategy_confirms_direction():
     features, quote, contract, conversion, account = fixtures()
     features["M15"]["market_structure"]["direction"] = "RANGE"
+    features["M15"]["rsi14"] = 45  # Neither BUY momentum nor structure confirms.
     result = build_demo_candidate(
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
