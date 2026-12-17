@@ -684,7 +684,8 @@ def ctrader_strategy_research_summary(
             "research_only": True,
             "execution_enabled": False,
             "orders_submitted": False,
-            "performance_status": "SIGNALS_ONLY_OUTCOMES_NOT_YET_TRACKED",
+            "performance_status": "FORWARD_MARKOUTS_TRACKED_NET_OF_ENTRY_AND_EXIT_SPREAD",
+            "minimum_sample_warning": "Do not promote a strategy from a small sample; compare all horizons and symbols.",
             "strategies": rows,
         }
     except (RuntimeError, ValueError) as exc:
