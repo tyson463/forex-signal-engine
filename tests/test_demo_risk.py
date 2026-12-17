@@ -71,7 +71,7 @@ def test_demo_sizing_rejects_wrong_conversion_asset_and_stale_chain():
 def test_demo_sizing_requires_broker_contract_units_for_gold():
     kwargs = inputs()
     kwargs["contract"] = {**kwargs["contract"], "symbol_name": "XAUUSD"}
-    with pytest.raises(DemoRiskError, match="lotSize and measurementUnits"):
+    with pytest.raises(DemoRiskError, match="lotSize and ounce-based measurementUnits"):
         size_verified_demo_trade(**kwargs)
 
 
