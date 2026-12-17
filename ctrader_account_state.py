@@ -67,7 +67,7 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
             if len(matches) == 1 else None
         )
         matched_asset_display_name = (
-            str(getattr(matches[0], "displayName", "") or "").strip()[:80]
+            (str(getattr(matches[0], "displayName", "") or "").strip()[:80] or None)
             if len(matches) == 1 else None
         )
         logger.info(
