@@ -34,7 +34,7 @@ from order_ledger import (
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
-from config import EXECUTION_SYMBOLS, GOLD_SYMBOL, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY
+from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
@@ -1185,73 +1185,29 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 "orders_submitted": False, "live_trading_enabled": False,
             }
 
-        # Evaluate every verified FX major on each 15-minute deep scan.
-        # Gold is included as read-only research until the broker explicitly
-        # supplies verified ounce measurement units for contract sizing.
+        # Rotate through one verified FX major per 15-minute tick. Keeping
+        # each scan bounded preserves the shared scheduler's five-minute
+        # profit-protection priority; Gold remains research-only until its
+        # broker contract units can be verified.
         tick_number = int(datetime.now(timezone.utc).timestamp() // 900)
-        scan_results = []
-        for symbol in EXECUTION_SYMBOLS:
-            logger.info(
-                "Autonomous DEMO deep scan started symbol=%s account_classification=DEMO",
-                symbol,
-            )
-            try:
-                symbol_result = ctrader_execute_demo_candidate(
-                    account_id=account_id, symbol=symbol, x_start_key=x_start_key,
-                )
-                scan_results.append({"symbol": symbol, **symbol_result})
-                logger.info(
-                    "Autonomous DEMO deep scan finished symbol=%s status=%s orders_submitted=%s",
-                    symbol, symbol_result.get("status", "CANDIDATE_EVALUATED"),
-                    symbol_result.get("orders_submitted", False),
-                )
-            except HTTPException as exc:
-                # A bad symbol or incomplete provider response must not prevent
-                # the remaining verified FX majors from being evaluated.
-                scan_results.append({
-                    "symbol": symbol,
-                    "status": "SCAN_BLOCKED",
-                    "http_status": exc.status_code,
-                    "reason": str(exc.detail)[:240],
-                    "orders_submitted": False,
-                })
-                logger.warning(
-                    "Autonomous DEMO deep scan blocked symbol=%s http_status=%s reason=%s",
-                    symbol, exc.status_code, str(exc.detail)[:240],
-                )
-
-        try:
-            gold_research = ctrader_demo_gold_analysis(
-                account_id=account_id, x_start_key=x_start_key,
-            )
-        except HTTPException as exc:
-            gold_research = {
-                "mode": "DEMO", "symbol": GOLD_SYMBOL,
-                "status": "RESEARCH_UNAVAILABLE",
-                "http_status": exc.status_code,
-                "reason": str(exc.detail)[:240],
-                "read_only": True, "orders_submitted": False,
-            }
-            logger.warning(
-                "Autonomous DEMO Gold research unavailable http_status=%s reason=%s",
-                exc.status_code, str(exc.detail)[:240],
-            )
-
-        submitted = any(bool(item.get("orders_submitted")) for item in scan_results)
-        blocked = [item["symbol"] for item in scan_results if item.get("status") == "SCAN_BLOCKED"]
+        symbol = EXECUTION_SYMBOLS[tick_number % len(EXECUTION_SYMBOLS)]
+        logger.info("Autonomous DEMO tick evaluating symbol=%s account_classification=DEMO", symbol)
+        result = ctrader_execute_demo_candidate(
+            account_id=account_id, symbol=symbol, x_start_key=x_start_key,
+        )
+        logger.info(
+            "Autonomous DEMO tick finished symbol=%s status=%s orders_submitted=%s",
+            symbol, result.get("status", "CANDIDATE_EVALUATED"),
+            result.get("orders_submitted", False),
+        )
         return {
             "mode": "DEMO",
             "tick_number": tick_number,
-            "symbols_scanned": [item["symbol"] for item in scan_results],
-            "fx_scan_count": len(scan_results),
-            "scan_results": scan_results,
-            "gold_research": gold_research,
-            "scan_status": "PARTIAL" if blocked else "COMPLETE",
-            "blocked_symbols": blocked,
+            "symbol_scanned": symbol,
             "account_id": account_id,
             "live_trading_enabled": False,
             "profit_manager": decision,
-            "orders_submitted": submitted,
+            **result,
         }
     except HTTPException:
         raise
