@@ -36,7 +36,7 @@ from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
 from config import MAJOR_PAIRS
 from profit_exit_manager import choose_weaker_position
-from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary
+from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
@@ -637,6 +637,12 @@ def ctrader_demo_candidate(
         )
         with _connect() as conn:
             ensure_strategy_observation_schema(conn)
+            # Resolve earlier independent strategy signals at executable quote
+            # sides before recording this scan's fresh signals.
+            resolved_outcomes = resolve_strategy_observations(
+                conn, account_id=account_id, symbol=symbol,
+                bid=quote_row["bid"], ask=quote_row["ask"], now=candidate_now,
+            )
             record_strategy_observations(
                 conn, account_id=account_id, symbol=symbol,
                 strategy_research=candidate.get("strategy_research", {}),
