@@ -219,7 +219,7 @@ def test_losing_position_that_fails_to_recover_after_15_minutes_exits():
     assert result["action"] == "CLOSE_WEAKER"
     assert result["position_id"] == 90
     assert result["exit_trigger"] == "LOSS_NOT_RECOVERING"
-    assert result["loss_recovery"] == -0.4
+    assert result["loss_recovery"] == pytest.approx(-0.4)
 
 
 def test_losing_position_is_not_closed_by_loss_stagnation_if_it_is_recovering():
