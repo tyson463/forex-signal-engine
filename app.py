@@ -667,6 +667,7 @@ def ctrader_demo_candidate(
                 m15_timestamp=feature_sets["M15"]["last_timestamp"],
                 bid=quote_row["bid"], ask=quote_row["ask"],
                 observed_at=candidate_now,
+                pip_position=int(contract_response["contract"]["pip_position"]),
             )
         return {
             "mode": "DEMO",
