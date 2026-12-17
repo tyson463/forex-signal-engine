@@ -49,7 +49,7 @@ def evaluate_strategy_set(features_by_timeframe, *, spread_price):
 
     results = {}
     aligned = h4_dir == h1_dir and h4_dir in {"BUY", "SELL"}
-    momentum_ok = (52 <= rsi <= 68) if h4_dir == "BUY" else (32 <= rsi <= 48)
+    momentum_ok = (50 < rsi < 70) if h4_dir == "BUY" else (30 < rsi < 50)
     wanted_structure = "BULLISH" if h4_dir == "BUY" else "BEARISH"
     close = _finite(m15.get("last_close"), "M15 last_close")
     m15_ema50 = _finite(m15.get("ema50"), "M15 ema50")
@@ -64,7 +64,18 @@ def evaluate_strategy_set(features_by_timeframe, *, spread_price):
     results["trend_continuation"] = {
         "signal": trend_signal,
         "reason": "Aligned H4/H1/M15 trend, directional RSI and structure; costs pass."
-        if trend_signal != "WAIT" else "Trend, momentum, structure, extension or cost filter did not align.",
+        if trend_signal != "WAIT" else "One or more trend-continuation gates failed.",
+        "checks": {
+            "h4_h1_aligned": aligned,
+            "m15_aligned": m15_dir == h4_dir,
+            "rsi_in_directional_band": momentum_ok,
+            "structure_confirmed": structure_dir == wanted_structure,
+            "spread_cost_passed": cost_ok,
+            "not_overextended": trend_not_extended,
+            "rsi": rsi,
+            "spread_to_atr": round(cost_ratio, 6),
+            "extension_atr": round(trend_extension_atr, 4),
+        },
     }
 
     previous_high = _finite(structure.get("previous_high"), "previous_high")
@@ -87,6 +98,15 @@ def evaluate_strategy_set(features_by_timeframe, *, spread_price):
         "signal": breakout_signal,
         "reason": "Completed M15 close broke prior structure in the H4/H1 direction."
         if breakout_signal != "WAIT" else "No fresh aligned breakout within the extension limit, or costs too high.",
+        "checks": {
+            "h4_h1_aligned_buy": h4_dir == h1_dir == "BUY",
+            "h4_h1_aligned_sell": h4_dir == h1_dir == "SELL",
+            "close_above_previous_high": close > previous_high,
+            "close_below_previous_low": close < previous_low,
+            "extension_within_limit": breakout_extension_atr <= MAX_BREAKOUT_EXTENSION_ATR,
+            "spread_cost_passed": cost_ok,
+            "extension_atr": round(breakout_extension_atr, 4) if isfinite(breakout_extension_atr) else None,
+        },
     }
 
     near_low = close <= previous_low + 0.20 * atr
@@ -100,6 +120,14 @@ def evaluate_strategy_set(features_by_timeframe, *, spread_price):
         "signal": range_signal,
         "reason": "Range structure, stretched RSI and price near range boundary."
         if range_signal != "WAIT" else "Range boundary/reversal conditions or cost filter not met.",
+        "checks": {
+            "range_structure": structure_dir == "RANGE",
+            "rsi_oversold": rsi <= 35,
+            "rsi_overbought": rsi >= 65,
+            "price_near_low": near_low,
+            "price_near_high": near_high,
+            "spread_cost_passed": cost_ok,
+        },
     }
 
     active = [name for name, item in results.items() if item["signal"] in {"BUY", "SELL"}]
