@@ -110,6 +110,28 @@ def test_trend_continuation_uses_same_directional_rsi_band_as_mtf_gate(rsi):
     assert result["signals"]["trend_continuation"]["checks"]["rsi_in_directional_band"] is True
 
 
+def test_trend_continuation_accepts_structure_confirmation_without_rsi_confirmation():
+    rows = aligned()
+    rows["M15"]["rsi14"] = 45  # Outside BUY momentum band.
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    checks = result["signals"]["trend_continuation"]["checks"]
+    assert checks["rsi_in_directional_band"] is False
+    assert checks["structure_confirmed"] is True
+    assert checks["momentum_or_structure_confirmed"] is True
+    assert result["signals"]["trend_continuation"]["signal"] == "BUY"
+
+
+def test_trend_continuation_accepts_rsi_confirmation_without_structure_confirmation():
+    rows = aligned()
+    rows["M15"]["market_structure"]["direction"] = "RANGE"
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    checks = result["signals"]["trend_continuation"]["checks"]
+    assert checks["rsi_in_directional_band"] is True
+    assert checks["structure_confirmed"] is False
+    assert checks["momentum_or_structure_confirmed"] is True
+    assert result["signals"]["trend_continuation"]["signal"] == "BUY"
+
+
 def test_wait_diagnostics_identify_each_trend_continuation_gate():
     rows = aligned()
     rows["M15"]["market_structure"]["direction"] = "RANGE"
