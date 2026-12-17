@@ -102,11 +102,11 @@ def get_strategy_observation_summary(conn, *, account_id):
         {
             "strategy": row[0], "side": row[1], "signals": int(row[2]),
             "outcomes": {
-                "15m": {"samples": int(row[3]), "average_net_pips": round(float(row[4]), 3) if row[4] is not None else None,
+                "15m": {"samples": int(row[3]), "average_spread_adjusted_pips": round(float(row[4]), 3) if row[4] is not None else None,
                         "positive_rate": round(int(row[5]) / int(row[3]), 4) if row[3] else None},
-                "1h": {"samples": int(row[6]), "average_net_pips": round(float(row[7]), 3) if row[7] is not None else None,
+                "1h": {"samples": int(row[6]), "average_spread_adjusted_pips": round(float(row[7]), 3) if row[7] is not None else None,
                        "positive_rate": round(int(row[8]) / int(row[6]), 4) if row[6] else None},
-                "4h": {"samples": int(row[9]), "average_net_pips": round(float(row[10]), 3) if row[10] is not None else None,
+                "4h": {"samples": int(row[9]), "average_spread_adjusted_pips": round(float(row[10]), 3) if row[10] is not None else None,
                        "positive_rate": round(int(row[11]) / int(row[9]), 4) if row[9] else None},
             },
         }
