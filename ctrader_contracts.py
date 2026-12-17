@@ -91,6 +91,14 @@ def parse_symbol_contract(light_symbol, full_symbol, *, expected_symbol_id: int)
     if not full_symbol.HasField("tradingMode"):
         raise ContractMetadataError("Broker trading mode is unavailable.")
 
+    # XAUUSD is a metal CFD: never treat an unknown unit as a standard FX asset.
+    if "".join(ch for ch in name.upper() if ch.isalpha()) == "XAUUSD":
+        accepted_units = {"OZ", "OUNCE", "OUNCES", "TROY OZ", "TROY OUNCE", "TROY OUNCES"}
+        if lot_size is None or lot_size <= 0:
+            raise ContractMetadataError("Gold broker contract field lotSize is missing or invalid.")
+        if measurement_units is None or measurement_units.upper() not in accepted_units:
+            raise ContractMetadataError("Gold broker contract measurementUnits must identify ounces.")
+
     return {
         "symbol_id": full_id,
         "symbol_name": name,
