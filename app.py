@@ -947,11 +947,13 @@ def ctrader_execute_demo_candidate(
         raise HTTPException(status_code=503, detail="DEMO execution was blocked by a safety check.") from exc
 
 
+@app.post("/ctrader/scheduled-deep-scan")
 @app.post("/ctrader/profit-manager-tick")
 @app.post("/ctrader/autonomous-tick")
 def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Header(default=None)):
-    """Run profit protection, then one rotating DEMO market scan every five minutes."""
+    """Run profit protection, then a scheduled full-universe or rotating DEMO scan."""
     _require_start_key(x_start_key)
+    scheduled_deep_scan = request.url.path == "/ctrader/scheduled-deep-scan"
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
         return {
             "mode": "DEMO", "status": "DISABLED",
@@ -1186,27 +1188,58 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 "orders_submitted": False, "live_trading_enabled": False,
             }
 
-        # Rotate one verified FX major per five-minute tick. Each run has
-        # completed profit protection immediately above; all seven configured
-        # majors receive a scan opportunity within 35 minutes.
+        # Scheduled deep scans evaluate every approved FX major in one run.
+        # Manual/legacy autonomous ticks retain the five-minute rotating scan.
         tick_number = int(datetime.now(timezone.utc).timestamp() // 300)
-        symbol = execution_symbol_for_tick(tick_number)
-        logger.info("Autonomous DEMO tick evaluating symbol=%s account_classification=DEMO", symbol)
-        result = ctrader_execute_demo_candidate(
-            account_id=account_id, symbol=symbol, x_start_key=x_start_key,
-        )
-        logger.info(
-            "Autonomous DEMO tick finished symbol=%s status=%s orders_submitted=%s",
-            symbol, result.get("status", "CANDIDATE_EVALUATED"),
-            result.get("orders_submitted", False),
-        )
+        symbols = EXECUTION_SYMBOLS if scheduled_deep_scan else (execution_symbol_for_tick(tick_number),)
+        scan_results = []
+        for symbol in symbols:
+            logger.info(
+                "Autonomous DEMO %s evaluating symbol=%s account_classification=DEMO",
+                "deep-scan" if scheduled_deep_scan else "tick", symbol,
+            )
+            try:
+                result = ctrader_execute_demo_candidate(
+                    account_id=account_id, symbol=symbol, x_start_key=x_start_key,
+                )
+                scan_result = {
+                    "symbol": symbol,
+                    "status": result.get("status", "CANDIDATE_EVALUATED"),
+                    "orders_submitted": bool(result.get("orders_submitted", False)),
+                    "result": result,
+                }
+            except HTTPException as exc:
+                scan_result = {
+                    "symbol": symbol, "status": "BLOCKED",
+                    "http_status": exc.status_code,
+                    "reason": str(exc.detail)[:240],
+                    "orders_submitted": False,
+                }
+                logger.warning(
+                    "Autonomous DEMO scan blocked symbol=%s status=%s reason=%s",
+                    symbol, exc.status_code, str(exc.detail)[:240],
+                )
+            scan_results.append(scan_result)
+            logger.info(
+                "Autonomous DEMO scan finished symbol=%s status=%s orders_submitted=%s",
+                symbol, scan_result["status"], scan_result["orders_submitted"],
+            )
+        if scheduled_deep_scan:
+            return {
+                "mode": "DEMO", "status": "DEEP_SCAN_COMPLETED",
+                "scan_interval_minutes": 15,
+                "symbols_scanned": [item["symbol"] for item in scan_results],
+                "scan_results": scan_results,
+                "account_id": account_id,
+                "live_trading_enabled": False,
+                "orders_submitted": any(item["orders_submitted"] for item in scan_results),
+                "profit_manager": decision,
+            }
+        result = scan_results[0]["result"] if "result" in scan_results[0] else scan_results[0]
         return {
-            "mode": "DEMO",
-            "tick_number": tick_number,
-            "symbol_scanned": symbol,
-            "account_id": account_id,
-            "live_trading_enabled": False,
-            "profit_manager": decision,
+            "mode": "DEMO", "tick_number": tick_number,
+            "symbol_scanned": symbols[0], "account_id": account_id,
+            "live_trading_enabled": False, "profit_manager": decision,
             **result,
         }
     except HTTPException:
