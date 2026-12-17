@@ -21,7 +21,7 @@ concurrency:
 jobs:
   guarded-demo-scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - name: Run protected DEMO tick or full-universe scan
         env:
@@ -47,7 +47,7 @@ jobs:
           fi
 
           response="$(mktemp)"
-          code="$(curl --silent --show-error --max-time 360 \
+          code="$(curl --silent --show-error --max-time 540 \
             --output "$response" --write-out "%{http_code}" \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
@@ -57,7 +57,7 @@ jobs:
           if [ "$code" = "520" ]; then
             echo "::warning::Cloudflare returned 520; retrying once."
             sleep 3
-            code="$(curl --silent --show-error --max-time 360 \
+            code="$(curl --silent --show-error --max-time 540 \
               --output "$response" --write-out "%{http_code}" \
               --request POST \
               --header "X-Start-Key: ${OAUTH_START_KEY}" \
