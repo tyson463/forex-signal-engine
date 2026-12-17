@@ -1057,11 +1057,23 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             combined = float(fresh.get("net_unrealized_pnl", 0))
             early_exit = decision.get("exit_trigger") == "EARLY_PROFIT_PROTECTION"
             fresh_target_pnl = float((fresh_target or {}).get("net_unrealized_pnl", 0))
+            loss_exit = decision.get("exit_trigger") == "LOSS_NOT_RECOVERING"
             risk_exit = decision.get("exit_trigger") in (
                 "SUSTAINED_ADVERSE_MOVEMENT", "ONE_HOUR_STAGNATION",
                 "LOSS_NOT_RECOVERING",
             )
-            profit_gate_failed = False if risk_exit else ((fresh_target_pnl <= 0) if early_exit else combined < 7.0)
+            if loss_exit:
+                baseline = decision.get("loss_baseline_pnl")
+                progress = float(decision.get("min_forward_progress", 0.50))
+                loss_recovered = (
+                    baseline is None or fresh_target_pnl >= 0
+                    or fresh_target_pnl - float(baseline) >= progress
+                )
+                profit_gate_failed = loss_recovered
+            else:
+                profit_gate_failed = False if risk_exit else (
+                    (fresh_target_pnl <= 0) if early_exit else combined < 7.0
+                )
             expected_keeper_id = decision.get("keep_position_id")
             keeper_state_invalid = (
                 (expected_keeper_id is None and len(fresh_by_id) != 1)
