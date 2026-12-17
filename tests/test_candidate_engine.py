@@ -183,3 +183,19 @@ def test_candidate_engine_rejects_conversion_quotes_that_age_during_pipeline():
             conversion_snapshot=conversion, account_state=account,
             now_timestamp=1000,
         )
+
+
+
+def test_candidate_engine_blocks_when_no_independent_strategy_confirms_direction():
+    features, quote, contract, conversion, account = fixtures()
+    features["M15"]["market_structure"]["direction"] = "RANGE"
+    result = build_demo_candidate(
+        symbol="EURUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1000,
+    )
+    assert result["candidate"] is False
+    assert result["signal"] == "WAIT"
+    assert result["strategy_gate"]["passed"] is False
+    assert result["orders_submitted"] is False
