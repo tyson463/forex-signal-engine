@@ -34,7 +34,7 @@ from order_ledger import (
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
-from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
+from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick, execution_symbol_for_tick
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
@@ -1186,12 +1186,11 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 "orders_submitted": False, "live_trading_enabled": False,
             }
 
-        # Rotate through one verified FX major per 15-minute tick. Keeping
-        # each scan bounded preserves the shared scheduler's five-minute
-        # profit-protection priority; Gold remains research-only until its
-        # broker contract units can be verified.
-        tick_number = int(datetime.now(timezone.utc).timestamp() // 900)
-        symbol = EXECUTION_SYMBOLS[tick_number % len(EXECUTION_SYMBOLS)]
+        # Rotate one verified FX major per five-minute tick. Each run has
+        # completed profit protection immediately above; all seven configured
+        # majors receive a scan opportunity within 35 minutes.
+        tick_number = int(datetime.now(timezone.utc).timestamp() // 300)
+        symbol = execution_symbol_for_tick(tick_number)
         logger.info("Autonomous DEMO tick evaluating symbol=%s account_classification=DEMO", symbol)
         result = ctrader_execute_demo_candidate(
             account_id=account_id, symbol=symbol, x_start_key=x_start_key,
