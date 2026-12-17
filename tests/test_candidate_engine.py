@@ -9,7 +9,7 @@ def fixtures():
         "H1": {"ema50": 1.11, "ema200": 1.10, "last_timestamp": 200},
         "M15": {
             "ema50": 1.11, "ema200": 1.10, "rsi14": 60,
-            "atr14": 0.002,
+            "atr14": 0.002, "last_close": 1.1000,
             "market_structure": {"direction": "BULLISH", "previous_high": 1.115, "previous_low": 1.085, "recent_high": 1.12, "recent_low": 1.09},
             "feature_version": "ohlc-features-0.1", "last_timestamp": 300,
         },
@@ -141,7 +141,7 @@ def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
     conversion.update({"source_asset_id": 3, "deposit_asset_id": 3, "conversion_rate": 1.0, "same_currency": True})
     account.update({"deposit_asset_id": 3})
     features["M15"].update({
-        "atr14": 0.2,
+        "atr14": 0.2, "last_close": 150.0,
         "market_structure": {"direction": "BULLISH", "previous_high": 150.3, "previous_low": 149.5, "recent_high": 150.4, "recent_low": 149.6},
     })
     result = build_demo_candidate(
