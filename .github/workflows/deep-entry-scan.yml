@@ -2,7 +2,7 @@ name: DEMO Profit Protection and Full-Universe Deep Scan Every 15 Minutes
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -48,10 +48,10 @@ jobs:
               --output "$scan_response" --write-out "%{http_code}" \
               --request POST \
               --header "X-Start-Key: ${OAUTH_START_KEY}" \
-              "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
+              "https://forex-signal-engine-v2.onrender.com/ctrader/scheduled-deep-scan")"
           fi
 
-          echo "Protected DEMO tick HTTP status: $scan_code"
+          echo "Protected DEMO deep-scan HTTP status: $scan_code"
           cat "$scan_response"
           if [ "$scan_code" != "200" ]; then
             echo "Deep entry scan returned HTTP $scan_code; no further retry."
