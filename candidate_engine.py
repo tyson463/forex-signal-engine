@@ -130,7 +130,7 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
             "strategy_gate": {
                 "required_direction": analysis["direction"],
                 "selected_direction": execution_strategy_signal,
-                "passed": strategy_signal == analysis["direction"],
+                "passed": execution_strategy_signal == analysis["direction"],
             },
         }
     if any(position.get("symbol_id") == contract.get("symbol_id")
