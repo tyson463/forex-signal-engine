@@ -279,6 +279,7 @@ def test_fresh_exit_recheck_holds_if_adverse_trade_has_recovered_meaningfully():
     decision = {
         "exit_trigger": "SUSTAINED_ADVERSE_MOVEMENT",
         "target_pnl": -1.0,
+        "recheck_baseline_pnl": -1.0,
         "min_forward_progress": 0.10,
     }
     assert not fresh_exit_still_valid(
