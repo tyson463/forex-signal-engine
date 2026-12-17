@@ -29,6 +29,7 @@ class RiskLimits:
     min_reward_risk_ratio: float = 2.00
     max_quote_age_seconds: int = 30
     max_spread_pips: float = 3.0
+    max_spread_to_atr: float = 0.10
 
 
 DEFAULT_RISK_LIMITS = RiskLimits()
