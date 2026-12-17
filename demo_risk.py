@@ -25,8 +25,9 @@ def size_verified_demo_trade(*, contract, conversion_snapshot, account_state,
                                 risk_pct=0.5):
     """Return a broker-valid volume only when every DEMO risk input is verified.
 
-    This function sizes but does not submit an order. It is restricted to the
-    configured major FX pairs; CFDs and non-FX instruments are rejected.
+    This function sizes but does not submit an order. FX majors use the FX-pip
+    spread gate; XAUUSD requires broker lotSize/measurementUnits and an ATR-
+    normalised spread gate. Other CFDs and non-FX instruments are rejected.
     """
     if MODE != "DEMO" or LIVE_TRADING_ENABLED:
         raise DemoRiskError("Only DEMO mode with live trading disabled is permitted.")
@@ -127,6 +128,7 @@ def size_verified_demo_trade(*, contract, conversion_snapshot, account_state,
     quote = QuoteSnapshot(
         bid=float(bid), ask=float(ask),
         age_seconds=float(quote_age_seconds), spread_pips=float(spread_pips),
+        spread_to_atr=float(spread_to_atr) if spread_to_atr is not None else None,
     )
     decision = validate_trade(intent, account, quote)
     if not decision.approved:
