@@ -1,0 +1,33 @@
+name: Scheduled DEMO Deep Scan
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forex-engine-demo-deep-scan
+  cancel-in-progress: false
+
+jobs:
+  deep-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Trigger protected seven-pair DEMO deep scan
+        env:
+          ENGINE_URL: https://forex-signal-engine-v2.onrender.com
+          OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OAUTH_START_KEY}" ]; then
+            echo "::error::Repository Actions secret OAUTH_START_KEY is not configured."
+            exit 1
+          fi
+          curl --silent --show-error --fail-with-body --max-time 540 \
+            --request POST \
+            --header "X-Start-Key: ${OAUTH_START_KEY}" \
+            "${ENGINE_URL}/ctrader/scheduled-deep-scan"
