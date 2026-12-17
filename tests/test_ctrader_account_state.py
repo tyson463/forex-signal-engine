@@ -81,7 +81,7 @@ def test_deposit_currency_is_not_guessed_from_asset_id_or_display_name():
     pnl = Message(ctidTraderAccountId=49889986, moneyDigits=2, positionUnrealizedPnL=[])
 
     unknown = summarise_account_state(
-        trader, reconcile, pnl, assets=[Message(assetId=15, name="US Dollar")]
+        trader, reconcile, pnl, assets=[Message(assetId=15, name="US Dollar Display")]
     )
     wrong_asset = summarise_account_state(
         trader, reconcile, pnl, assets=[Message(assetId=16, name="USD")]
