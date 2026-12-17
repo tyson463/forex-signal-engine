@@ -32,7 +32,7 @@ def test_trend_continuation_is_research_signal_only():
 
 
 def test_spread_cost_filter_blocks_every_strategy():
-    result = evaluate_strategy_set(aligned(), spread_price=0.002)
+    result = evaluate_strategy_set(aligned(), spread_price=0.0025)
     assert result["cost_filter_passed"] is False
     assert result["selected_signal"] == "WAIT"
     assert all(item["signal"] == "WAIT" for item in result["signals"].values())
@@ -142,3 +142,25 @@ def test_wait_diagnostics_identify_each_trend_continuation_gate():
     assert checks["rsi_in_directional_band"] is True
     assert checks["structure_confirmed"] is False
     assert checks["spread_cost_passed"] is True
+
+
+def test_trend_continuation_allows_a_shallow_pullback_through_ema50():
+    rows = aligned()
+    rows["M15"]["last_close"] = rows["M15"]["ema50"] - 0.002
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    assert result["signals"]["trend_continuation"]["signal"] == "BUY"
+    assert result["signals"]["trend_continuation"]["checks"]["not_overextended"] is True
+
+
+def test_trend_continuation_rejects_a_deep_pullback_through_ema50():
+    rows = aligned()
+    rows["M15"]["last_close"] = rows["M15"]["ema50"] - 0.003
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    assert result["signals"]["trend_continuation"]["signal"] == "WAIT"
+    assert result["signals"]["trend_continuation"]["checks"]["not_overextended"] is False
+
+
+def test_spread_cost_filter_accepts_twenty_percent_atr_boundary():
+    result = evaluate_strategy_set(aligned(), spread_price=0.002)
+    assert result["cost_filter_passed"] is True
+    assert result["signals"]["trend_continuation"]["signal"] == "BUY"
