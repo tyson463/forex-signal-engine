@@ -255,3 +255,20 @@ def test_loss_recovery_threshold_remains_bounded_for_larger_account():
     result = choose_weaker_position(data,samples,902000)
     assert result["action"] == "CLOSE_WEAKER"
     assert result["min_forward_progress"] == 0.5
+
+
+
+def test_recent_reversal_is_not_hidden_by_an_old_recovery_baseline():
+    data = {
+        "mode": "DEMO", "open_positions_count": 1, "net_unrealized_pnl": 0.9,
+        "open_positions": [
+            {"position_id": 95, "net_unrealized_pnl": 0.9, "open_timestamp_ms": 1_000}
+        ],
+    }
+    # The old baseline makes the whole-window average look positive, but the
+    # most recent confirmed 2-minute interval is deteriorating.
+    samples = {95: [(1_000, -2.0), (120_000, 1.0), (240_000, 0.9)]}
+    result = choose_weaker_position(data, samples, 241_000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 95
+    assert result["exit_trigger"] == "SUSTAINED_ADVERSE_MOVEMENT"
