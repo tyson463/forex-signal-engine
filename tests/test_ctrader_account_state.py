@@ -89,3 +89,40 @@ def test_deposit_currency_is_not_guessed_from_asset_id_or_display_name():
 
     assert unknown["deposit_asset_code"] is None
     assert wrong_asset["deposit_asset_code"] is None
+def test_deposit_currency_resolves_exact_broker_iso_code_or_known_asset_name():
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0, depositAssetId=15)
+    reconcile = Message(ctidTraderAccountId=49889986, position=[])
+    pnl = Message(ctidTraderAccountId=49889986, moneyDigits=2, positionUnrealizedPnL=[])
+
+    by_display_code = summarise_account_state(
+        trader, reconcile, pnl,
+        assets=[Message(assetId=15, name="US Dollar", displayName="USD")],
+    )
+    by_exact_name = summarise_account_state(
+        trader, reconcile, pnl,
+        assets=[Message(assetId=15, name="US Dollar", displayName="US Dollar")],
+    )
+
+    assert by_display_code["deposit_asset_code"] == "USD"
+    assert by_exact_name["deposit_asset_code"] == "USD"
+
+
+def test_deposit_currency_rejects_conflicting_or_duplicate_asset_metadata():
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0, depositAssetId=15)
+    reconcile = Message(ctidTraderAccountId=49889986, position=[])
+    pnl = Message(ctidTraderAccountId=49889986, moneyDigits=2, positionUnrealizedPnL=[])
+
+    conflict = summarise_account_state(
+        trader, reconcile, pnl,
+        assets=[Message(assetId=15, name="US Dollar", displayName="EUR")],
+    )
+    duplicate = summarise_account_state(
+        trader, reconcile, pnl,
+        assets=[
+            Message(assetId=15, name="USD"),
+            Message(assetId=15, name="USD"),
+        ],
+    )
+
+    assert conflict["deposit_asset_code"] is None
+    assert duplicate["deposit_asset_code"] is None
