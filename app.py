@@ -34,7 +34,7 @@ from order_ledger import (
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
-from config import MAJOR_PAIRS
+from config import EXECUTION_SYMBOLS
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 
@@ -1180,7 +1180,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
 
         # Rotate through one major FX pair per 15-minute tick to stay within provider limits.
         tick_number = int(datetime.now(timezone.utc).timestamp() // 900)
-        symbol = MAJOR_PAIRS[tick_number % len(MAJOR_PAIRS)]
+        symbol = EXECUTION_SYMBOLS[tick_number % len(EXECUTION_SYMBOLS)]
         logger.info("Autonomous DEMO tick evaluating symbol=%s account_classification=DEMO", symbol)
         result = ctrader_execute_demo_candidate(
             account_id=account_id, symbol=symbol, x_start_key=x_start_key,
