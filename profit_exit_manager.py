@@ -72,7 +72,7 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
                 raise ValueError
             scored.append({"position_id":pid,"pnl":pnl,"peak_pnl":peak,"velocity":velocity,
                            "age_seconds":age,"delta1h":delta1h,"loss_recovery":loss_recovery,
-                           "loss_baseline_pnl":loss_baseline[1] if loss_baseline else None})
+                           "loss_baseline_pnl":loss_baseline[1] if loss_baseline else None,\n                           "adverse_baseline_pnl":first2[1] if first2 else None,\n                           "stagnation_baseline_pnl":first1h[1] if first1h else None})
         except (KeyError, TypeError, ValueError, OverflowError):
             return {"action":"HOLD","reason":"insufficient_or_invalid_position_history"}
     if len({x["position_id"] for x in scored}) != len(scored):
