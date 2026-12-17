@@ -102,6 +102,7 @@ def test_resolves_matured_signals_at_executable_quote_sides_for_each_horizon():
         (sql, params) for sql, params in conn.calls
         if sql.lstrip().startswith("UPDATE strategy_observations")
         and "SET outcome_" in sql
+        and "SET outcome_status" not in sql
     ]
     assert updates[0][1][0] == pytest.approx(8.0)   # BUY: exit at bid, entry at ask
     assert updates[1][1][0] == pytest.approx(-12.0) # SELL: exit at ask, entry at bid
