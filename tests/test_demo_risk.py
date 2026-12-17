@@ -1,6 +1,8 @@
 import pytest
 
-from demo_risk import DemoRiskError, size_verified_demo_fx_trade
+from demo_risk import DemoRiskError, size_verified_demo_trade
+
+size_verified_demo_fx_trade = size_verified_demo_trade
 
 
 def inputs():
@@ -66,11 +68,45 @@ def test_demo_sizing_rejects_wrong_conversion_asset_and_stale_chain():
         size_verified_demo_fx_trade(**kwargs)
 
 
-def test_demo_sizing_rejects_non_fx_disabled_and_unpermitted_short():
+def test_demo_sizing_requires_broker_contract_units_for_gold():
     kwargs = inputs()
     kwargs["contract"] = {**kwargs["contract"], "symbol_name": "XAUUSD"}
-    with pytest.raises(DemoRiskError, match="major FX"):
-        size_verified_demo_fx_trade(**kwargs)
+    with pytest.raises(DemoRiskError, match="lotSize and measurementUnits"):
+        size_verified_demo_trade(**kwargs)
+
+
+def test_verified_gold_contract_can_be_sized_with_atr_normalised_spread():
+    kwargs = inputs()
+    kwargs["contract"] = {
+        **kwargs["contract"], "symbol_name": "XAUUSD", "digits": 2,
+        "pip_position": 2, "lot_size": 10000, "measurement_units": "OZ",
+        "min_volume": 100, "max_volume": 10_000_000, "step_volume": 100,
+    }
+    kwargs.update({
+        "entry": 2000.0, "stop_loss": 1990.0, "take_profit": 2020.0,
+        "bid": 2000.0, "ask": 2000.2, "spread_pips": 20.0,
+        "spread_to_atr": 0.05,
+    })
+    result = size_verified_demo_trade(**kwargs)
+    assert result["instrument_type"] == "METAL_CFD"
+    assert result["symbol"] == "XAUUSD"
+    assert result["orders_submitted"] is False
+    assert result["volume_protocol_units"] > 0
+    assert result["estimated_stop_loss"] <= result["risk_budget"]
+
+
+def test_gold_sizing_rejects_excessive_spread_to_atr():
+    kwargs = inputs()
+    kwargs["contract"] = {
+        **kwargs["contract"], "symbol_name": "XAUUSD", "lot_size": 10000,
+        "measurement_units": "OZ",
+    }
+    kwargs["spread_to_atr"] = 0.11
+    with pytest.raises(DemoRiskError, match="spread-to-ATR"):
+        size_verified_demo_trade(**kwargs)
+
+
+def test_demo_sizing_rejects_disabled_and_unpermitted_short():
     kwargs = inputs()
     kwargs["contract"] = {**kwargs["contract"], "trading_mode": 3}
     with pytest.raises(DemoRiskError, match="ENABLED"):
