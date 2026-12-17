@@ -93,6 +93,7 @@ def test_verified_gold_contract_can_be_sized_with_atr_normalised_spread():
     assert result["orders_submitted"] is False
     assert result["volume_protocol_units"] > 0
     assert result["estimated_stop_loss"] <= result["risk_budget"]
+    assert result["broker_lots"] == result["volume_protocol_units"] / kwargs["contract"]["lot_size"]
 
 
 def test_gold_sizing_rejects_excessive_spread_to_atr():
