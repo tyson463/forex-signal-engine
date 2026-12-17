@@ -118,3 +118,30 @@ def test_resolver_rejects_invalid_market_quotes():
         resolve_strategy_observations(
             OutcomeConnection(), account_id=7, symbol="EURUSD", bid=1.2, ask=1.1,
         )
+
+
+
+def test_strategy_summary_is_split_by_symbol_and_reports_sample_quality():
+    from strategy_observations import get_strategy_observation_summary
+
+    class SummaryRows:
+        def fetchall(self):
+            return [(
+                "trend_continuation", "BUY", "EURUSD", 10,
+                8, 1.2, 6, 1800.0,
+                7, 1.0, 5, 4000.0,
+                4, 0.5, 3, 16000.0,
+            )]
+
+    class SummaryConnection:
+        def execute(self, sql, params):
+            assert "GROUP BY strategy_name, side, symbol" in sql
+            assert params == (7,)
+            return SummaryRows()
+
+    result = get_strategy_observation_summary(SummaryConnection(), account_id=7)
+    assert result[0]["symbol"] == "EURUSD"
+    assert result[0]["outcomes"]["15m"]["samples"] == 8
+    assert result[0]["outcomes"]["15m"]["average_spread_adjusted_pips"] == 1.2
+    assert result[0]["outcomes"]["15m"]["positive_rate"] == 0.75
+    assert result[0]["outcomes"]["15m"]["average_elapsed_seconds"] == 1800.0
