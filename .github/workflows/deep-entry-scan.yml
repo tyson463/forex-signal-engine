@@ -16,7 +16,7 @@ concurrency:
 jobs:
   guarded-deep-scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Run the unified 15-minute profit-protection and full-universe scan
         env:
@@ -32,7 +32,7 @@ jobs:
 
           echo "Starting unified 15-minute deep scan: profit protection runs first, then all seven approved FX majors are evaluated."
           scan_response="$(mktemp)"
-          scan_code="$(curl --silent --show-error --max-time 240 \
+          scan_code="$(curl --silent --show-error --max-time 780 \
             --output "$scan_response" --write-out "%{http_code}" \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
