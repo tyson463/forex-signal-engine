@@ -58,12 +58,23 @@ def score_multi_timeframe_setup(features_by_timeframe):
             "ready_for_risk_review": False,
             "reasons": ["H4 and H1 trend are not aligned."],
             "timeframes": {"H4": h4_direction, "H1": h1_direction, "M15": m15_direction},
-            "strategy_version": "mtf-confluence-0.1",
+            "strategy_version": "mtf-confluence-0.2",
         }
 
     direction = h4_direction
+    if m15_direction != direction:
+        return {
+            "direction": "WAIT",
+            "score": 0,
+            "classification": "REJECT",
+            "ready_for_risk_review": False,
+            "reasons": ["M15 trend conflicts with the aligned H4/H1 direction; countertrend entry blocked."],
+            "timeframes": {"H4": h4_direction, "H1": h1_direction, "M15": m15_direction},
+            "strategy_version": "mtf-confluence-0.2",
+        }
+
     score = SCORE_WEIGHTS["h4_trend"] + SCORE_WEIGHTS["h1_trend"]
-    reasons = ["H4 and H1 trend agree on " + direction + "."]
+    reasons = ["H4 and H1 and M15 trends agree on " + direction + "."]
 
     if m15_direction == direction:
         score += SCORE_WEIGHTS["m15_trend"]
@@ -103,5 +114,5 @@ def score_multi_timeframe_setup(features_by_timeframe):
         "ready_for_risk_review": score >= 70,
         "reasons": reasons,
         "timeframes": {"H4": h4_direction, "H1": h1_direction, "M15": m15_direction},
-        "strategy_version": "mtf-confluence-0.1",
+        "strategy_version": "mtf-confluence-0.2",
     }
