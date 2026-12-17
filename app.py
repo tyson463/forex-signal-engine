@@ -634,6 +634,7 @@ def ctrader_demo_candidate(
             except (CandidateError, CTraderAuthError) as exc:
                 retryable_quote_error = str(exc) in {
                     "Broker bid or ask quote is stale or timestamp is invalid.",
+                    "A complete broker bid/ask quote is unavailable.",
                     "Account-currency conversion quotes became stale before evaluation.",
                     "A conversion quote is stale or has an invalid broker timestamp.",
                 }
