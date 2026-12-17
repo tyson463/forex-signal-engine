@@ -7,7 +7,7 @@ from math import isfinite
 
 
 STRATEGY_LAB_VERSION = "strategy-lab-0.2"
-MAX_SPREAD_TO_ATR = 0.10
+MAX_SPREAD_TO_ATR = 0.20
 MAX_TREND_EXTENSION_ATR = 1.5
 MAX_BREAKOUT_EXTENSION_ATR = 0.5
 
@@ -54,8 +54,14 @@ def evaluate_strategy_set(features_by_timeframe, *, spread_price):
     close = _finite(m15.get("last_close"), "M15 last_close")
     m15_ema50 = _finite(m15.get("ema50"), "M15 ema50")
     trend_extension_atr = abs(close - m15_ema50) / atr
+    # Permit a shallow pullback through EMA50; reject only a deep move
+    # against the trend or an overextended close. This avoids treating a
+    # controlled retest as a trend failure.
+    pullback_tolerance = 0.25 * atr
     trend_not_extended = (
-        close >= m15_ema50 if h4_dir == "BUY" else close <= m15_ema50
+        close >= m15_ema50 - pullback_tolerance
+        if h4_dir == "BUY"
+        else close <= m15_ema50 + pullback_tolerance
     ) and trend_extension_atr <= MAX_TREND_EXTENSION_ATR
     structure_confirmed = structure_dir == wanted_structure
     # Match the MTF score's confirmation rule: with aligned H4/H1/M15 trends,
@@ -69,7 +75,7 @@ def evaluate_strategy_set(features_by_timeframe, *, spread_price):
     ) else "WAIT"
     results["trend_continuation"] = {
         "signal": trend_signal,
-        "reason": "Aligned H4/H1/M15 trend with RSI or structure confirmation; costs and extension pass."
+        "reason": "Aligned H4/H1/M15 trend with RSI or structure confirmation; costs and pullback/extension limits pass."
         if trend_signal != "WAIT" else "One or more trend-continuation gates failed.",
         "checks": {
             "h4_h1_aligned": aligned,
