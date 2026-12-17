@@ -271,3 +271,40 @@ def test_execution_symbol_rotation_rejects_invalid_tick(invalid_tick):
 
     with pytest.raises(ValueError):
         execution_symbol_for_tick(invalid_tick)
+
+
+
+def test_candidate_engine_allows_m15_pullback_only_when_momentum_and_structure_confirm():
+    features, quote, contract, conversion, account = fixtures()
+    # H4/H1 remain bullish; M15 EMA temporarily turns bearish, while RSI and
+    # completed market structure still confirm the higher-timeframe BUY.
+    features["M15"]["ema50"] = 1.09
+    features["M15"]["ema200"] = 1.10
+
+    result = build_demo_candidate(
+        symbol="EURUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+    )
+
+    assert result["candidate"] is True
+    assert result["signal"] == "BUY"
+    assert result["score"] == 85
+    assert result["orders_submitted"] is False
+
+
+def test_candidate_engine_keeps_m15_conflict_blocked_without_both_confirmations():
+    features, quote, contract, conversion, account = fixtures()
+    features["M15"]["ema50"] = 1.09
+    features["M15"]["ema200"] = 1.10
+    features["M15"]["market_structure"]["direction"] = "RANGE"
+
+    result = build_demo_candidate(
+        symbol="EURUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+    )
+
+    assert result["candidate"] is False
+    assert result["signal"] == "WAIT"
+    assert result["orders_submitted"] is False
