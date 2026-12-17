@@ -22,7 +22,7 @@ def fetch_demo_symbol_contract(*, client_id, client_secret, access_token,
     """Return matched light/full contract metadata; read-only DEMO only."""
     wanted = _normalise(symbol)
     if wanted not in {_normalise(symbol) for symbol in WATCH_SYMBOLS}:
-        raise CTraderAuthError("Only configured major FX pairs are supported.")
+        raise CTraderAuthError("Only configured DEMO watchlist symbols are supported.")
     if not all((client_id, client_secret, access_token)):
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
