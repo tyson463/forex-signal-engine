@@ -51,6 +51,7 @@ def evaluate_daily_profit_objective(*, daily_net_pnl, currency, verified, curren
         "status": "TARGET_MET" if pnl >= DAILY_MINIMUM_PROFIT_TARGET else "BELOW_TARGET",
         "target_amount": DAILY_MINIMUM_PROFIT_TARGET,
         "target_currency": DAILY_PROFIT_TARGET_CURRENCY,
+        "currency_source": currency_source,
         "daily_net_pnl": pnl,
         "remaining_to_target": remaining,
         "target_met": pnl >= DAILY_MINIMUM_PROFIT_TARGET,
