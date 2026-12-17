@@ -50,7 +50,8 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
             if not isfinite(peak):
                 raise ValueError
             scored.append({"position_id":pid,"pnl":pnl,"peak_pnl":peak,"velocity":velocity,
-                           "age_seconds":age,"delta1h":delta1h,"loss_recovery":loss_recovery})
+                           "age_seconds":age,"delta1h":delta1h,"loss_recovery":loss_recovery,
+                           "loss_baseline_pnl":loss_baseline[1] if loss_baseline else None})
         except (KeyError, TypeError, ValueError, OverflowError):
             return {"action":"HOLD","reason":"insufficient_or_invalid_position_history"}
     if len({x["position_id"] for x in scored}) != len(scored):
@@ -83,10 +84,7 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
                     else "ONE_HOUR_STAGNATION"
                 ),
                 "loss_recovery":target["loss_recovery"],
-                "loss_baseline_pnl":next((s[1] for s in samples.get(target["position_id"], [])
-                                          if target["loss_recovery"] is not None
-                                          and abs((target["pnl"] - s[1]) - target["loss_recovery"]) < 1e-9
-                                          and target["age_seconds"] >= LOSING_STAGNATION_SECONDS), None),
+                "loss_baseline_pnl":target["loss_baseline_pnl"],
                 "target_pnl":target["pnl"],
                 "min_forward_progress":MIN_FORWARD_PROGRESS}
     if len(scored) != 2 or combined < PROFIT_FLOOR:
