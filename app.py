@@ -36,6 +36,7 @@ from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
 from config import MAJOR_PAIRS
 from profit_exit_manager import choose_weaker_position
+from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
@@ -626,6 +627,23 @@ def ctrader_demo_candidate(
             account_state=verified_account,
             now_timestamp=candidate_now.timestamp(),
         )
+        # Journal independent strategy signals for DEMO research only. This
+        # writes observations, never order intents or broker commands.
+        quote_row = next(
+            row for row in spot_snapshot.get("prices", [])
+            if "".join(ch for ch in str(row.get("symbol", "")).upper() if ch.isalpha())
+            == "".join(ch for ch in str(symbol).upper() if ch.isalpha())
+            and row.get("status") == "available"
+        )
+        with _connect() as conn:
+            ensure_strategy_observation_schema(conn)
+            record_strategy_observations(
+                conn, account_id=account_id, symbol=symbol,
+                strategy_research=candidate.get("strategy_research", {}),
+                m15_timestamp=feature_sets["M15"]["last_timestamp"],
+                bid=quote_row["bid"], ask=quote_row["ask"],
+                observed_at=candidate_now,
+            )
         return {
             "mode": "DEMO",
             "account_id": account_id,
@@ -641,6 +659,31 @@ def ctrader_demo_candidate(
     except (CTraderAuthError, CandidateError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         logger.exception("DEMO candidate verification failed; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="DEMO candidate could not pass complete data and risk verification.") from exc
+
+
+
+@app.get("/ctrader/strategy-research")
+def ctrader_strategy_research_summary(
+    account_id: int = Query(..., gt=0),
+    x_start_key: str | None = Header(default=None),
+):
+    """Summarise observed research signals; no trading or performance claims."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            ensure_strategy_observation_schema(conn)
+            rows = get_strategy_observation_summary(conn, account_id=account_id)
+        return {
+            "mode": "DEMO",
+            "research_only": True,
+            "execution_enabled": False,
+            "orders_submitted": False,
+            "performance_status": "SIGNALS_ONLY_OUTCOMES_NOT_YET_TRACKED",
+            "strategies": rows,
+        }
+    except (RuntimeError, ValueError) as exc:
+        logger.exception("Strategy research summary unavailable; exception_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Strategy research summary is temporarily unavailable.") from exc
 
 
 @app.get("/ctrader/gold-analysis")
