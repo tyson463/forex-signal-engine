@@ -20,7 +20,7 @@ from ctrader_session import (
     build_unsubscribe_spots_request,
 )
 
-from config import MAJOR_PAIRS, WATCH_SYMBOLS
+from config import EXECUTION_SYMBOLS, WATCH_SYMBOLS
 
 
 def _normalise_symbol_name(value: str) -> str:
@@ -165,7 +165,7 @@ def fetch_demo_spot_prices(
     account_id: int, symbols=None, timeout: float = 15.0,
 ):
     """Return a bounded read-only snapshot; absent broker fields stay unavailable."""
-    selected_symbols = tuple(symbols) if symbols is not None else tuple(MAJOR_PAIRS)
+    selected_symbols = tuple(symbols) if symbols is not None else tuple(EXECUTION_SYMBOLS)
     if not selected_symbols or any(symbol not in WATCH_SYMBOLS for symbol in selected_symbols):
         raise CTraderAuthError("Spot snapshot symbols must be selected from the configured DEMO watchlist.")
     if len(set(selected_symbols)) != len(selected_symbols):

@@ -1,13 +1,12 @@
-name: DEMO Trading Scheduler
+name: Manual DEMO Trading Scan
 
 on:
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Manual scans use the same lock as the scheduled manager cycle.
 concurrency:
   group: forex-demo-trading-scheduler
   cancel-in-progress: false
@@ -15,23 +14,23 @@ concurrency:
 jobs:
   demo-tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 6
     steps:
-      - name: Wake and run one guarded DEMO scan
+      - name: Run one guarded DEMO scan
         env:
           OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
           DEMO_SCHEDULER_ENABLED: ${{ vars.DEMO_SCHEDULER_ENABLED }}
         run: |
           set -euo pipefail
           if [ "${DEMO_SCHEDULER_ENABLED:-false}" != "true" ]; then
-            echo "DEMO scheduler is disabled until the service is deployed and verified."
+            echo "DEMO scheduler is disabled; entry scan will not run."
             exit 0
           fi
           if [ -z "${OAUTH_START_KEY}" ]; then
             echo "::warning::Repository secret OAUTH_START_KEY is not configured."
             exit 0
           fi
-          curl --fail-with-body --silent --show-error --max-time 320 \
+          curl --fail-with-body --silent --show-error --max-time 300 \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
             "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick"

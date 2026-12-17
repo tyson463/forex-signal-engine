@@ -12,9 +12,12 @@ MAJOR_PAIRS = (
     "AUDUSD", "USDCAD", "NZDUSD",
 )
 RESEARCH_CROSS_PAIRS = ("EURJPY", "GBPJPY", "EURGBP", "AUDJPY")
+GOLD_SYMBOL = "XAUUSD"
+EXECUTION_SYMBOLS = MAJOR_PAIRS + (GOLD_SYMBOL,)
 
-# Read-only discovery universe; gold remains research-only and is not FX execution.
-WATCH_SYMBOLS = MAJOR_PAIRS + RESEARCH_CROSS_PAIRS + ("XAUUSD",)
+# Gold is enabled for DEMO candidate evaluation only after broker-specific
+# contract metadata is verified. Research crosses remain read-only.
+WATCH_SYMBOLS = MAJOR_PAIRS + RESEARCH_CROSS_PAIRS + (GOLD_SYMBOL,)
 ANALYSIS_TIMEFRAMES = ("H4", "H1", "M15")
 
 
@@ -26,6 +29,7 @@ class RiskLimits:
     min_reward_risk_ratio: float = 2.00
     max_quote_age_seconds: int = 30
     max_spread_pips: float = 3.0
+    max_spread_to_atr: float = 0.10
 
 
 DEFAULT_RISK_LIMITS = RiskLimits()

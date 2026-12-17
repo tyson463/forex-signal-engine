@@ -2,7 +2,7 @@ name: Forex Signal Engine Tests
 
 on:
   push:
-    branches: [main, feature/demo-account-state]
+    branches: [main, feature/demo-account-state, improve/demo-risk-and-strategy-guardrails]
   pull_request:
     branches: [main]
 

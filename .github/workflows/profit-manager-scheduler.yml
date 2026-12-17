@@ -1,4 +1,4 @@
-name: DEMO Profit Manager Monitor
+name: DEMO Trading and Profit Protection Scheduler
 
 on:
   schedule:
@@ -8,25 +8,26 @@ on:
 permissions:
   contents: read
 
-# Share the same lock as the 15-minute entry scheduler so close decisions
-# cannot race an entry tick.
+# One scheduled workflow serializes both manager and entry operations.
+# This avoids two independent cron streams replacing each other's pending run.
 concurrency:
   group: forex-demo-trading-scheduler
   cancel-in-progress: false
 
 jobs:
-  profit-manager:
+  guarded-demo-cycle:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
-      - name: Run guarded DEMO profit-manager check only
+      - name: Protect existing positions, then scan on 15-minute boundaries
         env:
           OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
           DEMO_SCHEDULER_ENABLED: ${{ vars.DEMO_SCHEDULER_ENABLED }}
+        shell: bash
         run: |
           set -euo pipefail
           if [ "${DEMO_SCHEDULER_ENABLED:-false}" != "true" ]; then
-            echo "DEMO scheduler is disabled; profit manager will not run."
+            echo "DEMO scheduler is disabled; no broker request will be made."
             exit 0
           fi
           if [ -z "${OAUTH_START_KEY}" ]; then
@@ -34,20 +35,26 @@ jobs:
             exit 0
           fi
 
-          response_file="$(mktemp)"
-          http_code="$(curl --silent --show-error --max-time 240 \
-            --output "$response_file" --write-out "%{http_code}" \
+          manager_response="$(mktemp)"
+          manager_code="$(curl --silent --show-error --max-time 120 \
+            --output "$manager_response" --write-out "%{http_code}" \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
             "https://forex-signal-engine-v2.onrender.com/ctrader/profit-manager-tick")"
-
-          if [ "$http_code" = "404" ]; then
-            echo "The dedicated manager endpoint is not deployed yet; safely skipping."
-            exit 0
-          fi
-          if [ "$http_code" != "200" ]; then
-            cat "$response_file"
-            echo "Profit-manager check failed with HTTP $http_code."
+          cat "$manager_response"
+          if [ "$manager_code" != "200" ]; then
+            echo "Profit manager failed with HTTP $manager_code; entry scan is blocked."
             exit 1
           fi
-          cat "$response_file"
+
+          minute="$(date -u +%M)"
+          # Allow a few minutes of GitHub schedule delay after each 15-minute boundary.
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] || (( 10#$minute % 15 < 5 )); then
+            echo "Running the entry scan after the protective manager check."
+            curl --fail-with-body --silent --show-error --max-time 240 \
+              --request POST \
+              --header "X-Start-Key: ${OAUTH_START_KEY}" \
+              "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick"
+          else
+            echo "Manager-only cycle at UTC minute $minute; next entry scan remains on a 15-minute boundary."
+          fi

@@ -9,7 +9,7 @@ def fixtures():
         "H1": {"ema50": 1.11, "ema200": 1.10, "last_timestamp": 200},
         "M15": {
             "ema50": 1.11, "ema200": 1.10, "rsi14": 60,
-            "atr14": 0.002, "last_close": 1.1000,
+            "atr14": 0.002, "last_close": 1.1120,
             "market_structure": {"direction": "BULLISH", "previous_high": 1.115, "previous_low": 1.085, "recent_high": 1.12, "recent_low": 1.09},
             "feature_version": "ohlc-features-0.1", "last_timestamp": 300,
         },
@@ -18,7 +18,7 @@ def fixtures():
         "mode": "DEMO", "account_id": 99,
         "prices": [{
             "symbol": "EURUSD", "status": "available",
-            "bid": 1.1000, "ask": 1.1001, "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000,
+            "bid": 1.1119, "ask": 1.1120, "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000,
         }],
     }
     contract = {
@@ -140,7 +140,10 @@ def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
     })
     conversion.update({"source_asset_id": 3, "deposit_asset_id": 3, "conversion_rate": 1.0, "same_currency": True})
     account.update({"deposit_asset_id": 3})
+    features["H4"].update({"ema50": 150.0, "ema200": 149.9})
+    features["H1"].update({"ema50": 150.0, "ema200": 149.9})
     features["M15"].update({
+        "ema50": 150.0, "ema200": 149.9,
         "atr14": 0.2, "last_close": 150.0,
         "market_structure": {"direction": "BULLISH", "previous_high": 150.3, "previous_low": 149.5, "recent_high": 150.4, "recent_low": 149.6},
     })
@@ -183,3 +186,56 @@ def test_candidate_engine_rejects_conversion_quotes_that_age_during_pipeline():
             conversion_snapshot=conversion, account_state=account,
             now_timestamp=1000,
         )
+
+
+
+def test_candidate_engine_blocks_when_no_independent_strategy_confirms_direction():
+    features, quote, contract, conversion, account = fixtures()
+    features["M15"]["market_structure"]["direction"] = "RANGE"
+    result = build_demo_candidate(
+        symbol="EURUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1000,
+    )
+    assert result["candidate"] is False
+    assert result["signal"] == "WAIT"
+    assert result["strategy_gate"]["passed"] is False
+    assert result["orders_submitted"] is False
+
+
+def test_candidate_engine_builds_gold_demo_candidate_with_broker_contract_metadata():
+    features, quote, contract, conversion, account = fixtures()
+    features["H4"].update({"ema50": 2001.0, "ema200": 2000.0})
+    features["H1"].update({"ema50": 2001.0, "ema200": 2000.0})
+    features["M15"].update({
+        "ema50": 2001.0, "ema200": 2000.0, "rsi14": 60,
+        "atr14": 4.0, "last_close": 2001.0,
+        "market_structure": {
+            "direction": "BULLISH", "previous_high": 2005.0,
+            "previous_low": 1980.0, "recent_high": 2008.0,
+            "recent_low": 1990.0,
+        },
+    })
+    contract["contract"].update({
+        "symbol_id": 99, "symbol_name": "XAUUSD", "digits": 2,
+        "pip_position": 2, "lot_size": 10000, "measurement_units": "OZ",
+        "min_volume": 100, "max_volume": 10_000_000, "step_volume": 100,
+    })
+    quote["prices"][0].update({
+        "symbol": "XAUUSD", "bid": 2000.0, "ask": 2000.2,
+        "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000,
+        "ask_timestamp": 1_000_000,
+    })
+    result = build_demo_candidate(
+        symbol="XAUUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1000,
+    )
+    assert result["candidate"] is True
+    assert result["symbol"] == "XAUUSD"
+    assert result["instrument_type"] == "METAL_CFD"
+    assert result["spread_to_atr"] == pytest.approx(0.05)
+    assert result["orders_submitted"] is False
+    assert result["estimated_stop_loss"] <= result["risk_budget"]

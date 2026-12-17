@@ -50,7 +50,7 @@ def test_mtf_confluence_and_risk_must_both_approve():
     )
     assert decision.signal == "BUY"
     assert decision.approved
-    assert decision.strategy_version == "mtf-confluence-0.1"
+    assert decision.strategy_version == "mtf-confluence-0.2"
 
 
 def test_mtf_direction_mismatch_and_low_score_are_rejected():

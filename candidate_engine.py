@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 from math import isfinite
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 
-from config import DEFAULT_RISK_LIMITS, MAJOR_PAIRS
-from demo_risk import DemoRiskError, size_verified_demo_fx_trade
+from config import DEFAULT_RISK_LIMITS, EXECUTION_SYMBOLS, GOLD_SYMBOL
+from demo_risk import DemoRiskError, size_verified_demo_trade
 from multi_timeframe import score_multi_timeframe_setup
 from strategy_lab import evaluate_strategy_set
 from order_ledger import make_signal_key, make_client_order_id
@@ -21,8 +21,8 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
                           now_timestamp=None, risk_pct=0.5):
     """Create a fully sized but NOT submitted DEMO candidate."""
     wanted = "".join(ch for ch in str(symbol).upper() if ch.isalpha())
-    if wanted not in MAJOR_PAIRS:
-        raise CandidateError("Only configured major FX pairs are supported.")
+    if wanted not in EXECUTION_SYMBOLS:
+        raise CandidateError("Only configured FX majors and the gold symbol are supported.")
     if not isinstance(contract_response, dict) or contract_response.get("mode") != "DEMO":
         raise CandidateError("Verified DEMO broker contract is required.")
     contract = contract_response.get("contract")
@@ -85,13 +85,21 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
     strategy_research = evaluate_strategy_set(
         features_by_timeframe, spread_price=bid_ask_spread,
     )
-    if not analysis["ready_for_risk_review"] or analysis["direction"] not in {"BUY", "SELL"}:
+    strategy_signal = strategy_research.get("selected_signal")
+    if (not analysis["ready_for_risk_review"]
+            or analysis["direction"] not in {"BUY", "SELL"}
+            or strategy_signal != analysis["direction"]):
         return {
             "mode": "DEMO", "orders_submitted": False,
             "candidate": False, "signal": "WAIT",
             "score": analysis["score"], "classification": analysis["classification"],
             "reasons": analysis["reasons"],
             "strategy_research": strategy_research,
+            "strategy_gate": {
+                "required_direction": analysis["direction"],
+                "selected_direction": strategy_signal,
+                "passed": strategy_signal == analysis["direction"],
+            },
         }
     if any(position.get("symbol_id") == contract.get("symbol_id")
            for position in account_state.get("open_positions", [])):
@@ -127,12 +135,13 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         take = float((raw_take / price_step).to_integral_value(rounding=ROUND_FLOOR) * price_step)
 
     try:
-        sizing = size_verified_demo_fx_trade(
+        spread_to_atr = (ask - bid) / atr if wanted == GOLD_SYMBOL else None
+        sizing = size_verified_demo_trade(
             contract=contract, conversion_snapshot=conversion_snapshot,
             account_state=account_state, side=analysis["direction"],
             entry=entry, stop_loss=stop, take_profit=take,
             bid=bid, ask=ask, quote_age_seconds=age,
-            spread_pips=spread_pips, risk_pct=risk_pct,
+            spread_pips=spread_pips, spread_to_atr=spread_to_atr, risk_pct=risk_pct,
         )
     except DemoRiskError as exc:
         raise CandidateError(str(exc)) from exc
@@ -167,6 +176,7 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         "bid_age_seconds": bid_age,
         "ask_age_seconds": ask_age,
         "spread_pips": spread_pips,
+        "spread_to_atr": spread_to_atr,
         "reasons": analysis["reasons"],
         "strategy_research": strategy_research,
         "orders_submitted": False,

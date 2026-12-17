@@ -1,4 +1,4 @@
-from profit_exit_manager import choose_weaker_position
+from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 
 
 def snapshot(combined=8.0):
@@ -208,3 +208,155 @@ def test_any_profit_peak_is_remembered_but_minor_retracement_is_not_closed():
     samples = {89:[(400000,0.19),(520000,0.19)]}
     result = choose_weaker_position(data,samples,530000,{89:0.20})
     assert result["action"] == "HOLD"
+
+
+
+def test_losing_position_that_fails_to_recover_after_15_minutes_exits():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-1.2,
+            "open_positions":[{"position_id":90,"net_unrealized_pnl":-1.2,"open_timestamp_ms":1000}]}
+    samples = {90:[(1000,-0.8),(901000,-1.2)]}
+    result = choose_weaker_position(data,samples,902000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 90
+    assert result["exit_trigger"] == "LOSS_NOT_RECOVERING"
+    assert round(result["loss_recovery"], 6) == -0.4
+
+
+def test_losing_position_is_not_closed_by_loss_stagnation_if_it_is_recovering():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.8,
+            "open_positions":[{"position_id":91,"net_unrealized_pnl":-0.8,"open_timestamp_ms":1000}]}
+    samples = {91:[(1000,-2.0),(901000,-0.8)]}
+    result = choose_weaker_position(data,samples,902000)
+    assert result["action"] == "HOLD"
+
+
+def test_loss_stagnation_requires_a_full_history_window():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-1.0,
+            "open_positions":[{"position_id":92,"net_unrealized_pnl":-1.0,"open_timestamp_ms":1000}]}
+    samples = {92:[(400000,-0.8),(800000,-1.0)]}
+    result = choose_weaker_position(data,samples,801000)
+    assert result["action"] == "HOLD"
+
+
+def test_loss_recovery_threshold_scales_down_for_a_small_account():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.78,
+            "balance":5.0,
+            "open_positions":[{"position_id":93,"net_unrealized_pnl":-0.78,"open_timestamp_ms":1000}]}
+    samples = {93:[(1000,-0.8),(901000,-0.78)]}
+    result = choose_weaker_position(data,samples,902000)
+    assert result["action"] == "HOLD"
+
+
+def test_loss_recovery_threshold_remains_bounded_for_larger_account():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.78,
+            "balance":1000.0,
+            "open_positions":[{"position_id":94,"net_unrealized_pnl":-0.78,"open_timestamp_ms":1000}]}
+    samples = {94:[(1000,-0.8),(901000,-0.78)]}
+    result = choose_weaker_position(data,samples,902000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["min_forward_progress"] == 0.5
+
+
+
+def test_recent_reversal_is_not_hidden_by_an_old_recovery_baseline():
+    data = {
+        "mode": "DEMO", "open_positions_count": 1, "net_unrealized_pnl": 0.9,
+        "open_positions": [
+            {"position_id": 95, "net_unrealized_pnl": 0.9, "open_timestamp_ms": 1_000}
+        ],
+    }
+    # The old baseline makes the whole-window average look positive, but the
+    # most recent confirmed 2-minute interval is deteriorating.
+    samples = {95: [(1_000, -2.0), (120_000, 1.0), (240_000, 0.9)]}
+    result = choose_weaker_position(data, samples, 241_000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 95
+    assert result["exit_trigger"] == "SUSTAINED_ADVERSE_MOVEMENT"
+
+
+
+def test_fresh_exit_recheck_holds_if_adverse_trade_has_recovered_meaningfully():
+    decision = {
+        "exit_trigger": "SUSTAINED_ADVERSE_MOVEMENT",
+        "target_pnl": -1.0,
+        "recheck_baseline_pnl": -1.0,
+        "min_forward_progress": 0.10,
+    }
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=-0.8, fresh_combined_pnl=-0.8,
+    )
+
+
+def test_fresh_exit_recheck_allows_adverse_close_if_no_meaningful_recovery():
+    decision = {
+        "exit_trigger": "SUSTAINED_ADVERSE_MOVEMENT",
+        "target_pnl": -1.0,
+        "recheck_baseline_pnl": -1.0,
+        "min_forward_progress": 0.10,
+    }
+    assert fresh_exit_still_valid(
+        decision, fresh_target_pnl=-1.05, fresh_combined_pnl=-1.05,
+    )
+
+
+def test_fresh_exit_recheck_holds_profit_exit_if_trade_rebounds_above_floor():
+    decision = {
+        "exit_trigger": "EARLY_PROFIT_PROTECTION",
+        "profit_protection_threshold": 1.30,
+    }
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=1.40, fresh_combined_pnl=1.40,
+    )
+    assert fresh_exit_still_valid(
+        decision, fresh_target_pnl=1.20, fresh_combined_pnl=1.20,
+    )
+
+
+def test_fresh_exit_recheck_requires_loss_to_remain_negative_and_not_recovered():
+    decision = {
+        "exit_trigger": "LOSS_NOT_RECOVERING",
+        "loss_baseline_pnl": -1.0,
+        "min_forward_progress": 0.10,
+    }
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=-0.8, fresh_combined_pnl=-0.8,
+    )
+    assert fresh_exit_still_valid(
+        decision, fresh_target_pnl=-1.2, fresh_combined_pnl=-1.2,
+    )
+
+
+
+def test_fresh_exit_recheck_holds_when_adverse_trade_recovers_from_original_baseline():
+    decision = {
+        "exit_trigger": "SUSTAINED_ADVERSE_MOVEMENT",
+        "target_pnl": -1.2,
+        "recheck_baseline_pnl": -1.0,
+        "min_forward_progress": 0.10,
+    }
+    # It remains below the old decision PnL only by a tiny amount, but has
+    # recovered materially above the original adverse-movement baseline.
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=-0.8, fresh_combined_pnl=-0.8,
+    )
+
+
+def test_fresh_exit_recheck_requires_original_baseline_for_adverse_triggers():
+    decision = {
+        "exit_trigger": "SUSTAINED_ADVERSE_MOVEMENT",
+        "target_pnl": -1.0,
+        "min_forward_progress": 0.10,
+    }
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=-1.2, fresh_combined_pnl=-1.2,
+    )
+
+
+def test_fresh_exit_recheck_respects_combined_profit_floor():
+    decision = {"exit_trigger": "COMBINED_PROFIT_TARGET"}
+    assert fresh_exit_still_valid(
+        decision, fresh_target_pnl=1.0, fresh_combined_pnl=7.0,
+    )
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=1.0, fresh_combined_pnl=6.99,
+    )

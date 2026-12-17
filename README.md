@@ -28,7 +28,8 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 
 ## Locked V1 operating profile
 
-- Seven major pairs: EURUSD, GBPUSD, USDJPY, USDCHF, AUDUSD, USDCAD, NZDUSD.
+- Seven major FX pairs plus XAUUSD (Gold) as a broker-verified DEMO-only pilot.
+- Gold uses its broker-returned `lotSize` and `measurementUnits`, the account-currency conversion chain, and a spread-to-ATR ceiling of 0.10; no Gold candidate can be sized if those contract fields are absent.
 - Analysis timeframes: H4, H1 and M15.
 - Maximum risk per trade: 0.5% of equity.
 - Daily loss circuit breaker: 1.5%.
@@ -52,7 +53,7 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 - Uses the official cTrader Open API OAuth flow and the dedicated demo endpoint; the account owner must approve the application and grant trading scope.
 - OAuth tokens must be provided and stored only in deployment secrets; never commit tokens or client secrets.
 - The adapter must verify the returned account is demo (`isLive == false`) before account authorisation or any order request. Account selection requires one explicit account ID and an explicitly present `isLive` field; missing or ambiguous identity fails closed.
-- The cTrader foundation includes OAuth helpers, official-SDK request builders, granted-account listing, and a protected read-only `/ctrader/symbols?account_id=<DEMO_ACCOUNT_ID>` endpoint. That endpoint re-verifies the selected account is explicitly DEMO, authenticates the account, and returns broker symbol IDs for the seven configured major pairs. It does not retrieve quotes or submit orders. Demo order execution remains disabled until price-data freshness, symbol metadata, position reconciliation, and risk checks are implemented and tested.
+- The cTrader foundation includes OAuth helpers, official-SDK request builders, granted-account listing, and a protected read-only `/ctrader/symbols?account_id=<DEMO_ACCOUNT_ID>` endpoint. That endpoint re-verifies the selected account is explicitly DEMO, authenticates the account, and returns broker symbol IDs for the configured major FX pairs, research crosses, and a separately identified Gold symbol. It does not submit orders. Gold remains in DEMO evaluation only and is rejected if its broker contract metadata is incomplete. Demo order execution remains disabled until price-data freshness, symbol metadata, position reconciliation, and risk checks are implemented and tested.
 
 ## Not yet implemented or validated
 

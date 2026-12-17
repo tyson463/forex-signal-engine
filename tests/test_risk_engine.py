@@ -74,3 +74,18 @@ def test_reward_to_risk_below_two_is_rejected():
     assert not decision.approved
     assert decision.reward_risk_ratio < 2.0
     assert any("Reward-to-risk" in reason for reason in decision.reasons)
+
+
+def test_gold_spread_is_checked_against_atr():
+    intent, account, quote = valid_inputs()
+    acceptable = validate_trade(
+        replace(intent, symbol="XAUUSD"), account,
+        replace(quote, spread_pips=20.0, spread_to_atr=0.05),
+    )
+    assert acceptable.approved
+    excessive = validate_trade(
+        replace(intent, symbol="XAUUSD"), account,
+        replace(quote, spread_pips=20.0, spread_to_atr=0.11),
+    )
+    assert not excessive.approved
+    assert any("spread-to-ATR" in reason for reason in excessive.reasons)

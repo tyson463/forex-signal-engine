@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 
-from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MAJOR_PAIRS, MODE
+from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MAJOR_PAIRS, GOLD_SYMBOL, MODE
 from position_sizing import (
-    PositionSizingError, calculate_fx_loss_per_protocol_volume_unit,
+    PositionSizingError, calculate_asset_loss_per_protocol_volume_unit,
     calculate_protocol_volume,
 )
 from risk_engine import AccountSnapshot, QuoteSnapshot, TradeIntent, validate_trade
@@ -19,14 +19,15 @@ def _normalise_pair(name):
     return "".join(ch for ch in str(name).upper() if ch.isalpha())
 
 
-def size_verified_demo_fx_trade(*, contract, conversion_snapshot, account_state,
+def size_verified_demo_trade(*, contract, conversion_snapshot, account_state,
                                 side, entry, stop_loss, take_profit,
-                                bid, ask, quote_age_seconds, spread_pips,
+                                bid, ask, quote_age_seconds, spread_pips, spread_to_atr=None,
                                 risk_pct=0.5):
     """Return a broker-valid volume only when every DEMO risk input is verified.
 
-    This function sizes but does not submit an order. It is restricted to the
-    configured major FX pairs; CFDs and non-FX instruments are rejected.
+    This function sizes but does not submit an order. FX majors use the FX-pip
+    spread gate; XAUUSD requires broker lotSize/measurementUnits and an ATR-
+    normalised spread gate. Other CFDs and non-FX instruments are rejected.
     """
     if MODE != "DEMO" or LIVE_TRADING_ENABLED:
         raise DemoRiskError("Only DEMO mode with live trading disabled is permitted.")
@@ -62,8 +63,18 @@ def size_verified_demo_fx_trade(*, contract, conversion_snapshot, account_state,
         raise DemoRiskError("Broker commission or PnL conversion fee is not modeled in stop-loss sizing.")
     pair = _normalise_pair(contract.get("symbol_name", ""))
     allowed = {_normalise_pair(item) for item in MAJOR_PAIRS}
-    if pair not in allowed:
-        raise DemoRiskError("Only configured major FX pairs can be sized by this engine.")
+    is_gold = pair == _normalise_pair(GOLD_SYMBOL)
+    if pair not in allowed and not is_gold:
+        raise DemoRiskError("Only configured FX majors and the explicitly configured gold symbol can be sized.")
+    if is_gold:
+        try:
+            lot_size = int(contract.get("lot_size", 0))
+            measurement_units = str(contract.get("measurement_units") or "").strip()
+        except (TypeError, ValueError):
+            raise DemoRiskError("Gold broker lot size or measurement units are invalid.")
+        accepted_units = {"OZ", "OUNCE", "OUNCES", "TROY OZ", "TROY OUNCE", "TROY OUNCES"}
+        if lot_size <= 0 or measurement_units.upper() not in accepted_units:
+            raise DemoRiskError("Gold sizing requires a positive broker lotSize and ounce-based measurementUnits.")
     if int(contract.get("trading_mode", -1)) != 0:
         raise DemoRiskError("Broker symbol is not in ENABLED trading mode.")
     side = str(side).upper()
@@ -118,12 +129,13 @@ def size_verified_demo_fx_trade(*, contract, conversion_snapshot, account_state,
     quote = QuoteSnapshot(
         bid=float(bid), ask=float(ask),
         age_seconds=float(quote_age_seconds), spread_pips=float(spread_pips),
+        spread_to_atr=float(spread_to_atr) if spread_to_atr is not None else None,
     )
     decision = validate_trade(intent, account, quote)
     if not decision.approved:
         raise DemoRiskError("Risk checks rejected the setup: " + "; ".join(decision.reasons))
 
-    unit_loss = calculate_fx_loss_per_protocol_volume_unit(
+    unit_loss = calculate_asset_loss_per_protocol_volume_unit(
         entry_price=entry, stop_price=stop_loss,
         quote_to_deposit_rate=rate,
     )
@@ -142,6 +154,9 @@ def size_verified_demo_fx_trade(*, contract, conversion_snapshot, account_state,
         "orders_submitted": False,
         "approved_for_sizing": True,
         "symbol": contract["symbol_name"],
+        "instrument_type": "METAL_CFD" if is_gold else "FX",
+        "broker_lot_size_underlying_units": (int(contract["lot_size"]) / 100) if is_gold else None,
+        "measurement_units": contract.get("measurement_units") if is_gold else None,
         "symbol_id": int(contract["symbol_id"]),
         "digits": int(contract["digits"]),
         "pip_position": int(contract["pip_position"]),
@@ -159,3 +174,7 @@ def size_verified_demo_fx_trade(*, contract, conversion_snapshot, account_state,
         "daily_loss_pct": daily_loss,
         "strategy_execution_enabled": False,
     }
+
+
+# Backwards-compatible name for existing FX-only callers and tests.
+size_verified_demo_fx_trade = size_verified_demo_trade

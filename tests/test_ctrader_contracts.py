@@ -19,7 +19,8 @@ def pair():
     full = Proto(
         symbolId=1, digits=5, pipPosition=4,
         minVolume=100, maxVolume=1000000, stepVolume=100,
-        enableShortSelling=True, tradingMode=0,
+        enableShortSelling=True, tradingMode=0, lotSize=10000000,
+        measurementUnits="EUR",
     )
     return light, full
 
@@ -30,6 +31,8 @@ def test_parses_complete_matching_contract_without_claiming_risk_ready():
     assert result["symbol_name"] == "EURUSD"
     assert result["min_volume"] == 100
     assert result["step_volume"] == 100
+    assert result["lot_size"] == 10000000
+    assert result["measurement_units"] == "EUR"
     assert result["risk_sizing_ready"] is False
     assert result["account_currency_loss_per_volume_unit"] is None
 
@@ -82,3 +85,15 @@ def test_parses_precise_broker_commission_and_conversion_fee_metadata():
     assert result["commission_type"] == 1
     assert result["precise_trading_commission_rate"] == 0
     assert result["pnl_conversion_fee_rate"] == 0
+
+
+def test_gold_contract_preserves_broker_lot_size_and_measurement_units():
+    light, full = pair()
+    light.symbolName = "XAUUSD"
+    full.lotSize = 10000
+    full.measurementUnits = "OZ"
+    result = parse_symbol_contract(light, full, expected_symbol_id=1)
+    assert result["symbol_name"] == "XAUUSD"
+    assert result["lot_size"] == 10000
+    assert result["measurement_units"] == "OZ"
+    assert result["risk_sizing_ready"] is False

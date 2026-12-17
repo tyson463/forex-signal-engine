@@ -34,9 +34,9 @@ from order_ledger import (
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
-from config import MAJOR_PAIRS
-from profit_exit_manager import choose_weaker_position
-from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary
+from config import EXECUTION_SYMBOLS
+from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
+from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
@@ -609,24 +609,42 @@ def ctrader_demo_candidate(
                 **common, symbol=symbol, period=timeframe, count=250,
             )
             feature_sets[timeframe] = calculate_features(history_response["candles"])
-        # Fetch both executable and conversion quotes after the slower candle requests.
-        # Conversion quotes must not age while historical data is being downloaded.
-        spot_snapshot = fetch_demo_spot_prices(**common, symbols=(symbol,))
-        conversion = fetch_demo_conversion_quotes(
-            **common,
-            source_asset_id=contract_response["contract"]["quote_asset_id"],
-            deposit_asset_id=account_after["deposit_asset_id"],
-        )
-        candidate_now = datetime.now(timezone.utc)
-        candidate = build_demo_candidate(
-            symbol=symbol,
-            features_by_timeframe=feature_sets,
-            quote_snapshot=spot_snapshot,
-            contract_response=contract_response,
-            conversion_snapshot=conversion,
-            account_state=verified_account,
-            now_timestamp=candidate_now.timestamp(),
-        )
+        # Fetch executable and conversion quotes only after the slower candle
+        # requests. If either quote chain is stale, retry the read-only market
+        # data once; never relax the timestamp limits or reuse stale prices.
+        for quote_attempt in range(2):
+            try:
+                spot_snapshot = fetch_demo_spot_prices(**common, symbols=(symbol,))
+                conversion = fetch_demo_conversion_quotes(
+                    **common,
+                    source_asset_id=contract_response["contract"]["quote_asset_id"],
+                    deposit_asset_id=account_after["deposit_asset_id"],
+                )
+                candidate_now = datetime.now(timezone.utc)
+                candidate = build_demo_candidate(
+                    symbol=symbol,
+                    features_by_timeframe=feature_sets,
+                    quote_snapshot=spot_snapshot,
+                    contract_response=contract_response,
+                    conversion_snapshot=conversion,
+                    account_state=verified_account,
+                    now_timestamp=candidate_now.timestamp(),
+                )
+                break
+            except (CandidateError, CTraderAuthError) as exc:
+                retryable_quote_error = str(exc) in {
+                    "Broker bid or ask quote is stale or timestamp is invalid.",
+                    "A complete broker bid/ask quote is unavailable.",
+                    "Account-currency conversion quotes became stale before evaluation.",
+                    "A conversion quote is stale or has an invalid broker timestamp.",
+                }
+                if quote_attempt == 0 and retryable_quote_error:
+                    logger.warning(
+                        "DEMO candidate quote data was stale for %s; refreshing market data once.",
+                        symbol,
+                    )
+                    continue
+                raise
         # Journal independent strategy signals for DEMO research only. This
         # writes observations, never order intents or broker commands.
         quote_row = next(
@@ -637,12 +655,19 @@ def ctrader_demo_candidate(
         )
         with _connect() as conn:
             ensure_strategy_observation_schema(conn)
+            # Resolve earlier independent strategy signals at executable quote
+            # sides before recording this scan's fresh signals.
+            resolved_outcomes = resolve_strategy_observations(
+                conn, account_id=account_id, symbol=symbol,
+                bid=quote_row["bid"], ask=quote_row["ask"], now=candidate_now,
+            )
             record_strategy_observations(
                 conn, account_id=account_id, symbol=symbol,
                 strategy_research=candidate.get("strategy_research", {}),
                 m15_timestamp=feature_sets["M15"]["last_timestamp"],
                 bid=quote_row["bid"], ask=quote_row["ask"],
                 observed_at=candidate_now,
+                pip_position=int(contract_response["contract"]["pip_position"]),
             )
         return {
             "mode": "DEMO",
@@ -678,7 +703,9 @@ def ctrader_strategy_research_summary(
             "research_only": True,
             "execution_enabled": False,
             "orders_submitted": False,
-            "performance_status": "SIGNALS_ONLY_OUTCOMES_NOT_YET_TRACKED",
+            "performance_status": "FORWARD_MARKOUTS_TRACKED_NET_OF_ENTRY_AND_EXIT_SPREAD",
+            "minimum_sample_warning": "Do not promote a strategy from a small sample; compare all horizons and symbols.",
+            "markout_cost_model": "Executable bid/ask sides include spread; commissions, slippage and swaps are not modelled.",
             "strategies": rows,
         }
     except (RuntimeError, ValueError) as exc:
@@ -1027,6 +1054,12 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             pnl_history[position_id].reverse()
         peak_pnl = {int(position_id): float(value) for position_id, value in peak_rows}
         decision = choose_weaker_position(account_snapshot, pnl_history, manager_now_ms, peak_pnl)
+        logger.info(
+            "DEMO profit manager decision action=%s reason=%s trigger=%s positions=%s combined_pnl=%.4f",
+            decision.get("action"), decision.get("reason"), decision.get("exit_trigger"),
+            account_snapshot.get("open_positions_count"),
+            float(account_snapshot.get("net_unrealized_pnl", 0.0)),
+        )
         if decision.get("action") == "CLOSE_WEAKER":
             by_id = {int(p["position_id"]): p for p in account_snapshot["open_positions"]}
             target = by_id.get(int(decision["position_id"]))
@@ -1049,10 +1082,12 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             fresh_target = fresh_by_id.get(int(decision["position_id"]))
             fresh_keeper = fresh_by_id.get(int(decision["keep_position_id"])) if decision.get("keep_position_id") is not None else None
             combined = float(fresh.get("net_unrealized_pnl", 0))
-            early_exit = decision.get("exit_trigger") == "EARLY_PROFIT_PROTECTION"
             fresh_target_pnl = float((fresh_target or {}).get("net_unrealized_pnl", 0))
-            risk_exit = decision.get("exit_trigger") in ("SUSTAINED_ADVERSE_MOVEMENT", "ONE_HOUR_STAGNATION")
-            profit_gate_failed = False if risk_exit else ((fresh_target_pnl <= 0) if early_exit else combined < 7.0)
+            profit_gate_failed = not fresh_exit_still_valid(
+                decision,
+                fresh_target_pnl=fresh_target_pnl,
+                fresh_combined_pnl=combined,
+            )
             expected_keeper_id = decision.get("keep_position_id")
             keeper_state_invalid = (
                 (expected_keeper_id is None and len(fresh_by_id) != 1)
@@ -1104,6 +1139,11 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     "orders_submitted": False, "retry_allowed": False,
                     "live_trading_enabled": False,
                 }
+            logger.warning(
+                "DEMO profit manager submitting protected close position_id=%s trigger=%s pnl=%.4f",
+                int(fresh_target["position_id"]), decision.get("exit_trigger"),
+                fresh_target_pnl,
+            )
             exit_result = close_demo_position_for_profit(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, account_id=account_id,
@@ -1141,7 +1181,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
 
         # Rotate through one major FX pair per 15-minute tick to stay within provider limits.
         tick_number = int(datetime.now(timezone.utc).timestamp() // 900)
-        symbol = MAJOR_PAIRS[tick_number % len(MAJOR_PAIRS)]
+        symbol = EXECUTION_SYMBOLS[tick_number % len(EXECUTION_SYMBOLS)]
         logger.info("Autonomous DEMO tick evaluating symbol=%s account_classification=DEMO", symbol)
         result = ctrader_execute_demo_candidate(
             account_id=account_id, symbol=symbol, x_start_key=x_start_key,
