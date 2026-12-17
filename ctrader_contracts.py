@@ -31,6 +31,16 @@ def _optional_int(message, field: str):
         raise ContractMetadataError(f"Broker contract field {field} is invalid.") from exc
 
 
+def _optional_string(message, field: str):
+    try:
+        if not message.HasField(field):
+            return None
+        value = str(getattr(message, field) or "").strip()
+        return value or None
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ContractMetadataError(f"Broker contract field {field} is invalid.") from exc
+
+
 def parse_symbol_contract(light_symbol, full_symbol, *, expected_symbol_id: int) -> dict:
     """Validate matching light/full cTrader symbol records and return raw limits.
 
@@ -64,6 +74,8 @@ def parse_symbol_contract(light_symbol, full_symbol, *, expected_symbol_id: int)
     min_commission = _optional_int(full_symbol, "minCommission")
     precise_min_commission = _optional_int(full_symbol, "preciseMinCommission")
     pnl_conversion_fee_rate = _optional_int(full_symbol, "pnlConversionFeeRate")
+    lot_size = _optional_int(full_symbol, "lotSize")
+    measurement_units = _optional_string(full_symbol, "measurementUnits")
 
     if base_asset_id <= 0 or quote_asset_id <= 0 or base_asset_id == quote_asset_id:
         raise ContractMetadataError("Broker base/quote asset metadata is invalid.")
@@ -97,6 +109,8 @@ def parse_symbol_contract(light_symbol, full_symbol, *, expected_symbol_id: int)
         "min_commission": min_commission,
         "precise_min_commission": precise_min_commission,
         "pnl_conversion_fee_rate": pnl_conversion_fee_rate,
+        "lot_size": lot_size,
+        "measurement_units": measurement_units,
         "volume_unit": "ctrader_protocol_cents",
         "account_currency_loss_per_volume_unit": None,
         "risk_sizing_ready": False,
