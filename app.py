@@ -37,6 +37,7 @@ from ctrader_auth import select_demo_account
 from config import EXECUTION_SYMBOLS
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
+from daily_profit_objective import evaluate_daily_profit_objective
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
@@ -488,6 +489,11 @@ def ctrader_demo_daily_loss(
             },
             from_timestamp=from_ms,
             to_timestamp=to_ms,
+        )
+        daily["daily_profit_objective"] = evaluate_daily_profit_objective(
+            daily_net_pnl=daily.get("daily_pnl"),
+            currency=account_after.get("deposit_asset_code"),
+            verified=daily.get("daily_loss_status") == "VERIFIED" and daily.get("risk_ready") is True,
         )
         daily["as_of_utc"] = datetime.now(timezone.utc).isoformat()
         return {"mode": "DEMO", "account_id": account_id, **account_after, **daily, "token_trade_permission_confirmed": history.get("trade_permission_confirmed"), "token_permission_scope": history.get("permission_scope")}
@@ -1229,7 +1235,7 @@ table{width:100%;border-collapse:collapse;min-width:650px}th,td{text-align:left;
 <div id="account" class="panel" hidden><div class="grid">
 <div class="metric">Balance<b id="balance">—</b></div><div class="metric">Equity<b id="equity">—</b></div>
 <div class="metric">Floating P/L<b id="floating">—</b></div><div class="metric">Open positions<b id="count">—</b></div>
-<div class="metric">Today's P/L<b id="daily">—</b></div><div class="metric">Daily loss %<b id="lossPct">—</b></div><div class="metric">Realized P/L<b id="realized">—</b></div><div class="metric">Unrealized P/L<b id="unrealized">—</b></div><div class="metric">Day-start balance<b id="dayStart">—</b></div><div class="metric">Risk verification<b id="riskStatus">NOT ESTABLISHED</b></div><div class="metric">Account mode<b>DEMO</b></div>
+<div class="metric">Today's P/L<b id="daily">—</b></div><div class="metric">Daily minimum target<b id="target">UNVERIFIED</b></div><div class="metric">Daily loss %<b id="lossPct">—</b></div><div class="metric">Realized P/L<b id="realized">—</b></div><div class="metric">Unrealized P/L<b id="unrealized">—</b></div><div class="metric">Day-start balance<b id="dayStart">—</b></div><div class="metric">Risk verification<b id="riskStatus">NOT ESTABLISHED</b></div><div class="metric">Account mode<b>DEMO</b></div>
 </div></div>
 <div class="panel"><h2>Open trades</h2><div class="tablewrap"><table><thead><tr><th>Position</th><th>Symbol ID</th><th>Side</th><th>Volume</th><th>Entry</th><th>Stop loss</th><th>Take profit</th><th>Floating P/L</th></tr></thead><tbody id="positions"><tr><td colspan="8" class="muted">No account data loaded.</td></tr></tbody></table></div></div>
 <div class="panel"><h2>Trade visibility</h2><p id="history" class="muted">Closed-trade history is not yet included in this dashboard. The figures above come directly from the broker's current open-position snapshot.</p><small id="updated"></small></div>
@@ -1248,6 +1254,10 @@ async function load(){
   $("floating").textContent=fmt(data.net_unrealized_pnl);
   $("count").textContent=String(data.open_positions_count);
   $("daily").textContent=data.daily_pnl===null?"Not available":fmt(data.daily_pnl);
+  const target=data.daily_profit_objective||{};
+  $("target").textContent=target.status==="TARGET_MET"?"MET · "+fmt(target.daily_net_pnl)+" "+target.target_currency:
+    target.status==="BELOW_TARGET"?"BELOW · "+fmt(target.remaining_to_target)+" "+target.target_currency+" TO GO":
+    "UNVERIFIED · "+fmt(target.target_amount)+" "+(target.target_currency||"USD")+" TARGET";
   const verified=data.daily_loss_status==="VERIFIED" && data.risk_ready===true && data.history_complete===true;
   $("lossPct").textContent=verified?fmt(data.daily_loss_pct)+"%":"Not verified";
   $("realized").textContent=verified?fmt(data.realized_pnl):"Not verified";
@@ -1307,6 +1317,9 @@ def ctrader_dashboard_data(x_start_key: str | None = Header(default=None)):
             "mode": "DEMO", "read_only": True, "live_trading_enabled": False,
             **snapshot, "as_of_utc": datetime.now(timezone.utc).isoformat(),
             "daily_pnl": None,
+            "daily_profit_objective": evaluate_daily_profit_objective(
+                daily_net_pnl=None, currency=None, verified=False,
+            ),
         }
         try:
             daily = ctrader_demo_daily_loss(account_id=account_id, x_start_key=x_start_key)
@@ -1315,6 +1328,7 @@ def ctrader_dashboard_data(x_start_key: str | None = Header(default=None)):
                     "daily_pnl", "daily_loss_pct", "daily_loss_status", "risk_ready",
                     "day_start_balance", "realized_pnl", "unrealized_pnl",
                     "cashflow_adjustment", "day_start_utc", "history_complete",
+                    "deposit_asset_code", "daily_profit_objective",
                 ):
                     result[field] = daily.get(field)
             else:
