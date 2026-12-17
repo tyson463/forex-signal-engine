@@ -17,13 +17,25 @@ def _money(value, digits):
     return int(value) / (10 ** digits)
 
 
-def summarise_account_state(trader, reconcile, pnl):
+def summarise_account_state(trader, reconcile, pnl, assets=None):
     """Convert broker account, open-position and PnL responses into safe numbers."""
     try:
         account_id = int(trader.ctidTraderAccountId)
         if not trader.HasField("depositAssetId") or int(trader.depositAssetId) <= 0:
             raise CTraderAuthError("Account deposit currency is unavailable.")
         deposit_asset_id = int(trader.depositAssetId)
+        # Resolve the account currency from cTrader's account-scoped asset list.
+        # Never infer currency from the numeric asset ID.
+        deposit_asset_code = None
+        if isinstance(assets, (list, tuple)):
+            matches = [
+                item for item in assets
+                if int(getattr(item, "assetId", 0) or 0) == deposit_asset_id
+            ]
+            if len(matches) == 1:
+                name = str(getattr(matches[0], "name", "") or "").strip().upper()
+                if len(name) == 3 and name.isalpha() and name.isascii():
+                    deposit_asset_code = name
         if int(reconcile.ctidTraderAccountId) != account_id or int(pnl.ctidTraderAccountId) != account_id:
             raise CTraderAuthError("cTrader account-state responses do not match.")
         if not trader.HasField("moneyDigits"):
@@ -71,6 +83,7 @@ def summarise_account_state(trader, reconcile, pnl):
             "mode": "DEMO",
             "account_id": account_id,
             "deposit_asset_id": deposit_asset_id,
+            "deposit_asset_code": deposit_asset_code,
             "money_digits": int(trader.moneyDigits),
             "manager_bonus": _money(trader.managerBonus, int(trader.moneyDigits)) if trader.HasField("managerBonus") else 0.0,
             "ib_bonus": _money(trader.ibBonus, int(trader.moneyDigits)) if trader.HasField("ibBonus") else 0.0,
@@ -126,7 +139,8 @@ def fetch_demo_account_state(
             ProtoOAAccountAuthRes, ProtoOAApplicationAuthRes, ProtoOAErrorRes,
             ProtoOATraderReq, ProtoOATraderRes, ProtoOAReconcileReq,
             ProtoOAReconcileRes, ProtoOAGetPositionUnrealizedPnLReq,
-            ProtoOAGetPositionUnrealizedPnLRes,
+            ProtoOAGetPositionUnrealizedPnLRes, ProtoOAAssetListReq,
+            ProtoOAAssetListRes,
         )
         client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
 
@@ -172,8 +186,10 @@ def fetch_demo_account_state(
                     reconcile_req.ctidTraderAccountId = account_id
                     pnl_req = ProtoOAGetPositionUnrealizedPnLReq()
                     pnl_req.ctidTraderAccountId = account_id
+                    assets_req = ProtoOAAssetListReq()
+                    assets_req.ctidTraderAccountId = account_id
                     stage["value"] = "snapshot"
-                    for request in (trader_req, reconcile_req, pnl_req):
+                    for request in (trader_req, reconcile_req, pnl_req, assets_req):
                         client.send(request).addErrback(on_error)
                     return
                 if stage["value"] == "snapshot":
@@ -181,6 +197,7 @@ def fetch_demo_account_state(
                         ProtoOATraderRes().payloadType: "trader",
                         ProtoOAReconcileRes().payloadType: "reconcile",
                         ProtoOAGetPositionUnrealizedPnLRes().payloadType: "pnl",
+                        ProtoOAAssetListRes().payloadType: "assets",
                     }
                     key = expected.get(message.payloadType)
                     if key:
@@ -189,9 +206,10 @@ def fetch_demo_account_state(
                             finish(error=CTraderAuthError("cTrader returned account data for a different account."))
                             return
                         received[key] = response.trader if key == "trader" else response
-                        if len(received) == 3:
+                        if len(received) == 4:
                             finish(value=summarise_account_state(
-                                received["trader"], received["reconcile"], received["pnl"]
+                                received["trader"], received["reconcile"],
+                                received["pnl"], received["assets"].asset,
                             ))
             except CTraderAuthError as exc:
                 finish(error=exc)
