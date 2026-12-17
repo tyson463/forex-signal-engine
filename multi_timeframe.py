@@ -62,25 +62,18 @@ def score_multi_timeframe_setup(features_by_timeframe):
         }
 
     direction = h4_direction
-    if m15_direction != direction:
-        return {
-            "direction": "WAIT",
-            "score": 0,
-            "classification": "REJECT",
-            "ready_for_risk_review": False,
-            "reasons": ["M15 trend conflicts with the aligned H4/H1 direction; countertrend entry blocked."],
-            "timeframes": {"H4": h4_direction, "H1": h1_direction, "M15": m15_direction},
-            "strategy_version": "mtf-confluence-0.2",
-        }
-
+    # M15 EMA disagreement is a scored pullback warning, not an automatic
+    # zero-score veto. A conflicting M15 trend can reach risk review only when
+    # BOTH directional momentum and market structure independently confirm
+    # the aligned H4/H1 direction. The risk engine still performs final checks.
     score = SCORE_WEIGHTS["h4_trend"] + SCORE_WEIGHTS["h1_trend"]
-    reasons = ["H4 and H1 and M15 trends agree on " + direction + "."]
+    reasons = ["H4 and H1 trends agree on " + direction + "."]
 
     if m15_direction == direction:
         score += SCORE_WEIGHTS["m15_trend"]
         reasons.append("M15 EMA50/EMA200 agrees with the higher-timeframe trend.")
     else:
-        reasons.append("M15 EMA trend is not aligned.")
+        reasons.append("M15 EMA trend conflicts; momentum and structure must both confirm before risk review.")
 
     rsi = _valid_number(m15.get("rsi14"), "M15 rsi14")
     momentum_ok = (50.0 < rsi < 70.0) if direction == "BUY" else (30.0 < rsi < 50.0)
@@ -107,11 +100,16 @@ def score_multi_timeframe_setup(features_by_timeframe):
     else:
         classification = "STRONG"
 
+    conflict_confirmed = m15_direction == direction or (
+        momentum_ok and structure == wanted_structure
+    )
+    risk_review_threshold = 70 if m15_direction == direction else 75
+
     return {
         "direction": direction,
         "score": score,
         "classification": classification,
-        "ready_for_risk_review": score >= 70,
+        "ready_for_risk_review": conflict_confirmed and score >= risk_review_threshold,
         "reasons": reasons,
         "timeframes": {"H4": h4_direction, "H1": h1_direction, "M15": m15_direction},
         "strategy_version": "mtf-confluence-0.2",
