@@ -1,4 +1,4 @@
-from profit_exit_manager import choose_weaker_position
+from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 
 
 def snapshot(combined=8.0):
@@ -272,3 +272,63 @@ def test_recent_reversal_is_not_hidden_by_an_old_recovery_baseline():
     assert result["action"] == "CLOSE_WEAKER"
     assert result["position_id"] == 95
     assert result["exit_trigger"] == "SUSTAINED_ADVERSE_MOVEMENT"
+
+
+
+def test_fresh_exit_recheck_holds_if_adverse_trade_has_recovered_meaningfully():
+    decision = {
+        "exit_trigger": "SUSTAINED_ADVERSE_MOVEMENT",
+        "target_pnl": -1.0,
+        "min_forward_progress": 0.10,
+    }
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=-0.8, fresh_combined_pnl=-0.8,
+    )
+
+
+def test_fresh_exit_recheck_allows_adverse_close_if_no_meaningful_recovery():
+    decision = {
+        "exit_trigger": "SUSTAINED_ADVERSE_MOVEMENT",
+        "target_pnl": -1.0,
+        "min_forward_progress": 0.10,
+    }
+    assert fresh_exit_still_valid(
+        decision, fresh_target_pnl=-1.05, fresh_combined_pnl=-1.05,
+    )
+
+
+def test_fresh_exit_recheck_holds_profit_exit_if_trade_rebounds_above_floor():
+    decision = {
+        "exit_trigger": "EARLY_PROFIT_PROTECTION",
+        "profit_protection_threshold": 1.30,
+    }
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=1.40, fresh_combined_pnl=1.40,
+    )
+    assert fresh_exit_still_valid(
+        decision, fresh_target_pnl=1.20, fresh_combined_pnl=1.20,
+    )
+
+
+def test_fresh_exit_recheck_requires_loss_to_remain_negative_and_not_recovered():
+    decision = {
+        "exit_trigger": "LOSS_NOT_RECOVERING",
+        "loss_baseline_pnl": -1.0,
+        "min_forward_progress": 0.10,
+    }
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=-0.8, fresh_combined_pnl=-0.8,
+    )
+    assert fresh_exit_still_valid(
+        decision, fresh_target_pnl=-1.2, fresh_combined_pnl=-1.2,
+    )
+
+
+def test_fresh_exit_recheck_respects_combined_profit_floor():
+    decision = {"exit_trigger": "COMBINED_PROFIT_TARGET"}
+    assert fresh_exit_still_valid(
+        decision, fresh_target_pnl=1.0, fresh_combined_pnl=7.0,
+    )
+    assert not fresh_exit_still_valid(
+        decision, fresh_target_pnl=1.0, fresh_combined_pnl=6.99,
+    )
