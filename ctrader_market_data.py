@@ -11,7 +11,7 @@ from ctrader_session import (
     build_symbols_list_request,
 )
 
-from config import MAJOR_PAIRS, RESEARCH_CROSS_PAIRS, WATCH_SYMBOLS
+from config import MAJOR_PAIRS, RESEARCH_CROSS_PAIRS, WATCH_SYMBOLS, GOLD_SYMBOL
 
 
 def _normalise_symbol_name(value: str) -> str:
@@ -107,6 +107,7 @@ def fetch_demo_symbols(
                     found = {_normalise_symbol_name(item["symbol_name"]) for item in matched}
                     major_found = [item for item in matched if _normalise_symbol_name(item["symbol_name"]) in MAJOR_PAIRS]
                     crosses_found = [item for item in matched if _normalise_symbol_name(item["symbol_name"]) in RESEARCH_CROSS_PAIRS]
+                    gold_found = [item for item in matched if _normalise_symbol_name(item["symbol_name"]) == GOLD_SYMBOL]
                     finish(value={
                         "mode": "DEMO",
                         "account_id": account_id,
@@ -121,6 +122,8 @@ def fetch_demo_symbols(
                         "research_cross_pairs_found": crosses_found,
                         "research_cross_pairs_found_count": len(crosses_found),
                         "research_cross_pairs_missing": [pair for pair in RESEARCH_CROSS_PAIRS if pair not in found],
+                        "gold_found": gold_found,
+                        "gold_available": bool(gold_found),
                     })
             except Exception:
                 finish(error=CTraderAuthError("cTrader returned an unreadable symbol-list response."))
