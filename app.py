@@ -609,24 +609,40 @@ def ctrader_demo_candidate(
                 **common, symbol=symbol, period=timeframe, count=250,
             )
             feature_sets[timeframe] = calculate_features(history_response["candles"])
-        # Fetch both executable and conversion quotes after the slower candle requests.
-        # Conversion quotes must not age while historical data is being downloaded.
-        spot_snapshot = fetch_demo_spot_prices(**common, symbols=(symbol,))
-        conversion = fetch_demo_conversion_quotes(
-            **common,
-            source_asset_id=contract_response["contract"]["quote_asset_id"],
-            deposit_asset_id=account_after["deposit_asset_id"],
-        )
-        candidate_now = datetime.now(timezone.utc)
-        candidate = build_demo_candidate(
-            symbol=symbol,
-            features_by_timeframe=feature_sets,
-            quote_snapshot=spot_snapshot,
-            contract_response=contract_response,
-            conversion_snapshot=conversion,
-            account_state=verified_account,
-            now_timestamp=candidate_now.timestamp(),
-        )
+        # Fetch executable and conversion quotes only after the slower candle
+        # requests. If either quote chain is stale, retry the read-only market
+        # data once; never relax the timestamp limits or reuse stale prices.
+        for quote_attempt in range(2):
+            spot_snapshot = fetch_demo_spot_prices(**common, symbols=(symbol,))
+            conversion = fetch_demo_conversion_quotes(
+                **common,
+                source_asset_id=contract_response["contract"]["quote_asset_id"],
+                deposit_asset_id=account_after["deposit_asset_id"],
+            )
+            candidate_now = datetime.now(timezone.utc)
+            try:
+                candidate = build_demo_candidate(
+                    symbol=symbol,
+                    features_by_timeframe=feature_sets,
+                    quote_snapshot=spot_snapshot,
+                    contract_response=contract_response,
+                    conversion_snapshot=conversion,
+                    account_state=verified_account,
+                    now_timestamp=candidate_now.timestamp(),
+                )
+                break
+            except CandidateError as exc:
+                retryable_quote_error = str(exc) in {
+                    "Broker bid or ask quote is stale or timestamp is invalid.",
+                    "Account-currency conversion quotes became stale before evaluation.",
+                }
+                if quote_attempt == 0 and retryable_quote_error:
+                    logger.warning(
+                        "DEMO candidate quote data was stale for %s; refreshing market data once.",
+                        symbol,
+                    )
+                    continue
+                raise
         # Journal independent strategy signals for DEMO research only. This
         # writes observations, never order intents or broker commands.
         quote_row = next(
