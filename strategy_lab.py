@@ -1,0 +1,99 @@
+"""Independent, explainable strategy research signals.
+
+These signals are diagnostics only: they do not size, approve, or submit orders.
+They deliberately reject setups when estimated spread consumes too much ATR.
+"""
+from math import isfinite
+
+
+STRATEGY_LAB_VERSION = "strategy-lab-0.1"
+MAX_SPREAD_TO_ATR = 0.10
+
+
+def _finite(value, name):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+        raise ValueError(f"{name} must be a finite number.")
+    return float(value)
+
+
+def evaluate_strategy_set(features_by_timeframe, *, spread_price):
+    """Evaluate trend, breakout and range hypotheses from completed-bar features."""
+    if not isinstance(features_by_timeframe, dict):
+        raise ValueError("features_by_timeframe must be a mapping.")
+    if any(frame not in features_by_timeframe for frame in ("H4", "H1", "M15")):
+        raise ValueError("H4, H1 and M15 features are required.")
+    h4, h1, m15 = (features_by_timeframe[key] for key in ("H4", "H1", "M15"))
+    if not all(isinstance(row, dict) for row in (h4, h1, m15)):
+        raise ValueError("Each timeframe must contain a feature mapping.")
+
+    spread = _finite(spread_price, "spread_price")
+    atr = _finite(m15.get("atr14"), "M15 atr14")
+    if spread < 0 or atr <= 0:
+        raise ValueError("Spread must be non-negative and M15 ATR must be positive.")
+    cost_ratio = spread / atr
+    cost_ok = cost_ratio <= MAX_SPREAD_TO_ATR
+
+    def trend(row):
+        fast = _finite(row.get("ema50"), "ema50")
+        slow = _finite(row.get("ema200"), "ema200")
+        return "BUY" if fast > slow else "SELL" if fast < slow else "WAIT"
+
+    h4_dir, h1_dir, m15_dir = trend(h4), trend(h1), trend(m15)
+    rsi = _finite(m15.get("rsi14"), "M15 rsi14")
+    structure = m15.get("market_structure")
+    if not isinstance(structure, dict):
+        raise ValueError("M15 market structure is required.")
+    structure_dir = structure.get("direction")
+
+    results = {}
+    aligned = h4_dir == h1_dir and h4_dir in {"BUY", "SELL"}
+    momentum_ok = (52 <= rsi <= 68) if h4_dir == "BUY" else (32 <= rsi <= 48)
+    wanted_structure = "BULLISH" if h4_dir == "BUY" else "BEARISH"
+    trend_signal = h4_dir if aligned and m15_dir == h4_dir and momentum_ok and structure_dir == wanted_structure and cost_ok else "WAIT"
+    results["trend_continuation"] = {
+        "signal": trend_signal,
+        "reason": "Aligned H4/H1/M15 trend, directional RSI and structure; costs pass."
+        if trend_signal != "WAIT" else "Trend, momentum, structure or cost filter did not align.",
+    }
+
+    previous_high = _finite(structure.get("previous_high"), "previous_high")
+    previous_low = _finite(structure.get("previous_low"), "previous_low")
+    close = _finite(m15.get("last_close"), "last_close")
+    breakout_signal = "BUY" if close > previous_high and h4_dir == h1_dir == "BUY" else (
+        "SELL" if close < previous_low and h4_dir == h1_dir == "SELL" else "WAIT"
+    )
+    if not cost_ok:
+        breakout_signal = "WAIT"
+    results["breakout"] = {
+        "signal": breakout_signal,
+        "reason": "Completed M15 close broke prior structure in the H4/H1 direction."
+        if breakout_signal != "WAIT" else "No confirmed aligned close beyond prior structure or costs too high.",
+    }
+
+    near_low = close <= previous_low + 0.20 * atr
+    near_high = close >= previous_high - 0.20 * atr
+    range_signal = "BUY" if structure_dir == "RANGE" and rsi <= 35 and near_low else (
+        "SELL" if structure_dir == "RANGE" and rsi >= 65 and near_high else "WAIT"
+    )
+    if not cost_ok:
+        range_signal = "WAIT"
+    results["range_reversion"] = {
+        "signal": range_signal,
+        "reason": "Range structure, stretched RSI and price near range boundary."
+        if range_signal != "WAIT" else "Range boundary/reversal conditions or cost filter not met.",
+    }
+
+    active = [name for name, item in results.items() if item["signal"] in {"BUY", "SELL"}]
+    directions = {results[name]["signal"] for name in active}
+    selected = next(iter(directions)) if len(active) == 1 else "WAIT"
+    return {
+        "strategy_lab_version": STRATEGY_LAB_VERSION,
+        "signals": results,
+        "selected_signal": selected,
+        "active_strategies": active,
+        "spread_to_atr": round(cost_ratio, 6),
+        "cost_filter_passed": cost_ok,
+        "research_only": True,
+        "orders_submitted": False,
+        "execution_enabled": False,
+    }
