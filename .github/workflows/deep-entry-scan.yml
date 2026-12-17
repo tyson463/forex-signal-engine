@@ -8,8 +8,7 @@ on:
 permissions:
   contents: read
 
-# Shared with the five-minute profit manager workflow. This serializes
-# protective management and entry scans across both workflows.
+# One serialized five-minute workflow runs profit protection before any entry scan.
 concurrency:
   group: forex-demo-trading-scheduler
   cancel-in-progress: false
@@ -26,7 +25,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "Deep scan scheduler started at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+          echo "Unified DEMO scheduler started at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
           if [ "${DEMO_SCHEDULER_ENABLED:-false}" != "true" ]; then
             echo "::error::DEMO_SCHEDULER_ENABLED is not true; scan did not run."
             exit 1
@@ -57,7 +56,7 @@ jobs:
               "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
           fi
 
-          echo "Deep entry scan HTTP status: $scan_code"
+          echo "Protected DEMO tick HTTP status: $scan_code"
           cat "$scan_response"
           if [ "$scan_code" != "200" ]; then
             echo "Deep entry scan returned HTTP $scan_code; no further retry."
@@ -71,7 +70,9 @@ jobs:
             .mode == "DEMO"
             and .live_trading_enabled == false
             and .status != "DISABLED"
-            and (.symbol_scanned | type == "string")
+            and ((.symbol_scanned | type == "string")
+                 or (.profit_manager | type == "object")
+                 or (.decision | type == "object"))
           ' "$scan_response" >/dev/null; then
             echo "::error::Engine response did not confirm an active DEMO symbol scan."
             exit 1
