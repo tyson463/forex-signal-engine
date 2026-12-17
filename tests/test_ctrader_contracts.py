@@ -85,3 +85,15 @@ def test_parses_precise_broker_commission_and_conversion_fee_metadata():
     assert result["commission_type"] == 1
     assert result["precise_trading_commission_rate"] == 0
     assert result["pnl_conversion_fee_rate"] == 0
+
+
+def test_gold_contract_preserves_broker_lot_size_and_measurement_units():
+    light, full = pair()
+    light.symbolName = "XAUUSD"
+    full.lotSize = 10000
+    full.measurementUnits = "OZ"
+    result = parse_symbol_contract(light, full, expected_symbol_id=1)
+    assert result["symbol_name"] == "XAUUSD"
+    assert result["lot_size"] == 10000
+    assert result["measurement_units"] == "OZ"
+    assert result["risk_sizing_ready"] is False
