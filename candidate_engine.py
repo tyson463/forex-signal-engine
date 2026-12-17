@@ -8,6 +8,7 @@ from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 from config import DEFAULT_RISK_LIMITS, MAJOR_PAIRS
 from demo_risk import DemoRiskError, size_verified_demo_fx_trade
 from multi_timeframe import score_multi_timeframe_setup
+from strategy_lab import evaluate_strategy_set
 from order_ledger import make_signal_key, make_client_order_id
 
 
@@ -80,12 +81,17 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         if elapsed < 0 or max_side_age + elapsed > DEFAULT_RISK_LIMITS.max_quote_age_seconds:
             raise CandidateError("Account-currency conversion quotes became stale before evaluation.")
     analysis = score_multi_timeframe_setup(features_by_timeframe)
+    bid_ask_spread = ask - bid
+    strategy_research = evaluate_strategy_set(
+        features_by_timeframe, spread_price=bid_ask_spread,
+    )
     if not analysis["ready_for_risk_review"] or analysis["direction"] not in {"BUY", "SELL"}:
         return {
             "mode": "DEMO", "orders_submitted": False,
             "candidate": False, "signal": "WAIT",
             "score": analysis["score"], "classification": analysis["classification"],
             "reasons": analysis["reasons"],
+            "strategy_research": strategy_research,
         }
     if any(position.get("symbol_id") == contract.get("symbol_id")
            for position in account_state.get("open_positions", [])):
@@ -162,5 +168,6 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         "ask_age_seconds": ask_age,
         "spread_pips": spread_pips,
         "reasons": analysis["reasons"],
+        "strategy_research": strategy_research,
         "orders_submitted": False,
     }
