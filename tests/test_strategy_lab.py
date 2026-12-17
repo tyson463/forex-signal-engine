@@ -1,0 +1,62 @@
+import pytest
+
+from strategy_lab import evaluate_strategy_set
+
+
+def feature(fast, slow, rsi, direction, close=1.0, prior_high=1.2, prior_low=0.8):
+    return {
+        "ema50": fast, "ema200": slow, "rsi14": rsi, "atr14": 0.01,
+        "last_close": close,
+        "market_structure": {
+            "direction": direction,
+            "previous_high": prior_high,
+            "previous_low": prior_low,
+        },
+    }
+
+
+def aligned():
+    return {
+        "H4": feature(1.2, 1.1, 58, "BULLISH"),
+        "H1": feature(1.15, 1.1, 57, "BULLISH"),
+        "M15": feature(1.12, 1.1, 60, "BULLISH"),
+    }
+
+
+def test_trend_continuation_is_research_signal_only():
+    result = evaluate_strategy_set(aligned(), spread_price=0.0002)
+    assert result["signals"]["trend_continuation"]["signal"] == "BUY"
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+
+
+def test_spread_cost_filter_blocks_every_strategy():
+    result = evaluate_strategy_set(aligned(), spread_price=0.002)
+    assert result["cost_filter_passed"] is False
+    assert result["selected_signal"] == "WAIT"
+    assert all(item["signal"] == "WAIT" for item in result["signals"].values())
+
+
+def test_breakout_requires_completed_close_beyond_prior_range_and_trend():
+    rows = aligned()
+    rows["M15"] = feature(1.12, 1.1, 62, "BULLISH", close=1.205, prior_high=1.2)
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    assert result["signals"]["breakout"]["signal"] == "BUY"
+
+
+def test_range_strategy_requires_extreme_rsi_near_boundary():
+    rows = {
+        "H4": feature(1.0, 1.0, 50, "RANGE"),
+        "H1": feature(1.0, 1.0, 50, "RANGE"),
+        "M15": feature(1.0, 1.0, 30, "RANGE", close=0.801, prior_high=1.2, prior_low=0.8),
+    }
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    assert result["signals"]["range_reversion"]["signal"] == "BUY"
+
+
+def test_missing_timeframe_and_invalid_cost_are_rejected():
+    with pytest.raises(ValueError, match="H4, H1 and M15"):
+        evaluate_strategy_set({"H4": {}, "H1": {}}, spread_price=0)
+    with pytest.raises(ValueError, match="Spread must be non-negative"):
+        evaluate_strategy_set(aligned(), spread_price=-1)
