@@ -53,6 +53,8 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
         # Resolve the account currency from cTrader's account-scoped asset list.
         # Never infer currency from the numeric asset ID.
         deposit_asset_code = None
+        asset_count = len(assets) if isinstance(assets, (list, tuple)) else 0
+        matches = []
         if isinstance(assets, (list, tuple)):
             matches = [
                 item for item in assets
@@ -60,6 +62,20 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
             ]
             if len(matches) == 1:
                 deposit_asset_code = _asset_currency_code(matches[0])
+        matched_asset_name = (
+            str(getattr(matches[0], "name", "") or "").strip()[:80]
+            if len(matches) == 1 else None
+        )
+        matched_asset_display_name = (
+            (str(getattr(matches[0], "displayName", "") or "").strip()[:80] or None)
+            if len(matches) == 1 else None
+        )
+        logger.info(
+            "DEMO deposit currency lookup asset_count=%d matching_asset_count=%d "
+            "asset_name=%r asset_display_name=%r resolved_code=%s",
+            asset_count, len(matches), matched_asset_name,
+            matched_asset_display_name, deposit_asset_code or "UNRESOLVED",
+        )
         if int(reconcile.ctidTraderAccountId) != account_id or int(pnl.ctidTraderAccountId) != account_id:
             raise CTraderAuthError("cTrader account-state responses do not match.")
         if not trader.HasField("moneyDigits"):
@@ -108,6 +124,13 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
             "account_id": account_id,
             "deposit_asset_id": deposit_asset_id,
             "deposit_asset_code": deposit_asset_code,
+            "deposit_asset_diagnostic": {
+                "asset_count": asset_count,
+                "matching_asset_count": len(matches),
+                "matched_asset_name": matched_asset_name,
+                "matched_asset_display_name": matched_asset_display_name,
+                "resolved": deposit_asset_code is not None,
+            },
             "money_digits": int(trader.moneyDigits),
             "manager_bonus": _money(trader.managerBonus, int(trader.moneyDigits)) if trader.HasField("managerBonus") else 0.0,
             "ib_bonus": _money(trader.ibBonus, int(trader.moneyDigits)) if trader.HasField("ibBonus") else 0.0,
