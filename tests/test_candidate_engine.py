@@ -213,3 +213,24 @@ def test_candidate_engine_blocks_gold_until_broker_ounces_units_are_verified():
             conversion_snapshot=conversion, account_state=account,
             now_timestamp=1000,
         )
+
+
+def test_execution_symbol_rotation_covers_all_configured_fx_majors_in_seven_ticks():
+    from config import EXECUTION_SYMBOLS, execution_symbol_for_tick
+
+    first_cycle = [execution_symbol_for_tick(tick) for tick in range(len(EXECUTION_SYMBOLS))]
+    second_cycle = [
+        execution_symbol_for_tick(tick + len(EXECUTION_SYMBOLS))
+        for tick in range(len(EXECUTION_SYMBOLS))
+    ]
+    assert len(first_cycle) == 7
+    assert set(first_cycle) == set(EXECUTION_SYMBOLS)
+    assert second_cycle == first_cycle
+
+
+@pytest.mark.parametrize("invalid_tick", [-1, True, 1.5, "3"])
+def test_execution_symbol_rotation_rejects_invalid_tick(invalid_tick):
+    from config import execution_symbol_for_tick
+
+    with pytest.raises(ValueError):
+        execution_symbol_for_tick(invalid_tick)
