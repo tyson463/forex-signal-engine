@@ -22,10 +22,10 @@ MAJOR_PAIRS = (
 )
 RESEARCH_CROSS_PAIRS = ("EURJPY", "GBPJPY", "EURGBP", "AUDJPY")
 GOLD_SYMBOL = "XAUUSD"
-EXECUTION_SYMBOLS = MAJOR_PAIRS + (GOLD_SYMBOL,)
+EXECUTION_SYMBOLS = MAJOR_PAIRS
 
-# Gold is enabled for DEMO candidate evaluation only after broker-specific
-# contract metadata is verified. Research crosses remain read-only.
+# Gold remains on the research watchlist but is excluded from automatic execution
+# until the broker's ounces measurement-unit metadata can be verified. Research crosses remain read-only.
 WATCH_SYMBOLS = MAJOR_PAIRS + RESEARCH_CROSS_PAIRS + (GOLD_SYMBOL,)
 ANALYSIS_TIMEFRAMES = ("H4", "H1", "M15")
 
