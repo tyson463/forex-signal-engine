@@ -1266,7 +1266,11 @@ async function load(){
   $("riskStatus").textContent=verified?"VERIFIED · READY":"NOT VERIFIED · RISK BLOCKED";
   const rows=data.open_positions||[];
   $("positions").innerHTML=rows.length?rows.map(p=>'<tr><td>'+esc(p.position_id)+'</td><td>'+esc(p.symbol_id)+'</td><td>'+esc(p.side)+'</td><td>'+esc(p.volume_units)+'</td><td>'+fmt(p.entry_price)+'</td><td>'+fmt(p.stop_loss)+'</td><td>'+fmt(p.take_profit)+'</td><td class="'+(Number(p.net_unrealized_pnl)>=0?"positive":"negative")+'">'+fmt(p.net_unrealized_pnl)+'</td></tr>').join(''):'<tr><td colspan="8">No open positions at the broker right now.</td></tr>';
-  $("history").textContent=verified?"Daily risk figures reconciled from broker history. History complete; risk checks ready.":"Broker confirms "+rows.length+" open position(s), but daily risk is not verified. Risk-dependent actions must remain blocked until reconciliation succeeds.";
+  const currency=data.deposit_asset_code||"UNRESOLVED";
+  const assetDiag=data.deposit_asset_diagnostic||{};
+  const dailyDiag=data.daily_reconciliation_diagnostic||{};
+  const diagnosticText="Deposit currency: "+currency+"; broker asset matches: "+String(assetDiag.matching_asset_count??"unknown")+"/"+String(assetDiag.asset_count??"unknown")+". Daily reconciliation: "+String(dailyDiag.status||data.daily_loss_status||"UNKNOWN")+(dailyDiag.reason? " ("+String(dailyDiag.reason).slice(0,180)+")":"")+".";
+  $("history").textContent=(verified?"Daily risk figures reconciled from broker history. History complete; risk checks ready.":"Broker confirms "+rows.length+" open position(s), but daily risk is not verified. Risk-dependent actions must remain blocked until reconciliation succeeds.")+" "+diagnosticText;
   $("updated").textContent="Broker snapshot: "+new Date(data.as_of_utc).toLocaleString();
   $("status").textContent="Connected · DEMO account verified · read-only snapshot";
  }catch(e){$("status").textContent="Unable to load trades: "+e.message;}
@@ -1318,8 +1322,11 @@ def ctrader_dashboard_data(x_start_key: str | None = Header(default=None)):
             **snapshot, "as_of_utc": datetime.now(timezone.utc).isoformat(),
             "daily_pnl": None,
             "daily_profit_objective": evaluate_daily_profit_objective(
-                daily_net_pnl=None, currency=None, verified=False,
+                daily_net_pnl=None, currency=snapshot.get("deposit_asset_code"), verified=False,
             ),
+            "daily_reconciliation_diagnostic": {
+                "status": "NOT_ATTEMPTED", "reason": "Daily history reconciliation has not completed.",
+            },
         }
         try:
             daily = ctrader_demo_daily_loss(account_id=account_id, x_start_key=x_start_key)
@@ -1331,19 +1338,30 @@ def ctrader_dashboard_data(x_start_key: str | None = Header(default=None)):
                     "deposit_asset_code", "daily_profit_objective",
                 ):
                     result[field] = daily.get(field)
+                result["daily_reconciliation_diagnostic"] = {
+                    "status": "VERIFIED", "reason": None,
+                }
             else:
                 result.update({
                     "daily_loss_status": daily.get("daily_loss_status", "NOT_ESTABLISHED"),
                     "risk_ready": False,
                     "daily_loss_pct": None,
+                    "daily_reconciliation_diagnostic": {
+                        "status": str(daily.get("daily_loss_status", "NOT_ESTABLISHED")),
+                        "reason": "Broker daily history did not pass reconciliation checks.",
+                    },
                 })
-        except HTTPException:
+        except HTTPException as exc:
             result.update({
                 "daily_loss_status": "NOT_ESTABLISHED",
                 "risk_ready": False,
                 "daily_loss_pct": None,
+                "daily_reconciliation_diagnostic": {
+                    "status": "UNAVAILABLE",
+                    "reason": str(exc.detail)[:180],
+                },
             })
-            logger.info("Dashboard daily risk unavailable; open-position snapshot remains valid.")
+            logger.info("Dashboard daily risk unavailable; status=%s; reason=%s", exc.status_code, str(exc.detail)[:180])
         return result
     except HTTPException:
         raise
