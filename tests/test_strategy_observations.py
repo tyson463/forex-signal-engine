@@ -77,7 +77,7 @@ class OutcomeConnection:
     def execute(self, sql, params):
         self.calls.append((sql, params))
         if sql.lstrip().startswith("SELECT id, side"):
-            return OutcomeRows([(1, "BUY", 1.1002), (2, "SELL", 1.1000)])
+            return OutcomeRows([(1, "BUY", 1.1002, 0.0001), (2, "SELL", 1.1000, 0.0001)])
         return OutcomeRows([])
 
 
@@ -145,3 +145,44 @@ def test_strategy_summary_is_split_by_symbol_and_reports_sample_quality():
     assert result[0]["outcomes"]["15m"]["average_spread_adjusted_pips"] == 1.2
     assert result[0]["outcomes"]["15m"]["positive_rate"] == 0.75
     assert result[0]["outcomes"]["15m"]["average_elapsed_seconds"] == 1800.0
+
+
+def test_gold_observations_require_and_store_broker_pip_precision():
+    conn = Connection()
+    with pytest.raises(ValueError, match="broker-reported pip_position"):
+        record_strategy_observations(
+            conn, account_id=7, symbol="XAUUSD", strategy_research=research(),
+            m15_timestamp=1234, bid=2000.0, ask=2000.2,
+        )
+    assert not conn.calls
+    inserted = record_strategy_observations(
+        conn, account_id=7, symbol="XAUUSD", strategy_research=research(),
+        m15_timestamp=1234, bid=2000.0, ask=2000.2, pip_position=2,
+    )
+    assert inserted == 2
+    assert all(call[1][12] == pytest.approx(0.01) for call in conn.calls)
+
+
+def test_gold_markouts_use_the_saved_broker_pip_size():
+    from strategy_observations import resolve_strategy_observations
+
+    class GoldRows:
+        def __init__(self):
+            self.calls = []
+        def execute(self, sql, params):
+            self.calls.append((sql, params))
+            if sql.lstrip().startswith("SELECT id, side"):
+                return OutcomeRows([(1, "BUY", 2000.2, 0.01), (2, "SELL", 2000.0, 0.01)])
+            return OutcomeRows([])
+
+    conn = GoldRows()
+    resolved = resolve_strategy_observations(
+        conn, account_id=7, symbol="XAUUSD", bid=2000.3, ask=2000.1,
+        now=datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc),
+    )
+    assert resolved == {"15m": 2, "1h": 2, "4h": 2}
+    updates = [params[0] for sql, params in conn.calls
+               if sql.lstrip().startswith("UPDATE strategy_observations")
+               and "SET outcome_" in sql and "SET outcome_status" not in sql]
+    assert updates[0] == pytest.approx(10.0)
+    assert updates[1] == pytest.approx(-10.0)
