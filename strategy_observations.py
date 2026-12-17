@@ -1,0 +1,84 @@
+"""Persistent, observation-only journal for independent strategy-lab signals."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+
+def ensure_strategy_observation_schema(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS strategy_observations (
+            id BIGSERIAL PRIMARY KEY,
+            account_id BIGINT NOT NULL,
+            symbol TEXT NOT NULL,
+            strategy_name TEXT NOT NULL,
+            side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+            strategy_lab_version TEXT NOT NULL,
+            signal_bar_timestamp DOUBLE PRECISION NOT NULL,
+            observed_at TIMESTAMPTZ NOT NULL,
+            reference_entry_price DOUBLE PRECISION NOT NULL,
+            bid DOUBLE PRECISION NOT NULL,
+            ask DOUBLE PRECISION NOT NULL,
+            spread_price DOUBLE PRECISION NOT NULL,
+            spread_to_atr DOUBLE PRECISION NOT NULL,
+            outcome_status TEXT NOT NULL DEFAULT 'PENDING'
+                CHECK (outcome_status IN ('PENDING', 'RESOLVED')),
+            UNIQUE (account_id, symbol, strategy_name, signal_bar_timestamp, strategy_lab_version)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS strategy_observations_account_time_idx
+        ON strategy_observations (account_id, observed_at DESC)
+    """)
+
+
+def record_strategy_observations(conn, *, account_id, symbol, strategy_research,
+                                 m15_timestamp, bid, ask, observed_at=None):
+    """Store only actionable research signals; never creates or modifies orders."""
+    if not isinstance(strategy_research, dict) or strategy_research.get("research_only") is not True:
+        raise ValueError("Only explicitly research-only strategy results can be journaled.")
+    if strategy_research.get("execution_enabled") is not False or strategy_research.get("orders_submitted") is not False:
+        raise ValueError("Strategy execution must remain disabled.")
+    bid, ask = float(bid), float(ask)
+    if bid <= 0 or ask < bid:
+        raise ValueError("A valid bid/ask quote is required.")
+    stamp = float(m15_timestamp)
+    spread = ask - bid
+    now = observed_at or datetime.now(timezone.utc)
+    inserted = 0
+    for name, item in strategy_research.get("signals", {}).items():
+        side = item.get("signal")
+        if side not in {"BUY", "SELL"}:
+            continue
+        entry = ask if side == "BUY" else bid
+        result = conn.execute("""
+            INSERT INTO strategy_observations (
+                account_id, symbol, strategy_name, side, strategy_lab_version,
+                signal_bar_timestamp, observed_at, reference_entry_price,
+                bid, ask, spread_price, spread_to_atr
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (account_id, symbol, strategy_name, signal_bar_timestamp, strategy_lab_version)
+            DO NOTHING
+        """, (
+            int(account_id), str(symbol).upper(), name, side,
+            str(strategy_research["strategy_lab_version"]), stamp, now,
+            entry, bid, ask, spread, float(strategy_research["spread_to_atr"]),
+        ))
+        inserted += max(int(getattr(result, "rowcount", 0)), 0)
+    return inserted
+
+
+def get_strategy_observation_summary(conn, *, account_id):
+    rows = conn.execute("""
+        SELECT strategy_name, side, COUNT(*) AS signals,
+               COUNT(*) FILTER (WHERE outcome_status = 'PENDING') AS pending,
+               COUNT(*) FILTER (WHERE outcome_status = 'RESOLVED') AS resolved
+        FROM strategy_observations
+        WHERE account_id = %s
+        GROUP BY strategy_name, side
+        ORDER BY strategy_name, side
+    """, (int(account_id),)).fetchall()
+    return [
+        {"strategy": row[0], "side": row[1], "signals": int(row[2]),
+         "pending": int(row[3]), "resolved": int(row[4])}
+        for row in rows
+    ]
