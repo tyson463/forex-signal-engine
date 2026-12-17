@@ -20,7 +20,7 @@ class Connection:
 
 def research():
     return {
-        "strategy_lab_version": "strategy-lab-0.1",
+        "strategy_lab_version": "strategy-lab-0.2",
         "spread_to_atr": 0.02,
         "signals": {
             "trend_continuation": {"signal": "BUY"},
