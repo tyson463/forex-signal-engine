@@ -42,3 +42,10 @@ class RiskLimits:
 
 
 DEFAULT_RISK_LIMITS = RiskLimits()
+
+
+def execution_symbol_for_tick(tick_number: int) -> str:
+    """Return the deterministic rotating DEMO execution symbol for a 5-minute tick."""
+    if isinstance(tick_number, bool) or not isinstance(tick_number, int) or tick_number < 0:
+        raise ValueError("tick_number must be a non-negative integer")
+    return EXECUTION_SYMBOLS[tick_number % len(EXECUTION_SYMBOLS)]
