@@ -1027,6 +1027,12 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             pnl_history[position_id].reverse()
         peak_pnl = {int(position_id): float(value) for position_id, value in peak_rows}
         decision = choose_weaker_position(account_snapshot, pnl_history, manager_now_ms, peak_pnl)
+        logger.info(
+            "DEMO profit manager decision action=%s reason=%s trigger=%s positions=%s combined_pnl=%.4f",
+            decision.get("action"), decision.get("reason"), decision.get("exit_trigger"),
+            account_snapshot.get("open_positions_count"),
+            float(account_snapshot.get("net_unrealized_pnl", 0.0)),
+        )
         if decision.get("action") == "CLOSE_WEAKER":
             by_id = {int(p["position_id"]): p for p in account_snapshot["open_positions"]}
             target = by_id.get(int(decision["position_id"]))
@@ -1051,7 +1057,10 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             combined = float(fresh.get("net_unrealized_pnl", 0))
             early_exit = decision.get("exit_trigger") == "EARLY_PROFIT_PROTECTION"
             fresh_target_pnl = float((fresh_target or {}).get("net_unrealized_pnl", 0))
-            risk_exit = decision.get("exit_trigger") in ("SUSTAINED_ADVERSE_MOVEMENT", "ONE_HOUR_STAGNATION")
+            risk_exit = decision.get("exit_trigger") in (
+                "SUSTAINED_ADVERSE_MOVEMENT", "ONE_HOUR_STAGNATION",
+                "LOSS_NOT_RECOVERING",
+            )
             profit_gate_failed = False if risk_exit else ((fresh_target_pnl <= 0) if early_exit else combined < 7.0)
             expected_keeper_id = decision.get("keep_position_id")
             keeper_state_invalid = (
@@ -1104,6 +1113,11 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     "orders_submitted": False, "retry_allowed": False,
                     "live_trading_enabled": False,
                 }
+            logger.warning(
+                "DEMO profit manager submitting protected close position_id=%s trigger=%s pnl=%.4f",
+                int(fresh_target["position_id"]), decision.get("exit_trigger"),
+                fresh_target_pnl,
+            )
             exit_result = close_demo_position_for_profit(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, account_id=account_id,
