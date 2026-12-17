@@ -74,12 +74,12 @@ def calculate_protocol_volume(
     )
 
 
-def calculate_fx_loss_per_protocol_volume_unit(*, entry_price, stop_price, quote_to_deposit_rate):
-    """Return deposit-currency loss for one cTrader protocol volume unit.
+def calculate_asset_loss_per_protocol_volume_unit(*, entry_price, stop_price, quote_to_deposit_rate):
+    """Return account-currency stop loss per protocol unit for a verified base asset.
 
-    cTrader FX volume is represented in hundredths of a unit. This helper is
-    deliberately FX-only: it must not be used for CFDs, metals, indices, or
-    symbols whose contract definition is not a standard base/quote FX pair.
+    cTrader protocol volume is expressed in hundredths of the symbol's base
+    asset units. For metals, callers must also validate broker lotSize and
+    measurementUnits before using this coefficient.
     """
     entry = _positive_decimal("entry price", entry_price)
     stop = _positive_decimal("stop price", stop_price)
@@ -87,8 +87,20 @@ def calculate_fx_loss_per_protocol_volume_unit(*, entry_price, stop_price, quote
     price_distance = abs(entry - stop)
     if price_distance <= 0:
         raise PositionSizingError("Stop distance must be positive.")
-    # One protocol volume unit represents 0.01 units of the base currency.
     loss = price_distance * Decimal("0.01") * conversion
     if not loss.is_finite() or loss <= 0:
         raise PositionSizingError("Calculated per-unit stop loss is invalid.")
     return loss
+
+
+def calculate_fx_loss_per_protocol_volume_unit(*, entry_price, stop_price, quote_to_deposit_rate):
+    """Return deposit-currency loss for one cTrader protocol volume unit.
+
+    cTrader FX volume is represented in hundredths of a unit. This helper is
+    deliberately FX-only: it must not be used for CFDs, metals, indices, or
+    symbols whose contract definition is not a standard base/quote FX pair.
+    """
+    return calculate_asset_loss_per_protocol_volume_unit(
+        entry_price=entry_price, stop_price=stop_price,
+        quote_to_deposit_rate=quote_to_deposit_rate,
+    )
