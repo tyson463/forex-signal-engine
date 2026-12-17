@@ -100,10 +100,16 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         and strategy_research["signals"]["breakout"]["signal"] == h4_direction == h1_direction
         and strategy_research.get("cost_filter_passed") is True
     )
+    execution_strategy_signal = strategy_signal
     if breakout_confirmed and not analysis["ready_for_risk_review"]:
+        # The strategy lab's aggregate selector can be WAIT when a valid
+        # breakout conflicts with a separate range hypothesis. For this
+        # explicitly qualified breakout route, use the breakout's own signal;
+        # never let an unrelated hypothesis veto it or silently reverse it.
+        execution_strategy_signal = strategy_research["signals"]["breakout"]["signal"]
         analysis = {
             **analysis,
-            "direction": strategy_signal,
+            "direction": execution_strategy_signal,
             "score": max(70, analysis["score"]),
             "classification": "CANDIDATE",
             "ready_for_risk_review": True,
@@ -114,7 +120,7 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
 
     if (not analysis["ready_for_risk_review"]
             or analysis["direction"] not in {"BUY", "SELL"}
-            or strategy_signal != analysis["direction"]):
+            or execution_strategy_signal != analysis["direction"]):
         return {
             "mode": "DEMO", "orders_submitted": False,
             "candidate": False, "signal": "WAIT",
@@ -123,7 +129,7 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
             "strategy_research": strategy_research,
             "strategy_gate": {
                 "required_direction": analysis["direction"],
-                "selected_direction": strategy_signal,
+                "selected_direction": execution_strategy_signal,
                 "passed": strategy_signal == analysis["direction"],
             },
         }
