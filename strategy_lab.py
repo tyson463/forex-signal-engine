@@ -6,7 +6,7 @@ They deliberately reject setups when estimated spread consumes too much ATR.
 from math import isfinite
 
 
-STRATEGY_LAB_VERSION = "strategy-lab-0.1"
+STRATEGY_LAB_VERSION = "strategy-lab-0.2"
 MAX_SPREAD_TO_ATR = 0.10
 MAX_TREND_EXTENSION_ATR = 1.5
 MAX_BREAKOUT_EXTENSION_ATR = 0.5
