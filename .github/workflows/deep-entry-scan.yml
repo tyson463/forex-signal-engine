@@ -26,13 +26,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "Deep scan scheduler started at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
           if [ "${DEMO_SCHEDULER_ENABLED:-false}" != "true" ]; then
-            echo "DEMO scheduler is disabled; no broker request will be made."
-            exit 0
+            echo "::error::DEMO_SCHEDULER_ENABLED is not true; scan did not run."
+            exit 1
           fi
           if [ -z "${OAUTH_START_KEY}" ]; then
-            echo "::warning::Repository secret OAUTH_START_KEY is not configured."
-            exit 0
+            echo "::error::Repository secret OAUTH_START_KEY is missing; scan did not run."
+            exit 1
           fi
 
           manager_response="$(mktemp)"
@@ -41,6 +42,7 @@ jobs:
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
             "https://forex-signal-engine-v2.onrender.com/ctrader/profit-manager-tick")"
+          echo "Profit manager HTTP status: $manager_code"
           cat "$manager_response"
           if [ "$manager_code" != "200" ]; then
             echo "Profit manager failed with HTTP $manager_code; deep scan is blocked."
@@ -68,8 +70,10 @@ jobs:
               "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
           fi
 
+          echo "Deep entry scan HTTP status: $scan_code"
           cat "$scan_response"
           if [ "$scan_code" != "200" ]; then
             echo "Deep entry scan returned HTTP $scan_code; no further retry."
             exit 1
           fi
+          echo "Deep scan completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
