@@ -1,24 +1,24 @@
-name: DEMO Profit Protection and Full-Universe Deep Scan Every 15 Minutes
+name: DEMO Profit Protection and Entry Scan Every 5 Minutes
 
 on:
   schedule:
-    - cron: "7,22,37,52 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One serialized workflow runs profit protection before the full seven-pair scan.
+# Keep profit protection and entry evaluation serialized.
 concurrency:
   group: forex-demo-trading-scheduler
   cancel-in-progress: false
 
 jobs:
-  guarded-deep-scan:
+  guarded-demo-tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
-      - name: Run the unified 15-minute profit-protection and full-universe scan
+      - name: Run protected rotating DEMO tick
         env:
           OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
         shell: bash
@@ -30,46 +30,43 @@ jobs:
             exit 1
           fi
 
-          echo "Starting unified 15-minute deep scan: profit protection runs first, then all seven approved FX majors are evaluated."
-          scan_response="$(mktemp)"
-          scan_code="$(curl --silent --show-error --max-time 780 \
-            --output "$scan_response" --write-out "%{http_code}" \
+          echo "Running profit protection first, then one rotating approved FX-major scan."
+          response="$(mktemp)"
+          code="$(curl --silent --show-error --max-time 240 \
+            --output "$response" --write-out "%{http_code}" \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
-            "https://forex-signal-engine-v2.onrender.com/ctrader/scheduled-deep-scan")"
+            "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
 
-          # A single 520 retry is retained only for the known Cloudflare edge
-          # case. Engine-side durable signal reservations prevent duplicate
-          # entries; other failures are never retried.
-          if [ "$scan_code" = "520" ]; then
-            echo "::warning::Cloudflare returned 520; retrying this scan once."
+          # Retry only the known transient Cloudflare 520 response.
+          if [ "$code" = "520" ]; then
+            echo "::warning::Cloudflare returned 520; retrying once."
             sleep 3
-            scan_code="$(curl --silent --show-error --max-time 240 \
-              --output "$scan_response" --write-out "%{http_code}" \
+            code="$(curl --silent --show-error --max-time 240 \
+              --output "$response" --write-out "%{http_code}" \
               --request POST \
               --header "X-Start-Key: ${OAUTH_START_KEY}" \
-              "https://forex-signal-engine-v2.onrender.com/ctrader/scheduled-deep-scan")"
+              "https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick")"
           fi
 
-          echo "Protected DEMO deep-scan HTTP status: $scan_code"
-          cat "$scan_response"
-          if [ "$scan_code" != "200" ]; then
-            echo "Deep entry scan returned HTTP $scan_code; no further retry."
+          echo "Protected DEMO tick HTTP status: $code"
+          cat "$response"
+          if [ "$code" != "200" ]; then
+            echo "DEMO tick failed with HTTP $code; no further retry."
             exit 1
           fi
 
-          # HTTP 200 alone is not proof that all symbols were evaluated.
-          # Require the explicit full-universe response and all seven majors.
+          # A green HTTP response must confirm a real scan, not merely startup.
           if ! jq -e '
             .mode == "DEMO"
             and .live_trading_enabled == false
-            and .status == "DEEP_SCAN_COMPLETED"
-            and (.symbols_scanned | type == "array" and length == 7)
-            and ([.scan_results[].symbol] | length == 7)
-          ' "$scan_response" >/dev/null; then
-            echo "::error::Engine did not confirm a complete seven-pair DEMO deep scan."
+            and .status != "DISABLED"
+            and (.symbol_scanned | type == "string" and length > 0)
+            and (.profit_manager | type == "object")
+          ' "$response" >/dev/null; then
+            echo "::error::Engine did not confirm a protected DEMO symbol scan."
             exit 1
           fi
-          echo "Verified full-universe DEMO scan response:"
-          jq '{mode, status, symbols_scanned, scan_results, orders_submitted, live_trading_enabled}' "$scan_response"
-          echo "Protected scan completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+          echo "Verified protected DEMO tick:"
+          jq '{mode, tick_number, symbol_scanned, status, candidate, orders_submitted, profit_manager, live_trading_enabled}' "$response"
+          echo "Protected tick completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
