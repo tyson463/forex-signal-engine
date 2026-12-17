@@ -6,13 +6,12 @@ from concurrent.futures import Future, TimeoutError as FutureTimeout
 from ctrader_accounts import _configure_response_timeout, _get_reactor, discover_authorized_accounts
 from ctrader_auth import CTraderAuthError, select_demo_account
 from ctrader_session import (
-    build_account_list_request,
     build_application_auth_request,
     build_demo_account_auth_request,
     build_symbols_list_request,
 )
 
-from config import MAJOR_PAIRS, WATCH_SYMBOLS
+from config import MAJOR_PAIRS, RESEARCH_CROSS_PAIRS, WATCH_SYMBOLS
 
 
 def _normalise_symbol_name(value: str) -> str:
@@ -23,10 +22,10 @@ def fetch_demo_symbols(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, timeout: float = 20.0,
 ):
-    """Authenticate a confirmed demo account and return broker symbol IDs only.
+    """Authenticate a confirmed demo account and return read-only symbol IDs.
 
     This function does not request quotes, subscribe to prices, or submit orders.
-    Account identity is re-verified against cTrader's authorised-account response.
+    Research crosses are reported separately and are not execution-enabled.
     """
     if not all((client_id, client_secret, access_token)):
         raise CTraderAuthError("cTrader application credentials and access token are required.")
@@ -105,6 +104,9 @@ def fetch_demo_symbols(
                         available.append(record)
                         if _normalise_symbol_name(name) in wanted:
                             matched.append(record)
+                    found = {_normalise_symbol_name(item["symbol_name"]) for item in matched}
+                    major_found = [item for item in matched if _normalise_symbol_name(item["symbol_name"]) in MAJOR_PAIRS]
+                    crosses_found = [item for item in matched if _normalise_symbol_name(item["symbol_name"]) in RESEARCH_CROSS_PAIRS]
                     finish(value={
                         "mode": "DEMO",
                         "account_id": account_id,
@@ -113,12 +115,12 @@ def fetch_demo_symbols(
                         "orders_submitted": False,
                         "market_prices_available": False,
                         "available_symbol_count": len(available),
-                        "major_pairs_found": matched,
-                        "major_pairs_found_count": len(matched),
-                        "major_pairs_missing": [
-                            pair for pair in MAJOR_PAIRS
-                            if pair not in {_normalise_symbol_name(item["symbol_name"]) for item in matched}
-                        ],
+                        "major_pairs_found": major_found,
+                        "major_pairs_found_count": len(major_found),
+                        "major_pairs_missing": [pair for pair in MAJOR_PAIRS if pair not in found],
+                        "research_cross_pairs_found": crosses_found,
+                        "research_cross_pairs_found_count": len(crosses_found),
+                        "research_cross_pairs_missing": [pair for pair in RESEARCH_CROSS_PAIRS if pair not in found],
                     })
             except Exception:
                 finish(error=CTraderAuthError("cTrader returned an unreadable symbol-list response."))
