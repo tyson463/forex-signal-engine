@@ -7,8 +7,6 @@ MIN_VELOCITY_GAP = 0.0005
 ADVERSE_CONFIRM_SECONDS = 120.0
 STAGNATION_SECONDS = 3600.0
 MIN_FORWARD_PROGRESS = 0.50
-PROFIT_PROTECTION_MIN_PEAK = 2.0
-PROFIT_PROTECTION_MIN_RETRACE = 0.75
 PROFIT_PROTECTION_RETRACE_FRACTION = 0.35
 
 
@@ -51,7 +49,7 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
             return {"action":"HOLD","reason":"insufficient_or_invalid_position_history"}
     if len({x["position_id"] for x in scored}) != len(scored):
         return {"action":"HOLD","reason":"duplicate_position_id"}
-    protected = [x for x in scored if x["peak_pnl"] >= PROFIT_PROTECTION_MIN_PEAK and x["pnl"] > 0 and x["peak_pnl"] - x["pnl"] >= max(PROFIT_PROTECTION_MIN_RETRACE, x["peak_pnl"] * PROFIT_PROTECTION_RETRACE_FRACTION)]
+    protected = [x for x in scored if x["peak_pnl"] > 0 and x["pnl"] > 0 and x["peak_pnl"] - x["pnl"] >= x["peak_pnl"] * PROFIT_PROTECTION_RETRACE_FRACTION]
     adverse = [x for x in scored if x["velocity"] is not None and x["velocity"] <= -MIN_VELOCITY_GAP]
     stagnant = [x for x in scored if x["age_seconds"] >= STAGNATION_SECONDS and x["delta1h"] is not None and x["delta1h"] < MIN_FORWARD_PROGRESS]
     candidates = protected or adverse or stagnant
