@@ -99,3 +99,24 @@ def test_breakout_rejects_a_late_entry_more_than_half_atr_past_boundary():
     rows["M15"] = feature(1.12, 1.1, 62, "BULLISH", close=1.30, prior_high=1.2)
     result = evaluate_strategy_set(rows, spread_price=0.0002)
     assert result["signals"]["breakout"]["signal"] == "WAIT"
+
+
+@pytest.mark.parametrize("rsi", [50.5, 69.5])
+def test_trend_continuation_uses_same_directional_rsi_band_as_mtf_gate(rsi):
+    rows = aligned()
+    rows["M15"]["rsi14"] = rsi
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    assert result["signals"]["trend_continuation"]["signal"] == "BUY"
+    assert result["signals"]["trend_continuation"]["checks"]["rsi_in_directional_band"] is True
+
+
+def test_wait_diagnostics_identify_each_trend_continuation_gate():
+    rows = aligned()
+    rows["M15"]["market_structure"]["direction"] = "RANGE"
+    result = evaluate_strategy_set(rows, spread_price=0.0002)
+    checks = result["signals"]["trend_continuation"]["checks"]
+    assert checks["h4_h1_aligned"] is True
+    assert checks["m15_aligned"] is True
+    assert checks["rsi_in_directional_band"] is True
+    assert checks["structure_confirmed"] is False
+    assert checks["spread_cost_passed"] is True
