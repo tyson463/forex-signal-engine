@@ -87,16 +87,29 @@ def record_strategy_observations(conn, *, account_id, symbol, strategy_research,
 def get_strategy_observation_summary(conn, *, account_id):
     rows = conn.execute("""
         SELECT strategy_name, side, COUNT(*) AS signals,
-               COUNT(*) FILTER (WHERE outcome_status = 'PENDING') AS pending,
-               COUNT(*) FILTER (WHERE outcome_status = 'RESOLVED') AS resolved
+               COUNT(*) FILTER (WHERE outcome_15m_pips IS NOT NULL) AS n15,
+               AVG(outcome_15m_pips), COUNT(*) FILTER (WHERE outcome_15m_pips > 0),
+               COUNT(*) FILTER (WHERE outcome_1h_pips IS NOT NULL) AS n1h,
+               AVG(outcome_1h_pips), COUNT(*) FILTER (WHERE outcome_1h_pips > 0),
+               COUNT(*) FILTER (WHERE outcome_4h_pips IS NOT NULL) AS n4h,
+               AVG(outcome_4h_pips), COUNT(*) FILTER (WHERE outcome_4h_pips > 0)
         FROM strategy_observations
         WHERE account_id = %s
         GROUP BY strategy_name, side
         ORDER BY strategy_name, side
     """, (int(account_id),)).fetchall()
     return [
-        {"strategy": row[0], "side": row[1], "signals": int(row[2]),
-         "pending": int(row[3]), "resolved": int(row[4])}
+        {
+            "strategy": row[0], "side": row[1], "signals": int(row[2]),
+            "outcomes": {
+                "15m": {"samples": int(row[3]), "average_net_pips": round(float(row[4]), 3) if row[4] is not None else None,
+                        "positive_rate": round(int(row[5]) / int(row[3]), 4) if row[3] else None},
+                "1h": {"samples": int(row[6]), "average_net_pips": round(float(row[7]), 3) if row[7] is not None else None,
+                       "positive_rate": round(int(row[8]) / int(row[6]), 4) if row[6] else None},
+                "4h": {"samples": int(row[9]), "average_net_pips": round(float(row[10]), 3) if row[10] is not None else None,
+                       "positive_rate": round(int(row[11]) / int(row[9]), 4) if row[9] else None},
+            },
+        }
         for row in rows
     ]
 
