@@ -2,8 +2,14 @@ name: DEMO Profit Protection and Entry Scan Every 5 Minutes
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # Avoid the busiest top-of-hour minute; keep a five-minute cadence.
+    - cron: "2-59/5 * * * *"
   workflow_dispatch:
+  # A workflow-file change also wakes the scanner immediately after recovery.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/deep-entry-scan.yml"
 
 permissions:
   contents: read
