@@ -248,3 +248,37 @@ def test_m1_scan_refreshes_stale_completed_history_once(monkeypatch):
     assert result["new_decisions_saved"] == 1
     assert result["orders_submitted"] is False
     assert result["live_trading_enabled"] is False
+
+
+def test_m1_scan_does_not_use_generic_event_timestamp_to_refresh_stale_bid():
+    now, candles = _fixture()
+    store = set()
+
+    def fetch_history(**kwargs):
+        return {"candles": candles}
+
+    def fetch_quotes(**kwargs):
+        return {"prices": [{
+            "symbol": "EURUSD", "status": "available",
+            "bid": 1.1001, "ask": 1.1002,
+            "bid_timestamp": now - 30,
+            "ask_timestamp": now,
+            # A newer generic event must not make the old bid look fresh.
+            "event_timestamp": now,
+        }]}
+
+    result = run_m1_shadow_scan(
+        account_id=12345, fetch_history=fetch_history,
+        fetch_quotes=fetch_quotes,
+        connect=lambda: FakeConnection(store), now_timestamp=now,
+        symbols=("EURUSD",),
+    )
+
+    assert result["evaluated_symbols"] == 1
+    decision = result["decisions"][0]
+    assert decision["signal"] == "WAIT"
+    assert "stale" in decision["reason"].lower()
+    assert decision["bid_age_seconds"] == 30.0
+    assert decision["ask_age_seconds"] == 0.0
+    assert result["orders_submitted"] is False
+    assert result["live_trading_enabled"] is False
