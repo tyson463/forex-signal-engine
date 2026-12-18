@@ -96,14 +96,14 @@ def _merge_spot_quote(event, digits: int, previous=None, *, received_at=None):
     received = time.time() if received_at is None else float(received_at)
     if _has_field(event, "bid"):
         quote["bid"] = _price_from_relative(event.bid, digits)
-        quote["bid_received_at"] = received
         if timestamp is not None:
             quote["bid_timestamp"] = timestamp
+            quote["bid_received_at"] = received
     if _has_field(event, "ask"):
         quote["ask"] = _price_from_relative(event.ask, digits)
-        quote["ask_received_at"] = received
         if timestamp is not None:
             quote["ask_timestamp"] = timestamp
+            quote["ask_received_at"] = received
     if "bid" not in quote or "ask" not in quote:
         return quote or None
     bid, ask = quote["bid"], quote["ask"]
