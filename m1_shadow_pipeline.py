@@ -96,6 +96,8 @@ class M1ShadowPipeline:
         for candle in rows:
             if not isinstance(candle, dict):
                 raise ValueError("history candles must be dictionaries")
+            if candle.get("complete") is False:
+                raise ValueError("history cannot contain an unfinished candle")
             stamp = candle.get("timestamp")
             values = [candle.get(name) for name in ("open", "high", "low", "close")]
             if (isinstance(stamp, bool) or not isinstance(stamp, (int, float))
