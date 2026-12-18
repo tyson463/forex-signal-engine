@@ -1,7 +1,8 @@
 name: DEMO Profit Protection and Entry Scan Every 5 Minutes
 
 on:
-  # Temporarily paused during clean engine rebuild. Re-enable only after fresh DEMO validation.
+  # Manual-only while the clean engine rebuild is in progress.
+  workflow_dispatch:
 
 permissions:
   contents: read
