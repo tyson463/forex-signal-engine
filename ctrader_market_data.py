@@ -1,5 +1,6 @@
 """Read-only symbol metadata retrieval from an explicitly verified cTrader demo account."""
 from __future__ import annotations
+from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 
@@ -18,6 +19,7 @@ def _normalise_symbol_name(value: str) -> str:
     return "".join(char for char in value.upper() if char.isalpha())
 
 
+@serialize_ctrader_connection
 def fetch_demo_symbols(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, timeout: float = 20.0,

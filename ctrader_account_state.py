@@ -1,5 +1,6 @@
 """Read-only account snapshot from a verified cTrader DEMO account."""
 from __future__ import annotations
+from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 import logging
@@ -160,6 +161,7 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
         raise CTraderAuthError("cTrader returned an incomplete or malformed account snapshot.") from exc
 
 
+@serialize_ctrader_connection
 def fetch_demo_account_state(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, timeout: float = 20.0,
@@ -216,7 +218,19 @@ def fetch_demo_account_state(
         def on_message(_client, message):
             try:
                 if message.payloadType == ProtoOAErrorRes().payloadType:
-                    finish(error=CTraderAuthError("cTrader rejected the DEMO account-state request."))
+                    error = Protobuf.extract(message)
+                    error_code = str(getattr(error, "errorCode", "") or "UNKNOWN")[:80]
+                    description = str(getattr(error, "description", "") or "")[:180]
+                    rejected_account_id = (
+                        int(error.ctidTraderAccountId)
+                        if hasattr(error, "HasField") and error.HasField("ctidTraderAccountId")
+                        else None
+                    )
+                    logger.error(
+                        "cTrader DEMO account-state broker error at stage=%s code=%s account_id=%s description=%s",
+                        stage["value"], error_code, rejected_account_id, description,
+                    )
+                    finish(error=CTraderAuthError("cTrader rejected the DEMO account-state request; inspect service logs for its error code."))
                     return
                 if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
                     stage["value"] = "account_auth"

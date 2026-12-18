@@ -1,5 +1,6 @@
 """Read-only historical OHLC retrieval from a verified cTrader DEMO account."""
 from __future__ import annotations
+from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 
@@ -16,6 +17,7 @@ from config import WATCH_SYMBOLS
 from ctrader_trendbars import build_trendbars_request, decode_trendbars
 
 
+@serialize_ctrader_connection
 def fetch_demo_historical_candles(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, symbol: str, period: str, count: int = 250,

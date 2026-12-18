@@ -1,5 +1,6 @@
 """Fetch live broker conversion-chain quotes from a verified cTrader DEMO account."""
 from __future__ import annotations
+from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from ctrader_spot_prices import _merge_spot_quote
 from currency_conversion import ConversionQuote, conversion_rate
 
 
+@serialize_ctrader_connection
 def fetch_demo_conversion_quotes(
     *, client_id: str, client_secret: str, access_token: str, account_id: int,
     source_asset_id: int, deposit_asset_id: int, timeout: float = 15.0,

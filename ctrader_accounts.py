@@ -4,14 +4,18 @@ This module performs application auth and account-list retrieval only. It never
 authenticates a trading account, requests prices, or creates/modifies orders.
 """
 from __future__ import annotations
+from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 import hashlib
+import logging
 import threading
 import time
 
 from ctrader_auth import CTraderAuthError
 from ctrader_session import build_application_auth_request, build_account_list_request
+
+logger = logging.getLogger(__name__)
 
 _REACTOR = None
 _REACTOR_THREAD = None
@@ -75,6 +79,7 @@ def _account_summary(account):
     }
 
 
+@serialize_ctrader_connection
 def discover_authorized_accounts(
     *, client_id: str, client_secret: str, access_token: str, timeout: float = 20.0
 ):
@@ -128,6 +133,11 @@ def discover_authorized_accounts(
                 result.set_result(value)
 
         def on_error(failure):
+            failure_type = type(getattr(failure, "value", failure)).__name__
+            logger.error(
+                "cTrader DEMO account discovery transport failure at stage=%s failure_type=%s",
+                stage["value"], failure_type,
+            )
             finish(error=CTraderAuthError("cTrader demo account discovery request failed."))
 
         def on_connected(_client):
@@ -137,7 +147,19 @@ def discover_authorized_accounts(
         def on_message(_client, message):
             try:
                 if message.payloadType == ProtoOAErrorRes().payloadType:
-                    finish(error=CTraderAuthError("cTrader rejected the read-only discovery request."))
+                    error = Protobuf.extract(message)
+                    error_code = str(getattr(error, "errorCode", "") or "UNKNOWN")[:80]
+                    description = str(getattr(error, "description", "") or "")[:180]
+                    account_id = (
+                        int(error.ctidTraderAccountId)
+                        if hasattr(error, "HasField") and error.HasField("ctidTraderAccountId")
+                        else None
+                    )
+                    logger.error(
+                        "cTrader DEMO account discovery broker error at stage=%s code=%s account_id=%s description=%s",
+                        stage["value"], error_code, account_id, description,
+                    )
+                    finish(error=CTraderAuthError("cTrader rejected the read-only discovery request; inspect service logs for its error code."))
                     return
                 if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
                     stage["value"] = "account_list"
