@@ -126,3 +126,35 @@ switches. The current web service's Uvicorn command does not start this worker.
 Do not enable the switches on the web service or merge/deploy this branch until
 the worker deployment, exit-management loop, and broker-side demo verification
 are completed.
+
+
+## Replacing the legacy entry route
+
+The existing five-minute scheduler still runs the DEMO profit manager first.
+Set `CANDLE_ENGINE_PRIMARY=true` on the existing web service only after the
+M1 worker is deployed and verified streaming. This makes both
+`/ctrader/autonomous-tick` and `/ctrader/scheduled-deep-scan` return after
+profit management and prevents the old MTF entry scanner from submitting any
+new entries. The existing open positions are not closed or modified by the
+cutover switch.
+
+The M1 worker is a separate long-running process. It requires a Render
+Background Worker command of `python ctrader_stream_worker.py`, the existing
+database/encryption/cTrader credentials, and explicit
+`DEMO_AUTONOMOUS_TRADING_ENABLED=true` plus
+`ENABLE_CANDLE_DEMO_EXECUTION=true`. These switches must be set only on the
+verified DEMO worker. The web service keeps `MODE=DEMO` and
+`LIVE_TRADING_ENABLED=false`; live-money execution remains disabled.
+
+The code path for protected exits already exists in the web service's
+`/ctrader/profit-manager-tick` / unified scheduler and is preserved by the
+cutover. It samples open-position PnL and peak PnL, applies the existing
+meaningful-reversal/profit-protection checks, rechecks the broker before close,
+and uses a durable one-shot close intent. Keep that scheduler active.
+
+Deployment sequence: provision and verify the worker in shadow mode first;
+verify M1 stream health and persistent decision rows; enable guarded DEMO
+execution on the worker; verify a single protected DEMO order end-to-end; then
+set `CANDLE_ENGINE_PRIMARY=true` on the web service to retire old MTF entries.
+Do not reverse this order. The existing GBPUSD position and any other open
+positions remain under the existing profit manager and broker protection.
