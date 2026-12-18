@@ -6,6 +6,7 @@ It records the decision in memory only and never submits or sizes orders.
 from __future__ import annotations
 
 from collections import deque
+from math import isfinite
 
 from candle_opportunity import calculate_atr, evaluate_candle_opportunity
 
@@ -34,9 +35,12 @@ class CandleShadowEvaluator:
             raise ValueError("symbol is required")
         if not isinstance(candle, dict) or candle.get("complete") is not True:
             raise ValueError("a completed candle is required")
+        timestamp = candle.get("timestamp")
+        if (isinstance(timestamp, bool) or not isinstance(timestamp, (int, float))
+                or not isfinite(float(timestamp)) or timestamp <= 0):
+            raise ValueError("candle timestamp must be finite and positive")
         if not isinstance(quote, dict):
             raise ValueError("a quote dictionary is required")
-        timestamp = candle.get("timestamp")
         key = (symbol.strip().upper(), timestamp)
         if key in self._seen:
             return {
