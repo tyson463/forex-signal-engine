@@ -6,6 +6,7 @@ execution pipeline remain responsible for idempotency, preflight and submission.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 from math import isfinite
 
 from candle_opportunity import STRATEGY_VERSION, evaluate_candle_opportunity
@@ -86,9 +87,14 @@ def build_demo_candle_candidate(
     else:
         stop = max(float(candle["high"]) + 0.10 * atr_value, entry + 0.50 * atr_value)
         take = entry - 2.0 * (stop - entry)
-    price_step = 10 ** (-digits)
-    stop = round(round(stop / price_step) * price_step, digits)
-    take = round(round(take / price_step) * price_step, digits)
+    step = Decimal(1).scaleb(-digits)
+    stop_d, take_d = Decimal(str(stop)), Decimal(str(take))
+    if side == "BUY":
+        stop = float((stop_d / step).to_integral_value(rounding=ROUND_FLOOR) * step)
+        take = float((take_d / step).to_integral_value(rounding=ROUND_CEILING) * step)
+    else:
+        stop = float((stop_d / step).to_integral_value(rounding=ROUND_CEILING) * step)
+        take = float((take_d / step).to_integral_value(rounding=ROUND_FLOOR) * step)
     spread_pips = (ask - bid) / pip_size
     try:
         sizing = size_verified_demo_trade(
