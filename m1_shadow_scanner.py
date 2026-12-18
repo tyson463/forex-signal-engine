@@ -158,8 +158,8 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                     })
             q = {
                 "bid": quote.get("bid"), "ask": quote.get("ask"),
-                "bid_timestamp": seconds(quote.get("bid_timestamp") or quote.get("event_timestamp")),
-                "ask_timestamp": seconds(quote.get("ask_timestamp") or quote.get("event_timestamp")),
+                "bid_timestamp": seconds(quote.get("bid_timestamp")),
+                "ask_timestamp": seconds(quote.get("ask_timestamp")),
             }
             # Re-sample production time after any history refresh so network
             # latency cannot make an aging candle appear fresher than it is.
