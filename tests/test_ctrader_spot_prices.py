@@ -46,3 +46,31 @@ def test_bid_and_ask_freshness_are_tracked_independently():
     assert merged["bid_timestamp"] == 1000
     assert merged["ask_timestamp"] == 2000
     assert merged["event_timestamp"] == 2000
+
+
+def test_spot_snapshot_waits_when_one_quote_side_is_stale():
+    from ctrader_spot_prices import _quote_has_fresh_sides
+
+    quote = {"bid_timestamp": 970, "ask_timestamp": 995}
+    assert _quote_has_fresh_sides(quote, now_timestamp=1000, max_age_seconds=30) is False
+
+
+def test_spot_snapshot_accepts_fresh_independent_quote_sides():
+    from ctrader_spot_prices import _quote_has_fresh_sides
+
+    quote = {"bid_timestamp": 980, "ask_timestamp": 995}
+    assert _quote_has_fresh_sides(quote, now_timestamp=1000, max_age_seconds=30) is True
+
+
+def test_spot_snapshot_rejects_future_timestamp():
+    from ctrader_spot_prices import _quote_has_fresh_sides
+
+    quote = {"bid_timestamp": 1001, "ask_timestamp": 995}
+    assert _quote_has_fresh_sides(quote, now_timestamp=1000, max_age_seconds=30) is False
+
+
+def test_spot_snapshot_normalises_millisecond_timestamps():
+    from ctrader_spot_prices import _quote_has_fresh_sides
+
+    quote = {"bid_timestamp": 980000, "ask_timestamp": 995000}
+    assert _quote_has_fresh_sides(quote, now_timestamp=1000, max_age_seconds=30) is True
