@@ -199,3 +199,52 @@ def test_m5_shadow_scan_is_research_only_and_requests_five_minute_history(monkey
     assert result["execution_enabled"] is False
     assert result["execution_path_armed"] is False
     assert result["orders_submitted"] is False
+
+
+
+def test_m1_scan_refreshes_stale_completed_history_once(monkeypatch):
+    from m1_shadow_scanner import CandleShadowEvaluator
+
+    now, fresh_candles = _fixture()
+    stale_candles = [
+        {**row, "timestamp": row["timestamp"] - 120}
+        for row in fresh_candles
+    ]
+    calls = []
+    store = set()
+    evaluated = []
+
+    def fake_process(self, **kwargs):
+        evaluated.append(kwargs["candle"]["timestamp"])
+        return {
+            "signal": "WAIT", "strategy_version": kwargs["strategy_version"],
+            "reason": "test", "candle_timestamp": kwargs["candle"]["timestamp"],
+            "symbol": kwargs["symbol"], "duplicate": False,
+            "research_only": True, "orders_submitted": False,
+        }
+
+    monkeypatch.setattr(CandleShadowEvaluator, "process", fake_process)
+
+    def fetch_history(**kwargs):
+        calls.append(kwargs["symbol"])
+        return {"candles": stale_candles if len(calls) == 1 else fresh_candles}
+
+    def fetch_quotes(**kwargs):
+        return {"prices": [{
+            "symbol": "EURUSD", "status": "available", "bid": 1.1001,
+            "ask": 1.1002, "bid_timestamp": now, "ask_timestamp": now,
+        }]}
+
+    result = run_m1_shadow_scan(
+        account_id=12345, fetch_history=fetch_history,
+        fetch_quotes=fetch_quotes,
+        connect=lambda: FakeConnection(store), now_timestamp=now,
+        symbols=("EURUSD",),
+    )
+
+    assert calls == ["EURUSD", "EURUSD"]
+    assert evaluated == [fresh_candles[-1]["timestamp"]]
+    assert result["evaluated_symbols"] == 1
+    assert result["new_decisions_saved"] == 1
+    assert result["orders_submitted"] is False
+    assert result["live_trading_enabled"] is False
