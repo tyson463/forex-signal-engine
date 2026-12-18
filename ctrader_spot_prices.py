@@ -23,7 +23,12 @@ from ctrader_session import (
     build_unsubscribe_spots_request,
 )
 
-from config import DEFAULT_RISK_LIMITS, EXECUTION_SYMBOLS, WATCH_SYMBOLS
+from config import EXECUTION_SYMBOLS, WATCH_SYMBOLS
+
+# Keep the spot-subscription gate identical to the candle strategy's
+# executable-quote freshness limit. A 30s portfolio limit must not be used
+# to declare a quote ready when the M1 strategy rejects it after 10s.
+CANDLE_MAX_QUOTE_AGE_SECONDS = 10
 
 
 def _normalise_symbol_name(value: str) -> str:
@@ -66,7 +71,7 @@ def _quote_has_fresh_sides(quote, *, now_timestamp=None, max_age_seconds=None):
     if not isinstance(quote, dict):
         return False
     now = time.time() if now_timestamp is None else float(now_timestamp)
-    max_age = DEFAULT_RISK_LIMITS.max_quote_age_seconds if max_age_seconds is None else float(max_age_seconds)
+    max_age = CANDLE_MAX_QUOTE_AGE_SECONDS if max_age_seconds is None else float(max_age_seconds)
     for field in ("bid_timestamp", "ask_timestamp"):
         timestamp = _timestamp_seconds(quote.get(field))
         if timestamp is None:
