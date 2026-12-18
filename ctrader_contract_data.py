@@ -1,5 +1,6 @@
 """Retrieve complete broker contract metadata for one configured DEMO FX major."""
 from __future__ import annotations
+from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 
@@ -17,6 +18,7 @@ def _normalise(name):
     return "".join(ch for ch in str(name).upper() if ch.isalpha())
 
 
+@serialize_ctrader_connection
 def fetch_demo_symbol_contract(*, client_id, client_secret, access_token,
                                account_id, symbol, timeout=20.0):
     """Return matched light/full contract metadata; read-only DEMO only."""
