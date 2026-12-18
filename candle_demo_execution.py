@@ -16,7 +16,9 @@ from ctrader_contract_data import fetch_demo_symbol_contract
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_spot_prices import fetch_demo_spot_prices
-from demo_execution import execute_reserved_demo_market_order, DemoExecutionError
+from demo_execution import (
+    execute_reserved_demo_market_order, validate_demo_execution_candidate, DemoExecutionError,
+)
 from order_ledger import (
     OrderLedgerError, make_signal_key, make_client_order_id,
     order_fingerprint, reserve_order_intent, transition_order_intent,
@@ -141,6 +143,20 @@ def execute_completed_candle(*, decision, account_id, token_provider, db_connect
             "intent_state": reserved["state"],
             "orders_submitted": reserved["state"] not in {"PREPARED", "ABORTED"},
         }
+
+    try:
+        validate_demo_execution_candidate(
+            candidate=candidate, account_state=verified_account, account_id=account_id,
+        )
+    except DemoExecutionError as exc:
+        with db_connect() as conn:
+            transition_order_intent(
+                conn, account_id=account_id,
+                client_order_id=candidate["client_order_id"],
+                target_state="ABORTED",
+                details={"preflight_rejected": str(exc)[:240], "orders_submitted": False},
+            )
+        return {"status": "PREFLIGHT_REJECTED", "orders_submitted": False, "reason": str(exc)}
 
     with db_connect() as conn:
         transition_order_intent(
