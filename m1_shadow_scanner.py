@@ -72,12 +72,6 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         raise ValueError("Only unique configured FX major symbols are supported.")
     now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
 
-    quotes_result = fetch_quotes(account_id=account_id, symbols=selected)
-    quote_by_symbol = {
-        row.get("symbol"): row for row in quotes_result.get("prices", [])
-        if row.get("status") == "available"
-    }
-
     histories = {}
     errors = []
     with ThreadPoolExecutor(max_workers=min(7, len(selected))) as pool:
@@ -92,6 +86,13 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 histories[symbol] = future.result()
             except Exception as exc:
                 errors.append({"symbol": symbol, "error": type(exc).__name__})
+
+    # Fetch the live quote after historical bars so the bid/ask snapshot is as fresh as possible.
+    quotes_result = fetch_quotes(account_id=account_id, symbols=selected)
+    quote_by_symbol = {
+        row.get("symbol"): row for row in quotes_result.get("prices", [])
+        if row.get("status") == "available"
+    }
 
     evaluator = CandleShadowEvaluator(atr_period=14)
     decisions = []
