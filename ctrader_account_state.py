@@ -1,5 +1,6 @@
 """Read-only account snapshot from a verified cTrader DEMO account."""
 from __future__ import annotations
+from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 import logging
@@ -160,6 +161,7 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
         raise CTraderAuthError("cTrader returned an incomplete or malformed account snapshot.") from exc
 
 
+@serialize_ctrader_connection
 def fetch_demo_account_state(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, timeout: float = 20.0,
