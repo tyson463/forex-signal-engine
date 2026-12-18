@@ -925,6 +925,8 @@ def ctrader_execute_demo_candidate(
 ):
     """Evaluate and, only when explicitly enabled, submit one idempotent DEMO candidate."""
     _require_start_key(x_start_key)
+    if os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true":
+        raise HTTPException(status_code=409, detail="Legacy MTF entries are disabled; the M1 candle engine is primary.")
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
         raise HTTPException(status_code=409, detail="Autonomous DEMO execution is disabled.")
     try:
