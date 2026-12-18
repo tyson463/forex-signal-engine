@@ -183,6 +183,10 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 )
                 decision["mode"] = "DEMO"
                 decision["account_id"] = account_id
+                decision["broker_bid_timestamp"] = q["broker_bid_timestamp"]
+                decision["broker_ask_timestamp"] = q["broker_ask_timestamp"]
+                decision["bid_received_at"] = q["bid_timestamp"]
+                decision["ask_received_at"] = q["ask_timestamp"]
                 decision["execution_path_armed"] = execute_signal is not None
                 execution_result = None
                 if not decision.get("duplicate"):
@@ -231,6 +235,10 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                             "candle_timestamp": int(candle["timestamp"]),
                             "mode": "DEMO",
                             "account_id": account_id,
+                            "broker_bid_timestamp": q["broker_bid_timestamp"],
+                            "broker_ask_timestamp": q["broker_ask_timestamp"],
+                            "bid_received_at": q["bid_timestamp"],
+                            "ask_received_at": q["ask_timestamp"],
                             "duplicate": False,
                             "research_only": True,
                             "execution_enabled": False,
