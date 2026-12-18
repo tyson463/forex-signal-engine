@@ -7,6 +7,8 @@ can be an entry signal without waiting for multiple completed candles.
 
 - Pure, deterministic signal evaluator in `candle_opportunity.py`.
 - Evaluates exactly one completed candle and a fresh executable bid/ask quote.
+- Includes a causal ATR helper computed from prior completed candles; no future bars are used.
+- cTrader read-only historical trendbar retrieval now accepts M1 for the configured major FX pairs.
 - Uses the broker-side ask as a BUY reference and bid as a SELL reference.
 - Rejects weak bodies, small impulses, overextended candles, stale quotes,
   stale candles, and spreads that are expensive relative to both pips and ATR.
