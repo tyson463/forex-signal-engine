@@ -58,7 +58,8 @@ class CTraderStreamSupervisor:
     def disconnected(self, generation, reason="transport disconnected"):
         if generation != self.generation or self.state in {"STOPPED", "BACKOFF"}:
             return None
-        self.pipeline.reset_feed()
+        # Keep completed bars for ATR warm-up; discard only partial candles and quotes.
+        self.pipeline.reset_feed(preserve_history=True)
         self.last_error = str(reason)[:240]
         self.state = "BACKOFF"
         if self.max_attempts and self.attempt >= self.max_attempts:
