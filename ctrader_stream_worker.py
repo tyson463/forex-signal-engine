@@ -1,7 +1,8 @@
-"""Standalone DEMO candle-shadow stream worker.
+"""Standalone single-candle M1 worker with explicitly gated DEMO execution.
 
 Run as a Render Background Worker only after its environment and resource cost
-are explicitly approved. It never submits orders.
+are explicitly approved. Execution is disabled unless both DEMO switches are
+enabled; all orders still pass the existing protected DEMO executor.
 """
 from __future__ import annotations
 
