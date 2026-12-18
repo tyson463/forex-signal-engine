@@ -1,5 +1,6 @@
 """Read-only cTrader DEMO symbol metadata and spot-price snapshots."""
 from __future__ import annotations
+from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
@@ -68,6 +69,7 @@ def _merge_spot_quote(event, digits: int, previous=None):
     return quote
 
 
+@serialize_ctrader_connection
 def fetch_demo_symbols(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, timeout: float = 20.0,
