@@ -44,7 +44,11 @@ app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
 @app.on_event("startup")
 def initialize_database_schema() -> None:
-    """Create and migrate the minimal persistent schema before serving requests."""
+    """Create and migrate the persistent schema before serving production requests."""
+    if not os.getenv("DATABASE_URL", "").strip():
+        # The container smoke test intentionally runs without production credentials.
+        logger.warning("DATABASE_URL is not configured; database initialization skipped.")
+        return
     _init_schema()
     with _connect() as conn:
         ensure_order_ledger(conn)
