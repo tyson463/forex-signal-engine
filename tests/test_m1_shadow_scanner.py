@@ -32,7 +32,7 @@ def _fixture():
     candles = []
     price = 1.1000
     for index in range(20):
-        stamp = int(now) - (19 - index) * 60
+        stamp = int(now) - (20 - index) * 60
         candles.append({
             "timestamp": stamp, "open": price, "high": price + 0.0003,
             "low": price - 0.0003, "close": price + 0.00002,
