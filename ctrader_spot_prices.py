@@ -6,6 +6,8 @@ from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import logging
+import math
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +23,7 @@ from ctrader_session import (
     build_unsubscribe_spots_request,
 )
 
-from config import EXECUTION_SYMBOLS, WATCH_SYMBOLS
+from config import DEFAULT_RISK_LIMITS, EXECUTION_SYMBOLS, WATCH_SYMBOLS
 
 
 def _normalise_symbol_name(value: str) -> str:
@@ -45,6 +47,34 @@ def _price_from_relative(value, digits: int) -> float:
     except (InvalidOperation, TypeError, ValueError, OverflowError) as exc:
         raise CTraderAuthError("Broker returned an invalid relative price.") from exc
 
+
+def _timestamp_seconds(value):
+    """Normalise cTrader epoch timestamps, which may be seconds or milliseconds."""
+    try:
+        timestamp = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(timestamp):
+        return None
+    if timestamp > 10_000_000_000:
+        timestamp /= 1000.0
+    return timestamp
+
+
+def _quote_has_fresh_sides(quote, *, now_timestamp=None, max_age_seconds=None):
+    """Require independent, current bid and ask timestamps before ending a snapshot."""
+    if not isinstance(quote, dict):
+        return False
+    now = time.time() if now_timestamp is None else float(now_timestamp)
+    max_age = DEFAULT_RISK_LIMITS.max_quote_age_seconds if max_age_seconds is None else float(max_age_seconds)
+    for field in ("bid_timestamp", "ask_timestamp"):
+        timestamp = _timestamp_seconds(quote.get(field))
+        if timestamp is None:
+            return False
+        age = now - timestamp
+        if not math.isfinite(age) or age < 0 or age > max_age:
+            return False
+    return True
 
 def _merge_spot_quote(event, digits: int, previous=None):
     """Merge optional bid/ask fields across spot events for one symbol."""
@@ -378,7 +408,15 @@ def fetch_demo_spot_prices(
                     if quote is None:
                         return
                     quotes[symbol_id] = quote
-                    if len(quotes) == len(selected_symbols):
+                    # cTrader can replay an old initial spot snapshot immediately
+                    # after subscription. Keep listening until both sides for every
+                    # requested symbol have independently fresh timestamps.
+                    all_symbols_fresh = all(
+                        symbol_names.get(pair, {}).get("symbol_id") in quotes
+                        and _quote_has_fresh_sides(quotes[symbol_names[pair]["symbol_id"]])
+                        for pair in selected_symbols
+                    )
+                    if all_symbols_fresh:
                         finish()
             except Exception:
                 logger.exception("Unexpected cTrader market-data response at stage=%s", stage["value"])
