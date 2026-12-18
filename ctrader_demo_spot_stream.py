@@ -61,6 +61,7 @@ class CTraderDemoSpotStream:
         self._metadata = {}
         self._symbol_ids = {}
         self._stopped = False
+        self._heartbeat_call = None
 
     def start(self):
         """Start asynchronously; returns the first connection generation."""
@@ -82,6 +83,9 @@ class CTraderDemoSpotStream:
                 "mode": "DEMO", "read_only": True}
 
     def _stop_client(self):
+        if self._heartbeat_call is not None and self._heartbeat_call.active():
+            self._heartbeat_call.cancel()
+        self._heartbeat_call = None
         client, self.client = self.client, None
         if client is not None:
             try:
@@ -95,6 +99,7 @@ class CTraderDemoSpotStream:
         try:
             from ctrader_open_api import Client, Protobuf, TcpProtocol
             from ctrader_open_api.endpoints import EndPoints
+            from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import ProtoHeartbeatEvent
             from ctrader_open_api.messages.OpenApiMessages_pb2 import (
                 ProtoOAApplicationAuthRes, ProtoOAAccountAuthRes,
                 ProtoOASymbolsListRes, ProtoOASymbolByIdRes,
@@ -124,6 +129,15 @@ class CTraderDemoSpotStream:
                 deferred = client.send(request)
                 deferred.addErrback(lambda failure: fail(failure))
                 return deferred
+
+            def schedule_heartbeat():
+                if self._stopped or generation != self.supervisor.generation:
+                    return
+                if stage["name"] != "streaming":
+                    return
+                heartbeat = client.send(ProtoHeartbeatEvent())
+                heartbeat.addErrback(lambda failure: fail("heartbeat failed"))
+                self._heartbeat_call = self.reactor.callLater(8, schedule_heartbeat)
 
             def on_connected(_client):
                 if not self.supervisor.connected(generation):
@@ -193,6 +207,7 @@ class CTraderDemoSpotStream:
                             fail("subscription acknowledgement arrived in invalid state")
                             return
                         stage["name"] = "streaming"
+                        self._heartbeat_call = self.reactor.callLater(8, schedule_heartbeat)
                         logger.info("cTrader DEMO M1 shadow stream active for %s", self.symbols)
                         return
                     if payload == ProtoOASpotEvent().payloadType and stage["name"] == "streaming":
