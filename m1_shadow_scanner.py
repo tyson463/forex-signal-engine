@@ -63,10 +63,16 @@ def _persist_decision(conn, decision):
 
 def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                        now_timestamp=None, symbols=EXECUTION_SYMBOLS,
-                       execute_signal=None):
+                       execute_signal=None, candle_period="M1"):
     """Fetch broker M1 data concurrently, evaluate and persist closed candles."""
     if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
         raise ValueError("A verified DEMO account ID is required.")
+    if candle_period not in {"M1", "M5", "M15"}:
+        raise ValueError("Only M1, M5 and M15 shadow scans are supported.")
+    if candle_period != "M1" and execute_signal is not None:
+        raise ValueError("Higher-timeframe scans are strictly research-only.")
+    period_seconds = {"M1": 60, "M5": 300, "M15": 900}[candle_period]
+    strategy_version = f"single-candle-impulse-0.1-{candle_period}"
     selected = tuple(symbols)
     if not selected or len(set(selected)) != len(selected) or any(s not in PIP_SIZES for s in selected):
         raise ValueError("Only unique configured FX major symbols are supported.")
@@ -79,7 +85,7 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
     with ThreadPoolExecutor(max_workers=min(7, len(selected))) as pool:
         jobs = {
             pool.submit(fetch_history, account_id=account_id, symbol=symbol,
-                        period="M1", count=200): symbol
+                        period=candle_period, count=200): symbol
             for symbol in selected
         }
         for future in as_completed(jobs):
@@ -115,7 +121,7 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 continue
             candles = history_result.get("candles", [])
             if len(candles) < 15:
-                errors.append({"symbol": symbol, "error": "insufficient_completed_m1_history"})
+                errors.append({"symbol": symbol, "error": f"insufficient_completed_{candle_period.lower()}_history"})
                 continue
             candle = candles[-1]
             # Broker decoder marks closed bars only; never infer a forming candle.
@@ -136,6 +142,9 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 decision = evaluator.process(
                     symbol=symbol, candle=candle, history=candles, quote=q,
                     now_timestamp=now, pip_size=PIP_SIZES[symbol],
+                    candle_period_seconds=period_seconds,
+                    max_candle_age_seconds=period_seconds * 1.5,
+                    strategy_version=strategy_version,
                 )
                 decision["mode"] = "DEMO"
                 decision["account_id"] = account_id
@@ -188,6 +197,8 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
     return {
         "status": "SCANNED" if decisions else "NO_DATA",
         "mode": "DEMO",
+        "timeframe": candle_period,
+        "strategy_version": strategy_version,
         "scanned_symbols": len(selected),
         "evaluated_symbols": len(decisions),
         "new_decisions_saved": inserted,
