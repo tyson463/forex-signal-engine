@@ -87,3 +87,52 @@ def test_m1_scan_fails_closed_for_invalid_account():
         assert "DEMO account" in str(exc)
     else:
         raise AssertionError("invalid account must fail closed")
+
+
+def test_m1_execution_callback_runs_once_only_for_new_completed_candle(monkeypatch):
+    from m1_shadow_scanner import CandleShadowEvaluator
+
+    now, candles = _fixture()
+    store = set()
+    calls = []
+
+    def fake_process(self, **kwargs):
+        return {
+            "signal": "BUY", "strategy_version": "single-candle-impulse-0.1",
+            "reason": "test impulse", "_completed_candle": dict(kwargs["candle"]),
+            "_atr": 0.001, "candle_timestamp": kwargs["candle"]["timestamp"],
+            "symbol": kwargs["symbol"], "duplicate": False,
+            "research_only": True, "orders_submitted": False,
+        }
+
+    monkeypatch.setattr(CandleShadowEvaluator, "process", fake_process)
+
+    def connect():
+        return FakeConnection(store)
+
+    def fetch_history(**kwargs):
+        return {"candles": candles}
+
+    def fetch_quotes(**kwargs):
+        return {"prices": [{
+            "symbol": "EURUSD", "status": "available", "bid": 1.1001,
+            "ask": 1.1002, "bid_timestamp": now, "ask_timestamp": now,
+        }]}
+
+    def execute(decision):
+        calls.append(decision)
+        assert decision["_completed_candle"]["complete"] is True
+        assert decision["_atr"] == 0.001
+        return {"status": "NOT_SENT", "orders_submitted": False}
+
+    args = dict(
+        account_id=12345, fetch_history=fetch_history,
+        fetch_quotes=fetch_quotes, connect=connect, now_timestamp=now,
+        symbols=("EURUSD",), execute_signal=execute,
+    )
+    first = run_m1_shadow_scan(**args)
+    second = run_m1_shadow_scan(**args)
+
+    assert len(calls) == 1
+    assert first["decisions"][0]["execution"]["status"] == "NOT_SENT"
+    assert second["decisions"][0]["duplicate"] is True

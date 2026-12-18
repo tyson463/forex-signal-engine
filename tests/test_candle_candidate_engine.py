@@ -1,0 +1,96 @@
+from candle_candidate_engine import build_demo_candle_candidate
+
+
+def _base(signal="BUY"):
+    candle = {
+        "timestamp": 1_800_000_000, "open": 1.1000, "high": 1.1020,
+        "low": 1.0990, "close": 1.1018, "complete": True,
+    }
+    quote = {
+        "mode": "DEMO", "account_id": 123,
+        "prices": [{
+            "symbol": "EURUSD", "status": "available",
+            "bid": 1.1017, "ask": 1.1018,
+            "bid_timestamp": 1_800_000_000_000,
+            "ask_timestamp": 1_800_000_000_000,
+        }],
+    }
+    contract = {
+        "mode": "DEMO",
+        "contract": {
+            "symbol_name": "EURUSD", "symbol_id": 1, "digits": 5,
+            "pip_position": 4, "quote_asset_id": 2, "base_asset_id": 1,
+            "volume_unit": "ctrader_protocol_cents",
+            "commission": 0, "precise_trading_commission_rate": 0,
+            "min_commission": 0, "precise_min_commission": 0,
+            "pnl_conversion_fee_rate": 0, "trading_mode": 0,
+            "short_selling_enabled": True, "min_volume": 100,
+            "max_volume": 100000, "step_volume": 100,
+        },
+    }
+    conversion = {
+        "mode": "DEMO", "source_asset_id": 2,
+        "deposit_asset_id": 2, "conversion_rate": 1,
+        "same_currency": True, "quotes": [],
+    }
+    account = {
+        "mode": "DEMO", "account_id": 123, "deposit_asset_id": 2,
+        "account_classification_confirmed": True,
+        "trading_permission_confirmed": True,
+        "token_trade_permission_confirmed": True,
+        "daily_loss_status": "VERIFIED", "risk_ready": True,
+        "equity": 1000, "balance": 1000, "daily_loss_pct": 0,
+        "open_positions_count": 0, "open_positions": [],
+    }
+    return candle, quote, contract, conversion, account
+
+
+def test_wait_signal_never_builds_an_order_candidate(monkeypatch):
+    from candle_candidate_engine import evaluate_candle_opportunity
+
+    monkeypatch.setattr(
+        "candle_candidate_engine.evaluate_candle_opportunity",
+        lambda **kwargs: {"signal": "WAIT", "reason": "weak impulse"},
+    )
+    candle, quote, contract, conversion, account = _base()
+    result = build_demo_candle_candidate(
+        symbol="EURUSD", candle=candle, atr=0.001,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1_800_000_001,
+    )
+    assert result["candidate"] is False
+    assert result["orders_submitted"] is False
+    assert result["signal"] == "WAIT"
+
+
+def test_strong_single_candle_builds_stably_identified_demo_candidate(monkeypatch):
+    monkeypatch.setattr(
+        "candle_candidate_engine.evaluate_candle_opportunity",
+        lambda **kwargs: {"signal": "BUY", "strategy_version": "single-candle-impulse-0.1"},
+    )
+    monkeypatch.setattr(
+        "candle_candidate_engine.size_verified_demo_trade",
+        lambda **kwargs: {
+            "mode": "DEMO", "symbol": "EURUSD", "symbol_id": 1,
+            "digits": 5, "pip_position": 4, "quote_asset_id": 2,
+            "deposit_asset_id": 2, "volume_protocol_units": 100,
+            "risk_budget": 5.0, "estimated_stop_loss": 4.5,
+            "risk_pct": 0.5, "orders_submitted": False,
+        },
+    )
+    candle, quote, contract, conversion, account = _base()
+    result = build_demo_candle_candidate(
+        symbol="EURUSD", candle=candle, atr=0.001,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1_800_000_001,
+    )
+    assert result["candidate"] is True
+    assert result["signal"] == result["side"] == "BUY"
+    assert result["stop_loss"] < candle["low"]
+    assert result["take_profit"] > result["entry_price"]
+    assert result["signal_key"]
+    assert result["client_order_id"].startswith("FSE-")
+    assert result["orders_submitted"] is False
+    assert result["execution_enabled"] is False

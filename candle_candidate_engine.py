@@ -1,0 +1,132 @@
+"""Build a broker-sized DEMO order candidate from one completed M1 impulse candle.
+
+This module only prepares candidates. The existing order ledger and DEMO
+execution pipeline remain responsible for idempotency, preflight and submission.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
+from math import isfinite
+
+from candle_opportunity import STRATEGY_VERSION, evaluate_candle_opportunity
+from config import DEFAULT_RISK_LIMITS, EXECUTION_SYMBOLS
+from demo_risk import DemoRiskError, size_verified_demo_trade
+from order_ledger import make_client_order_id, make_signal_key
+
+
+class CandleCandidateError(ValueError):
+    """Raised when a single-candle signal cannot be safely sized."""
+
+
+def build_demo_candle_candidate(
+    *, symbol, candle, atr, quote_snapshot, contract_response,
+    conversion_snapshot, account_state, now_timestamp=None, risk_pct=0.5,
+):
+    """Return a fully sized, not-submitted DEMO candidate from one M1 candle."""
+    wanted = "".join(ch for ch in str(symbol).upper() if ch.isalpha())
+    if wanted not in EXECUTION_SYMBOLS:
+        raise CandleCandidateError("Only configured DEMO FX majors are eligible.")
+    if not isinstance(contract_response, dict) or contract_response.get("mode") != "DEMO":
+        raise CandleCandidateError("Verified DEMO broker contract is required.")
+    contract = contract_response.get("contract")
+    if not isinstance(contract, dict) or "".join(
+        ch for ch in str(contract.get("symbol_name", "")).upper() if ch.isalpha()
+    ) != wanted:
+        raise CandleCandidateError("Broker contract does not match the requested symbol.")
+    if not isinstance(quote_snapshot, dict) or quote_snapshot.get("mode") != "DEMO":
+        raise CandleCandidateError("A verified DEMO quote snapshot is required.")
+    if quote_snapshot.get("account_id") != account_state.get("account_id"):
+        raise CandleCandidateError("Quote and account snapshots must belong to the same DEMO account.")
+
+    rows = [
+        row for row in quote_snapshot.get("prices", [])
+        if "".join(ch for ch in str(row.get("symbol", "")).upper() if ch.isalpha()) == wanted
+    ]
+    if len(rows) != 1 or rows[0].get("status") != "available":
+        raise CandleCandidateError("A unique executable broker quote is unavailable.")
+    row = rows[0]
+    try:
+        bid, ask = float(row["bid"]), float(row["ask"])
+        bid_stamp, ask_stamp = float(row["bid_timestamp"]), float(row["ask_timestamp"])
+        now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
+        digits, pip_position = int(contract["digits"]), int(contract["pip_position"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CandleCandidateError("Broker quote or contract precision is incomplete.") from exc
+    if not all(isfinite(v) for v in (bid, ask, bid_stamp, ask_stamp, now)):
+        raise CandleCandidateError("Broker quote contains non-finite values.")
+    bid_age, ask_age = now - bid_stamp / 1000.0, now - ask_stamp / 1000.0
+    if any(age < 0 or age > DEFAULT_RISK_LIMITS.max_quote_age_seconds for age in (bid_age, ask_age)):
+        raise CandleCandidateError("Broker bid or ask quote is stale.")
+    if ask < bid or digits < 2 or not 1 <= pip_position <= digits:
+        raise CandleCandidateError("Broker quote or price precision is invalid.")
+
+    pip_size = 10 ** (-pip_position)
+    signal = evaluate_candle_opportunity(
+        candle=candle, atr=atr, bid=bid, ask=ask,
+        bid_timestamp=bid_stamp / 1000.0, ask_timestamp=ask_stamp / 1000.0,
+        now_timestamp=now, pip_size=pip_size,
+        max_spread_to_atr=DEFAULT_RISK_LIMITS.max_spread_to_atr,
+    )
+    if signal.get("signal") not in {"BUY", "SELL"}:
+        return {
+            "mode": "DEMO", "candidate": False, "signal": "WAIT",
+            "orders_submitted": False, "execution_enabled": False,
+            "research_only": False, "decision": signal,
+        }
+
+    side = signal["signal"]
+    entry = ask if side == "BUY" else bid
+    atr_value = float(atr)
+    if not isfinite(atr_value) or atr_value <= 0:
+        raise CandleCandidateError("ATR must be finite and positive.")
+    # Put protection beyond the signal candle extreme with a small ATR buffer.
+    # A 2R target is derived from the actual rounded stop distance.
+    if side == "BUY":
+        stop = min(float(candle["low"]) - 0.10 * atr_value, entry - 0.50 * atr_value)
+        take = entry + 2.0 * (entry - stop)
+    else:
+        stop = max(float(candle["high"]) + 0.10 * atr_value, entry + 0.50 * atr_value)
+        take = entry - 2.0 * (stop - entry)
+    step = Decimal(1).scaleb(-digits)
+    stop_d, take_d = Decimal(str(stop)), Decimal(str(take))
+    if side == "BUY":
+        stop = float((stop_d / step).to_integral_value(rounding=ROUND_FLOOR) * step)
+        take = float((take_d / step).to_integral_value(rounding=ROUND_CEILING) * step)
+    else:
+        stop = float((stop_d / step).to_integral_value(rounding=ROUND_CEILING) * step)
+        take = float((take_d / step).to_integral_value(rounding=ROUND_FLOOR) * step)
+    spread_pips = (ask - bid) / pip_size
+    try:
+        sizing = size_verified_demo_trade(
+            contract=contract, conversion_snapshot=conversion_snapshot,
+            account_state=account_state, side=side, entry=entry,
+            stop_loss=stop, take_profit=take, bid=bid, ask=ask,
+            quote_age_seconds=max(bid_age, ask_age),
+            spread_pips=spread_pips,
+            spread_to_atr=(ask - bid) / atr_value,
+            risk_pct=risk_pct,
+        )
+    except DemoRiskError as exc:
+        raise CandleCandidateError(str(exc)) from exc
+
+    stamp = candle["timestamp"]
+    signal_key = make_signal_key(
+        account_id=int(account_state["account_id"]), symbol=wanted, side=side,
+        strategy_version=STRATEGY_VERSION,
+        h4_timestamp=stamp, h1_timestamp=stamp, m15_timestamp=stamp,
+    )
+    return {
+        **sizing,
+        "mode": "DEMO", "candidate": True, "signal": side, "side": side,
+        "symbol": wanted, "entry_price": entry, "stop_loss": stop,
+        "take_profit": take, "signal_key": signal_key,
+        "client_order_id": make_client_order_id(
+            account_id=int(account_state["account_id"]), signal_key=signal_key,
+        ),
+        "strategy_version": STRATEGY_VERSION,
+        "candle_timestamp": int(stamp),
+        "quote_age_seconds": max(bid_age, ask_age),
+        "orders_submitted": False, "execution_enabled": False,
+        "research_only": False, "decision": signal,
+    }
