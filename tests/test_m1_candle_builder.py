@@ -41,6 +41,19 @@ def test_out_of_order_ticks_are_ignored_and_gaps_are_not_filled():
     assert candle["timestamp"] == 60
 
 
+def test_out_of_order_tick_inside_same_minute_cannot_rewrite_close():
+    builder = M1BidCandleBuilder()
+    builder.update("EURUSD", timestamp_ms=60_000, bid=1.1000)
+    builder.update("EURUSD", timestamp_ms=80_000, bid=1.1010)
+    # Older tick, but still inside the same minute: must be ignored entirely.
+    builder.update("EURUSD", timestamp_ms=70_000, bid=1.0900)
+    candle = builder.update("EURUSD", timestamp_ms=120_000, bid=1.1020)
+    assert candle["open"] == 1.1000
+    assert candle["high"] == 1.1010
+    assert candle["low"] == 1.1000
+    assert candle["close"] == 1.1010
+
+
 def test_invalid_ticks_rejected_and_reset_is_symbol_scoped():
     builder = M1BidCandleBuilder()
     with pytest.raises(ValueError):
