@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import signal
 import threading
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,7 @@ from ctrader_historical_data import fetch_demo_historical_candles
 from ctrader_demo_spot_stream import CTraderDemoSpotStream
 from m1_shadow_pipeline import M1ShadowPipeline
 from config import EXECUTION_SYMBOLS
+from candle_demo_execution import execute_completed_candle
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -28,6 +30,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("ctrader-shadow-worker")
 STOP = threading.Event()
+DECISIONS = queue.Queue(maxsize=1000)
 
 
 def _required(name):
@@ -109,13 +112,14 @@ def _record_shadow_decision(decision):
     if not symbol or isinstance(candle_timestamp, bool) or not isinstance(candle_timestamp, int):
         logger.error("Skipping malformed shadow decision persistence")
         return
+    safe_decision = {key: value for key, value in decision.items() if not key.startswith("_")}
     with _db() as conn:
         conn.execute("""
             INSERT INTO candle_shadow_decisions
                 (symbol, candle_timestamp, signal, strategy_version, decision)
             VALUES (%s, %s, %s, %s, %s::jsonb)
             ON CONFLICT (symbol, candle_timestamp, strategy_version) DO NOTHING
-        """, (symbol, candle_timestamp, signal, version, json.dumps(decision, default=str)))
+        """, (symbol, candle_timestamp, signal, version, json.dumps(safe_decision, default=str)))
     logger.info(
         "SHADOW symbol=%s candle=%s signal=%s reason=%s research_only=%s",
         symbol, candle_timestamp, signal, decision.get("reason"),
@@ -147,11 +151,18 @@ def main():
             raise CTraderAuthError("Insufficient completed M1 history for " + symbol)
         logger.info("Warmed %s with %d completed DEMO M1 candles", symbol, count)
 
+    def enqueue_decision(decision):
+        try:
+            DECISIONS.put_nowait(decision)
+        except queue.Full:
+            # Fail closed: a dropped signal is preferable to an unbounded queue.
+            logger.error("Decision queue full; dropping completed candle signal.")
+
     stream = CTraderDemoSpotStream(
         client_id=client_id, client_secret=client_secret,
         account_id=account_id, accounts=accounts,
         token_provider=_token_provider, pipeline=pipeline,
-        symbols=EXECUTION_SYMBOLS, on_decision=_record_shadow_decision,
+        symbols=EXECUTION_SYMBOLS, on_decision=enqueue_decision,
     )
 
     def shutdown(_signum, _frame):
@@ -163,12 +174,42 @@ def main():
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     stream.start()
-    logger.info("DEMO shadow worker started; execution_enabled=false")
-    while not STOP.wait(5):
+    execution_enabled = (
+        os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() == "true"
+        and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
+    )
+    logger.info(
+        "DEMO candle worker started; execution_enabled=%s live_trading_enabled=false",
+        execution_enabled,
+    )
+    while not STOP.wait(1):
         status = stream.status()
         if not status["market_data_usable"]:
             logger.warning("DEMO market feed not ready: %s", status)
-    logger.info("DEMO shadow worker stopped")
+        try:
+            decision = DECISIONS.get_nowait()
+        except queue.Empty:
+            continue
+        try:
+            _record_shadow_decision(decision)
+            if execution_enabled and decision.get("signal") in {"BUY", "SELL"}:
+                result = execute_completed_candle(
+                    decision=decision, account_id=account_id,
+                    token_provider=_token_provider, db_connect=_db,
+                )
+                logger.info(
+                    "CANDLE_ORDER_RESULT symbol=%s signal=%s result=%s",
+                    decision.get("symbol"), decision.get("signal"),
+                    json.dumps(result, default=str)[:1200],
+                )
+        except Exception as exc:
+            logger.exception(
+                "Completed candle processing failed closed for %s: %s",
+                decision.get("symbol"), str(exc)[:240],
+            )
+        finally:
+            DECISIONS.task_done()
+    logger.info("DEMO candle worker stopped")
 
 
 if __name__ == "__main__":
