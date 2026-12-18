@@ -1,0 +1,42 @@
+services:
+  - type: worker
+    name: forex-signal-engine-candle-worker
+    runtime: docker
+    plan: 0.5c-512mb
+    region: singapore
+    repo: https://github.com/tyson463/forex-signal-engine
+    branch: feat/candle-opportunity-engine
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python ctrader_stream_worker.py
+    envVars:
+      - key: DATABASE_URL
+        fromService:
+          name: forex-signal-engine-v2
+          type: web
+          envVarKey: DATABASE_URL
+      - key: TOKEN_ENCRYPTION_KEY
+        fromService:
+          name: forex-signal-engine-v2
+          type: web
+          envVarKey: TOKEN_ENCRYPTION_KEY
+      - key: CTRADER_CLIENT_ID
+        fromService:
+          name: forex-signal-engine-v2
+          type: web
+          envVarKey: CTRADER_CLIENT_ID
+      - key: CTRADER_CLIENT_SECRET
+        fromService:
+          name: forex-signal-engine-v2
+          type: web
+          envVarKey: CTRADER_CLIENT_SECRET
+      - key: MODE
+        value: DEMO
+      - key: LIVE_TRADING_ENABLED
+        value: "false"
+      - key: DEMO_AUTONOMOUS_TRADING_ENABLED
+        value: "false"
+      - key: ENABLE_CANDLE_DEMO_EXECUTION
+        value: "false"
+      - key: LOG_LEVEL
+        value: INFO
