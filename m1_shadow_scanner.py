@@ -131,13 +131,18 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 decision.pop("_atr", None)
                 decision["mode"] = "DEMO"
                 decision["account_id"] = account_id
-                decisions.append(decision)
                 if not decision.get("duplicate"):
-                    inserted += int(_persist_decision(conn, decision))
+                    saved = _persist_decision(conn, decision)
+                    inserted += int(saved)
+                    if not saved:
+                        decision["duplicate"] = True
+                        decision["signal"] = "SKIP"
+                        decision["reason"] = "This symbol and completed candle were already recorded."
+                decisions.append(decision)
             except (ValueError, TypeError, KeyError) as exc:
                 errors.append({"symbol": symbol, "error": type(exc).__name__})
 
-        signal_count = sum(1 for d in decisions if d.get("signal") in {"BUY", "SELL"})
+        signal_count = sum(1 for d in decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"})
         conn.execute("""
             INSERT INTO m1_scan_runs
                 (mode, scanned_symbols, evaluated_symbols, signals, errors)
@@ -150,7 +155,7 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         "scanned_symbols": len(selected),
         "evaluated_symbols": len(decisions),
         "new_decisions_saved": inserted,
-        "signals": sum(1 for d in decisions if d.get("signal") in {"BUY", "SELL"}),
+        "signals": sum(1 for d in decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"}),
         "decisions": decisions,
         "errors": errors,
         "research_only": True,
