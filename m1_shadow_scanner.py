@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 from candle_shadow_evaluator import CandleShadowEvaluator
+from candle_structure_confirmation import evaluate_candle_with_structure
 from config import EXECUTION_SYMBOLS
 
 PIP_SIZES = {
@@ -111,6 +112,7 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
 
     evaluator = CandleShadowEvaluator(atr_period=14)
     decisions = []
+    hybrid_decisions = []
     inserted = 0
     with connect() as conn:
         ensure_m1_shadow_schema(conn)
@@ -205,6 +207,44 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 if execution_result is not None:
                     decision["execution"] = execution_result
                 decisions.append(decision)
+
+                # Side-by-side M1 research only: use the exact same completed
+                # bars and bid/ask snapshot, persist under a separate version,
+                # and never pass this hybrid result to the execution callback.
+                if candle_period == "M1" and len(candles) >= 40:
+                    try:
+                        hybrid = evaluate_candle_with_structure(
+                            candles=candles, bid=q["bid"], ask=q["ask"],
+                            bid_timestamp=q["bid_timestamp"],
+                            ask_timestamp=q["ask_timestamp"],
+                            now_timestamp=evaluation_now,
+                            pip_size=PIP_SIZES[symbol],
+                            candle_period_seconds=period_seconds,
+                            max_candle_age_seconds=period_seconds * 1.5,
+                        )
+                        hybrid.update({
+                            "symbol": symbol,
+                            "candle_timestamp": int(candle["timestamp"]),
+                            "mode": "DEMO",
+                            "account_id": account_id,
+                            "duplicate": False,
+                            "research_only": True,
+                            "execution_enabled": False,
+                            "execution_path_armed": False,
+                            "orders_submitted": False,
+                        })
+                        hybrid_saved = _persist_decision(conn, hybrid)
+                        inserted += int(hybrid_saved)
+                        if not hybrid_saved:
+                            hybrid["duplicate"] = True
+                            hybrid["signal"] = "SKIP"
+                            hybrid["reason"] = "Hybrid decision already recorded for this candle."
+                        hybrid_decisions.append(hybrid)
+                    except (ValueError, TypeError, KeyError) as exc:
+                        errors.append({
+                            "symbol": symbol,
+                            "error": "hybrid_evaluation_" + type(exc).__name__,
+                        })
             except (ValueError, TypeError, KeyError) as exc:
                 errors.append({"symbol": symbol, "error": type(exc).__name__})
 
@@ -233,6 +273,8 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         "new_decisions_saved": inserted,
         "signals": sum(1 for d in decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"}),
         "decisions": decisions,
+        "hybrid_decisions": hybrid_decisions,
+        "hybrid_signals": sum(1 for d in hybrid_decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"}),
         "errors": errors,
         "research_only": execute_signal is None,
         "execution_enabled": execute_signal is not None,
