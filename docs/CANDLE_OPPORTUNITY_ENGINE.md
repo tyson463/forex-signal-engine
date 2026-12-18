@@ -100,3 +100,29 @@ It should be deployed only as a separate Render Background Worker after reviewin
 the additional service/resource cost. The web service, existing five-minute
 scheduler, existing trading route, and open position remain unchanged. The worker
 is shadow-only even when running.
+
+
+## DEMO execution handoff
+
+The worker now queues completed M1 decisions outside the cTrader reactor callback.
+When both `DEMO_AUTONOMOUS_TRADING_ENABLED=true` and
+`ENABLE_CANDLE_DEMO_EXECUTION=true` are explicitly set, BUY/SELL decisions are
+re-evaluated against a fresh broker quote, broker contract, account-currency
+conversion, current DEMO account state, and reconstructed UTC-day loss history.
+The candidate is sized by the existing `demo_risk.py` checks.
+
+Before any network send, the worker persists a unique order intent in
+`demo_order_intents`, runs the same execution preflight as the order executor,
+then marks the intent SENT. The existing `demo_execution.py` path performs its
+own fresh account/quote/daily-risk checks, submits only to cTrader DEMO, and
+reconciles the filled position's broker-side stop and target. Ambiguous outcomes
+are persisted UNKNOWN and are never retried automatically. Duplicate M1 signal
+identities cannot create duplicate orders.
+
+The worker remains disabled for execution by default. Production cutover also
+requires the dedicated Render Background Worker to be provisioned with the
+existing encrypted OAuth database credentials and the two explicit execution
+switches. The current web service's Uvicorn command does not start this worker.
+Do not enable the switches on the web service or merge/deploy this branch until
+the worker deployment, exit-management loop, and broker-side demo verification
+are completed.
