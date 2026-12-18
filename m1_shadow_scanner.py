@@ -1,8 +1,7 @@
-"""Stateless, idempotent M1 shadow scanner orchestration.
+"""Stateless, idempotent M1 scanner with an optional guarded DEMO execution handoff.
 
-This module is research-only. It evaluates the latest completed broker M1 candle
-for configured FX majors and persists one decision per symbol/candle/version.
-It never submits orders.
+It evaluates only completed broker M1 candles, persists each decision once,
+and calls the separately risk-gated DEMO executor only for newly saved BUY/SELL signals.
 """
 from __future__ import annotations
 
@@ -168,6 +167,14 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
             VALUES ('DEMO', %s, %s, %s, %s::jsonb)
         """, (len(selected), len(decisions), signal_count, json.dumps(errors)))
 
+    execution_results = [
+        d["execution"] for d in decisions if isinstance(d.get("execution"), dict)
+    ]
+    submitted_states = [r.get("orders_submitted") for r in execution_results]
+    orders_submitted = (
+        None if any(value is None for value in submitted_states)
+        else any(value is True for value in submitted_states)
+    )
     return {
         "status": "SCANNED" if decisions else "NO_DATA",
         "mode": "DEMO",
@@ -177,8 +184,9 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         "signals": sum(1 for d in decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"}),
         "decisions": decisions,
         "errors": errors,
-        "research_only": True,
-        "orders_submitted": False,
+        "research_only": execute_signal is None,
+        "execution_attempts": len(execution_results),
+        "orders_submitted": orders_submitted,
         "live_trading_enabled": False,
         "scanned_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
     }
