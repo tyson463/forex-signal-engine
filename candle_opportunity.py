@@ -143,3 +143,41 @@ def _wait(reason, **extra):
         "reason": reason,
         **extra,
     }
+
+
+
+def calculate_atr(candles, *, period=14):
+    """Calculate simple ATR from completed candles only, without look-ahead.
+
+    Requires period + 1 chronological candles because true range uses the
+    previous candle close. Returns None when there is insufficient history.
+    """
+    if isinstance(period, bool) or not isinstance(period, int) or period < 1:
+        raise ValueError("ATR period must be a positive integer.")
+    if not isinstance(candles, (list, tuple)):
+        raise ValueError("candles must be a list or tuple.")
+    if len(candles) < period + 1:
+        return None
+
+    rows = candles[-(period + 1):]
+    previous_timestamp = None
+    true_ranges = []
+    previous_close = None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("complete") is not True:
+            raise ValueError("ATR requires completed candle dictionaries.")
+        timestamp = _finite_positive(row.get("timestamp"), "candle timestamp")
+        high = _finite_positive(row.get("high"), "candle high")
+        low = _finite_positive(row.get("low"), "candle low")
+        close = _finite_positive(row.get("close"), "candle close")
+        open_price = _finite_positive(row.get("open"), "candle open")
+        if high < max(open_price, close, low) or low > min(open_price, close, high):
+            raise ValueError("Candle OHLC values are inconsistent.")
+        if previous_timestamp is not None and timestamp <= previous_timestamp:
+            raise ValueError("Candles must be in strictly increasing timestamp order.")
+        if previous_close is not None:
+            true_ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
+        previous_timestamp = timestamp
+        previous_close = close
+
+    return sum(true_ranges) / len(true_ranges)
