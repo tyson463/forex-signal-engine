@@ -161,10 +161,16 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 "bid_timestamp": seconds(quote.get("bid_timestamp") or quote.get("event_timestamp")),
                 "ask_timestamp": seconds(quote.get("ask_timestamp") or quote.get("event_timestamp")),
             }
+            # Re-sample production time after any history refresh so network
+            # latency cannot make an aging candle appear fresher than it is.
+            evaluation_now = float(
+                now_timestamp if now_timestamp is not None
+                else datetime.now(timezone.utc).timestamp()
+            )
             try:
                 decision = evaluator.process(
                     symbol=symbol, candle=candle, history=candles, quote=q,
-                    now_timestamp=now, pip_size=PIP_SIZES[symbol],
+                    now_timestamp=evaluation_now, pip_size=PIP_SIZES[symbol],
                     candle_period_seconds=period_seconds,
                     max_candle_age_seconds=period_seconds * 1.5,
                     strategy_version=strategy_version,
