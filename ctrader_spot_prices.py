@@ -67,13 +67,20 @@ def _timestamp_seconds(value):
 
 
 def _quote_has_fresh_sides(quote, *, now_timestamp=None, max_age_seconds=None):
-    """Require independent, current bid and ask timestamps before ending a snapshot."""
+    """Require recently received broker snapshots for both executable sides.
+
+    cTrader's first spot event after subscription contains its latest bid/ask,
+    even when the market is closed. Its Unix timestamp describes the last spot
+    update, not when this client received the current snapshot. Freshness must
+    therefore use local receive timestamps; broker timestamps remain audit data.
+    """
     if not isinstance(quote, dict):
         return False
     now = time.time() if now_timestamp is None else float(now_timestamp)
     max_age = CANDLE_MAX_QUOTE_AGE_SECONDS if max_age_seconds is None else float(max_age_seconds)
-    for field in ("bid_timestamp", "ask_timestamp"):
-        timestamp = _timestamp_seconds(quote.get(field))
+    for side in ("bid", "ask"):
+        received = quote.get(f"{side}_received_at")
+        timestamp = _timestamp_seconds(received if received is not None else quote.get(f"{side}_timestamp"))
         if timestamp is None:
             return False
         age = now - timestamp
@@ -81,16 +88,20 @@ def _quote_has_fresh_sides(quote, *, now_timestamp=None, max_age_seconds=None):
             return False
     return True
 
-def _merge_spot_quote(event, digits: int, previous=None):
+
+def _merge_spot_quote(event, digits: int, previous=None, *, received_at=None):
     """Merge optional bid/ask fields across spot events for one symbol."""
     quote = dict(previous or {})
     timestamp = int(event.timestamp) if _has_field(event, "timestamp") else None
+    received = time.time() if received_at is None else float(received_at)
     if _has_field(event, "bid"):
         quote["bid"] = _price_from_relative(event.bid, digits)
+        quote["bid_received_at"] = received
         if timestamp is not None:
             quote["bid_timestamp"] = timestamp
     if _has_field(event, "ask"):
         quote["ask"] = _price_from_relative(event.ask, digits)
+        quote["ask_received_at"] = received
         if timestamp is not None:
             quote["ask_timestamp"] = timestamp
     if "bid" not in quote or "ask" not in quote:
@@ -262,7 +273,10 @@ def fetch_demo_spot_prices(
             for pair in selected_symbols:
                 symbol_id = symbol_names.get(pair, {}).get("symbol_id")
                 quote = quotes.get(symbol_id) if symbol_id is not None else None
-                if quote and all(key in quote for key in ("bid", "ask", "bid_timestamp", "ask_timestamp")):
+                if quote and all(key in quote for key in (
+                    "bid", "ask", "bid_timestamp", "ask_timestamp",
+                    "bid_received_at", "ask_received_at",
+                )):
                     rows.append({
                         "symbol": pair, "symbol_id": symbol_id,
                         "symbol_name": symbol_names[pair]["symbol_name"],
@@ -407,8 +421,12 @@ def fetch_demo_spot_prices(
                     pair = next((p for p, item in symbol_names.items() if item["symbol_id"] == symbol_id), None)
                     if not pair:
                         return
+                    # Stamp receipt locally. The broker timestamp is retained
+                    # separately because it represents the last price update,
+                    # not the time this latest snapshot reached the client.
                     quote = _merge_spot_quote(
-                        event, metadata[symbol_id]["digits"], quotes.get(symbol_id)
+                        event, metadata[symbol_id]["digits"], quotes.get(symbol_id),
+                        received_at=time.time(),
                     )
                     if quote is None:
                         return
