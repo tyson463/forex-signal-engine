@@ -156,11 +156,6 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                         "error": "stale_history_refresh_failed",
                         "reason": str(exc)[:180],
                     })
-            def seconds(value):
-                if value is None:
-                    return None
-                value = float(value)
-                return value / 1000.0 if value > 10_000_000_000 else value
             q = {
                 "bid": quote.get("bid"), "ask": quote.get("ask"),
                 "bid_timestamp": seconds(quote.get("bid_timestamp") or quote.get("event_timestamp")),
