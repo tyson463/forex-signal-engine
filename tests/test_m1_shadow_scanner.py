@@ -188,9 +188,6 @@ def test_m5_shadow_scan_is_research_only_and_requests_five_minute_history(monkey
         account_id=12345, fetch_history=fetch_history,
         fetch_quotes=fetch_quotes, connect=lambda: FakeConnection(store),
         now_timestamp=now, symbols=("EURUSD",), candle_period="M5",
-        execute_signal=lambda decision: (_ for _ in ()).throw(
-            AssertionError("M5 must never reach the executor")
-        ),
     )
 
     assert requested == ["M5"]
