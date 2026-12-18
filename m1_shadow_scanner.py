@@ -139,6 +139,7 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 )
                 decision["mode"] = "DEMO"
                 decision["account_id"] = account_id
+                decision["execution_path_armed"] = execute_signal is not None
                 execution_result = None
                 if not decision.get("duplicate"):
                     saved = _persist_decision(conn, decision)
@@ -194,6 +195,9 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         "decisions": decisions,
         "errors": errors,
         "research_only": execute_signal is None,
+        "execution_enabled": execute_signal is not None,
+        "execution_path_armed": execute_signal is not None,
+        "decision_generation_research_only": True,
         "execution_attempts": len(execution_results),
         "orders_submitted": orders_submitted,
         "live_trading_enabled": False,
