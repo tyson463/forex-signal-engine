@@ -1,0 +1,145 @@
+"""Single-completed-candle momentum opportunity detector.
+
+Research-only: this module never submits orders and is deliberately separate
+from the production MTF candidate path until its edge is validated.
+"""
+from __future__ import annotations
+
+from math import isfinite
+
+
+STRATEGY_VERSION = "single-candle-impulse-0.1"
+
+
+def _finite_positive(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be numeric.")
+    value = float(value)
+    if not isfinite(value) or value <= 0:
+        raise ValueError(f"{label} must be finite and positive.")
+    return value
+
+
+def evaluate_candle_opportunity(
+    *,
+    candle,
+    atr,
+    bid,
+    ask,
+    bid_timestamp,
+    ask_timestamp,
+    now_timestamp,
+    pip_size,
+    candle_period_seconds=60,
+    max_candle_age_seconds=90,
+    max_quote_age_seconds=10,
+    max_spread_pips=2.0,
+    max_spread_to_atr=0.12,
+    min_body_ratio=0.60,
+    min_range_to_atr=0.55,
+    max_range_to_atr=2.0,
+    min_close_location=0.80,
+):
+    """Evaluate one closed candle plus a fresh executable quote.
+
+    A single candle can produce BUY/SELL, but only when it has directional body
+    strength, closes near its extreme, has tradable volatility, and transaction
+    costs are bounded. The output is a research signal, never an order.
+    """
+    if not isinstance(candle, dict) or candle.get("complete") is not True:
+        raise ValueError("A fully completed candle is required.")
+    if isinstance(candle_period_seconds, bool) or not isinstance(candle_period_seconds, int) or candle_period_seconds <= 0:
+        raise ValueError("Candle period must be a positive integer.")
+    if not 0 < min_body_ratio <= 1 or not 0.5 <= min_close_location <= 1:
+        raise ValueError("Candle strength thresholds are invalid.")
+    if not 0 < min_range_to_atr <= max_range_to_atr:
+        raise ValueError("Candle volatility thresholds are invalid.")
+
+    open_price = _finite_positive(candle.get("open"), "candle open")
+    high = _finite_positive(candle.get("high"), "candle high")
+    low = _finite_positive(candle.get("low"), "candle low")
+    close = _finite_positive(candle.get("close"), "candle close")
+    stamp = _finite_positive(candle.get("timestamp"), "candle timestamp")
+    atr_value = _finite_positive(atr, "ATR")
+    bid_value = _finite_positive(bid, "bid")
+    ask_value = _finite_positive(ask, "ask")
+    bid_stamp = _finite_positive(bid_timestamp, "bid timestamp")
+    ask_stamp = _finite_positive(ask_timestamp, "ask timestamp")
+    now = _finite_positive(now_timestamp, "current timestamp")
+    pip = _finite_positive(pip_size, "pip size")
+
+    if high < max(open_price, close, low) or low > min(open_price, close, high):
+        raise ValueError("Candle OHLC values are inconsistent.")
+    if ask_value < bid_value:
+        raise ValueError("Ask cannot be below bid.")
+    if now < stamp + candle_period_seconds:
+        raise ValueError("Candle has not closed yet.")
+
+    candle_age = now - (stamp + candle_period_seconds)
+    bid_age = now - bid_stamp
+    ask_age = now - ask_stamp
+    if candle_age > max_candle_age_seconds or candle_age < 0:
+        return _wait("Completed candle is stale.", candle_age_seconds=candle_age)
+    if min(bid_age, ask_age) < 0 or max(bid_age, ask_age) > max_quote_age_seconds:
+        return _wait("Bid/ask quote is stale or timestamped in the future.")
+
+    candle_range = high - low
+    if candle_range <= 0:
+        return _wait("Zero-range candle has no directional impulse.")
+    body_ratio = abs(close - open_price) / candle_range
+    close_location = (close - low) / candle_range
+    range_to_atr = candle_range / atr_value
+    spread = ask_value - bid_value
+    spread_pips = spread / pip
+    spread_to_atr = spread / atr_value
+
+    common = {
+        "strategy_version": STRATEGY_VERSION,
+        "research_only": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "candle_timestamp": stamp,
+        "candle_age_seconds": round(candle_age, 3),
+        "body_ratio": round(body_ratio, 4),
+        "close_location": round(close_location, 4),
+        "range_to_atr": round(range_to_atr, 4),
+        "spread_pips": round(spread_pips, 4),
+        "spread_to_atr": round(spread_to_atr, 5),
+    }
+
+    if spread_pips > max_spread_pips or spread_to_atr > max_spread_to_atr:
+        return {**common, "signal": "WAIT", "reason": "Spread is too expensive relative to the candle and ATR."}
+    if range_to_atr < min_range_to_atr:
+        return {**common, "signal": "WAIT", "reason": "Candle impulse is too small relative to ATR."}
+    if range_to_atr > max_range_to_atr:
+        return {**common, "signal": "WAIT", "reason": "Candle is overextended; avoid chasing the move."}
+    if body_ratio < min_body_ratio:
+        return {**common, "signal": "WAIT", "reason": "Candle body is too weak relative to its range."}
+
+    if close > open_price and close_location >= min_close_location:
+        side, entry = "BUY", ask_value
+        reason = "One completed bullish impulse candle closed near its high; quote and cost filters passed."
+    elif close < open_price and close_location <= (1.0 - min_close_location):
+        side, entry = "SELL", bid_value
+        reason = "One completed bearish impulse candle closed near its low; quote and cost filters passed."
+    else:
+        return {**common, "signal": "WAIT", "reason": "Candle direction did not finish near its directional extreme."}
+
+    return {
+        **common,
+        "signal": side,
+        "entry_reference": entry,
+        "reason": reason,
+    }
+
+
+def _wait(reason, **extra):
+    return {
+        "strategy_version": STRATEGY_VERSION,
+        "research_only": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "signal": "WAIT",
+        "reason": reason,
+        **extra,
+    }
