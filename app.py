@@ -111,7 +111,7 @@ def health():
     return {"status": "ok", "mode": "DEMO", "live_trading_enabled": False}
 
 
-def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str = "M1"):
+def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str = "M1", *, force_research_only: bool = False):
     """Run an idempotent broker-candle scan; only M1 may use guarded DEMO execution."""
     _require_start_key(x_start_key)
     if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
@@ -178,6 +178,7 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
             and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
             and candle_period == "M1"
             and (datetime.now(timezone.utc) + timedelta(hours=3)).weekday() < 5
+            and not force_research_only
         )
 
         def execute_m1_signal(decision):
@@ -1359,9 +1360,21 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 "orders_submitted": False, "live_trading_enabled": False,
             }
 
-        # M1 cutover: keep this five-minute scheduler responsible for
-        # profit protection, but never run the retired legacy MTF entry engine.
+        # M1 cutover: run the candle scanner after profit protection. The
+        # scheduler path is deliberately research-only: no entry execution
+        # callback is armed, even if the standalone M1 route is configured for
+        # guarded DEMO execution. The hybrid candle+structure decision is also
+        # persisted separately by the scanner and can never reach execution.
         if os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true":
+            m1_scan = _run_ctrader_candle_shadow_scan(
+                x_start_key, "M1", force_research_only=True,
+            )
+            logger.info(
+                "Autonomous DEMO M1 shadow scan completed evaluated=%s signals=%s hybrid_evaluated=%s hybrid_signals=%s",
+                m1_scan.get("evaluated_symbols"), m1_scan.get("signals"),
+                len(m1_scan.get("hybrid_decisions", [])),
+                m1_scan.get("hybrid_signals"),
+            )
             return {
                 "mode": "DEMO", "status": "CANDLE_ENGINE_PRIMARY_ACTIVE",
                 "entry_engine": "single-candle-m1",
@@ -1369,6 +1382,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 "account_id": account_id,
                 "open_positions_count": account_snapshot.get("open_positions_count"),
                 "profit_manager": decision,
+                "m1_shadow_scan": m1_scan,
                 "orders_submitted": False, "live_trading_enabled": False,
             }
 
