@@ -66,6 +66,7 @@ def build_demo_candle_candidate(
         candle=candle, atr=atr, bid=bid, ask=ask,
         bid_timestamp=bid_stamp / 1000.0, ask_timestamp=ask_stamp / 1000.0,
         now_timestamp=now, pip_size=pip_size,
+        max_spread_to_atr=DEFAULT_RISK_LIMITS.max_spread_to_atr,
     )
     if signal.get("signal") not in {"BUY", "SELL"}:
         return {
@@ -102,7 +103,9 @@ def build_demo_candle_candidate(
             account_state=account_state, side=side, entry=entry,
             stop_loss=stop, take_profit=take, bid=bid, ask=ask,
             quote_age_seconds=max(bid_age, ask_age),
-            spread_pips=spread_pips, risk_pct=risk_pct,
+            spread_pips=spread_pips,
+            spread_to_atr=(ask - bid) / atr_value,
+            risk_pct=risk_pct,
         )
     except DemoRiskError as exc:
         raise CandleCandidateError(str(exc)) from exc
