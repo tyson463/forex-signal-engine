@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
 
-from ctrader_auth import CTraderAuthError, refresh_access_token
+from ctrader_auth import CTraderAuthError, refresh_access_token, select_demo_account
 from ctrader_accounts import discover_authorized_accounts
 from ctrader_historical_data import fetch_demo_historical_candles
 from ctrader_demo_spot_stream import CTraderDemoSpotStream
@@ -131,12 +131,28 @@ def _record_shadow_decision(decision):
 def main():
     client_id = _required("CTRADER_CLIENT_ID")
     client_secret = _required("CTRADER_CLIENT_SECRET")
-    account_id = int(_required("CTRADER_DEMO_ACCOUNT_ID"))
+    if os.getenv("MODE", "DEMO").strip().upper() != "DEMO":
+        raise RuntimeError("Candle worker refuses to start outside DEMO mode.")
+    if os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
+        raise RuntimeError("Candle worker refuses to start while live trading is enabled.")
     token = _token_provider()
     account_result = discover_authorized_accounts(
         client_id=client_id, client_secret=client_secret, access_token=token,
     )
     accounts = account_result.get("accounts", [])
+    demo_accounts = [
+        item for item in accounts
+        if item.get("classification_confirmed") is True
+        and item.get("isLive") is False
+        and isinstance(item.get("ctidTraderAccountId"), int)
+        and item.get("ctidTraderAccountId") > 0
+    ]
+    if len(demo_accounts) != 1:
+        raise CTraderAuthError(
+            "Exactly one explicitly classified DEMO account is required by the candle worker."
+        )
+    account_id = int(demo_accounts[0]["ctidTraderAccountId"])
+    select_demo_account(accounts, account_id)
     _ensure_shadow_schema()
     pipeline = M1ShadowPipeline(atr_period=14, history_size=240)
 
