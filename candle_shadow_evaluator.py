@@ -25,7 +25,9 @@ class CandleShadowEvaluator:
         self._order = deque()
         self._evaluator = evaluator or evaluate_candle_opportunity
 
-    def process(self, *, symbol, candle, history, quote, now_timestamp, pip_size):
+    def process(self, *, symbol, candle, history, quote, now_timestamp, pip_size,
+                candle_period_seconds=60, max_candle_age_seconds=None,
+                strategy_version="single-candle-impulse-0.1"):
         """Return a shadow decision, or a duplicate marker for a seen candle.
 
         history must contain chronological completed candles including candle.
@@ -55,7 +57,7 @@ class CandleShadowEvaluator:
         atr = calculate_atr(history, period=self.atr_period)
         if atr is None:
             decision = {
-                "strategy_version": "single-candle-impulse-0.1",
+                "strategy_version": strategy_version,
                 "signal": "WAIT", "reason": "Insufficient completed candle history for ATR.",
                 "research_only": True, "execution_enabled": False,
                 "orders_submitted": False,
@@ -67,9 +69,12 @@ class CandleShadowEvaluator:
                 bid_timestamp=quote.get("bid_timestamp"),
                 ask_timestamp=quote.get("ask_timestamp"),
                 now_timestamp=now_timestamp, pip_size=pip_size,
+                candle_period_seconds=candle_period_seconds,
+                max_candle_age_seconds=max_candle_age_seconds or candle_period_seconds * 1.5,
             )
 
         self._remember(key)
+        decision["strategy_version"] = strategy_version
         return {
             **decision,
             "_completed_candle": dict(candle),
