@@ -133,15 +133,44 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                     return None
                 value = float(value)
                 return value / 1000.0 if value > 10_000_000_000 else value
+
+            # cTrader can occasionally return an old final bar even though the
+            # request succeeded. Refresh that symbol once; keep the same strict
+            # age limit and never fall back to accepting the stale candle.
+            candle_stamp = seconds(candle.get("timestamp"))
+            max_age = period_seconds * 1.5
+            if candle_stamp is not None and now - candle_stamp > max_age:
+                try:
+                    refreshed = fetch_history(
+                        account_id=account_id, symbol=symbol,
+                        period=candle_period, count=200,
+                    )
+                    refreshed_candles = refreshed.get("candles", [])
+                    if len(refreshed_candles) >= 15 and refreshed_candles[-1].get("complete") is True:
+                        history_result = refreshed
+                        candles = refreshed_candles
+                        candle = candles[-1]
+                except Exception as exc:
+                    errors.append({
+                        "symbol": symbol,
+                        "error": "stale_history_refresh_failed",
+                        "reason": str(exc)[:180],
+                    })
             q = {
                 "bid": quote.get("bid"), "ask": quote.get("ask"),
                 "bid_timestamp": seconds(quote.get("bid_timestamp") or quote.get("event_timestamp")),
                 "ask_timestamp": seconds(quote.get("ask_timestamp") or quote.get("event_timestamp")),
             }
+            # Re-sample production time after any history refresh so network
+            # latency cannot make an aging candle appear fresher than it is.
+            evaluation_now = float(
+                now_timestamp if now_timestamp is not None
+                else datetime.now(timezone.utc).timestamp()
+            )
             try:
                 decision = evaluator.process(
                     symbol=symbol, candle=candle, history=candles, quote=q,
-                    now_timestamp=now, pip_size=PIP_SIZES[symbol],
+                    now_timestamp=evaluation_now, pip_size=PIP_SIZES[symbol],
                     candle_period_seconds=period_seconds,
                     max_candle_age_seconds=period_seconds * 1.5,
                     strategy_version=strategy_version,
