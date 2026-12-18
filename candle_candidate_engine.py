@@ -124,6 +124,6 @@ def build_demo_candle_candidate(
         "strategy_version": STRATEGY_VERSION,
         "candle_timestamp": int(stamp),
         "quote_age_seconds": max(bid_age, ask_age),
-        "orders_submitted": False, "execution_enabled": True,
+        "orders_submitted": False, "execution_enabled": False,
         "research_only": False, "decision": signal,
     }
