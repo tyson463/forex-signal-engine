@@ -17,7 +17,7 @@ from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_spot_prices import fetch_demo_spot_prices
 from demo_execution import (
-    execute_reserved_demo_market_order, validate_demo_execution_candidate, DemoExecutionError,
+    execute_reserved_demo_market_order, _preflight, DemoExecutionError,
 )
 from order_ledger import (
     order_fingerprint, reserve_order_intent, transition_order_intent,
@@ -147,7 +147,7 @@ def execute_completed_candle(*, decision, account_id, token_provider, db_connect
         }
 
     try:
-        validate_demo_execution_candidate(
+        _preflight(
             candidate=candidate, account_state=verified_account, account_id=account_id,
         )
     except DemoExecutionError as exc:
