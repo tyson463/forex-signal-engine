@@ -32,7 +32,8 @@ def test_symbols_are_aggregated_independently():
 def test_out_of_order_ticks_are_ignored_and_gaps_are_not_filled():
     builder = M1BidCandleBuilder()
     builder.update("USDJPY", timestamp_ms=60_000, bid=150.0)
-    builder.update("USDJPY", timestamp_ms=90_000, bid=149.0)
+    # This tick belongs to the previous minute and must not alter the candle.
+    builder.update("USDJPY", timestamp_ms=59_000, bid=149.0)
     candle = builder.update("USDJPY", timestamp_ms=240_000, bid=151.0)
     assert candle["high"] == 150.0
     assert candle["low"] == 150.0
