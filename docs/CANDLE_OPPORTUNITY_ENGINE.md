@@ -66,3 +66,36 @@ rotating OAuth credentials safely, subscribe to the configured FX symbols, and
 feed timestamped `ProtoOASpotEvent` values into `M1ShadowPipeline`.
 It must remain read-only and shadow-only until feed recovery, timestamp units,
 quote freshness, and realistic net-cost performance are verified.
+
+
+## Persistent DEMO stream implementation
+
+`ctrader_demo_spot_stream.py` now implements the Spotware Python SDK connection
+callbacks and the DEMO authentication sequence: application auth, verified
+account auth, broker symbol discovery, symbol precision lookup, and spot
+subscription. It routes timestamped `ProtoOASpotEvent` bid/ask updates into
+`M1ShadowPipeline`. The stream sends protocol heartbeats every eight seconds,
+uses the existing capped reconnect supervisor, and obtains a fresh access token
+through an injected provider on every new connection.
+
+`ctrader_stream_worker.py` is the standalone process entrypoint. It reads the
+existing encrypted OAuth rows, refreshes and stores rotated tokens before expiry,
+re-verifies the selected account as DEMO, warms each of the seven major-pair
+histories with completed broker M1 bars, then starts the read-only shadow stream.
+Shadow decisions are structured logs only at this stage; no orders or position
+changes are possible from this worker.
+
+Required worker environment:
+- `DATABASE_URL`
+- `TOKEN_ENCRYPTION_KEY`
+- `CTRADER_CLIENT_ID`
+- `CTRADER_CLIENT_SECRET`
+- `CTRADER_DEMO_ACCOUNT_ID` (the already confirmed DEMO account ID)
+
+Run command: `python ctrader_stream_worker.py`.
+
+**Deployment gate:** this worker is not wired into Render and has not been started.
+It should be deployed only as a separate Render Background Worker after reviewing
+the additional service/resource cost. The web service, existing five-minute
+scheduler, existing trading route, and open position remain unchanged. The worker
+is shadow-only even when running.
