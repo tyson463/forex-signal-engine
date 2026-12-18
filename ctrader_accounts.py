@@ -4,6 +4,7 @@ This module performs application auth and account-list retrieval only. It never
 authenticates a trading account, requests prices, or creates/modifies orders.
 """
 from __future__ import annotations
+from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 import hashlib
@@ -78,6 +79,7 @@ def _account_summary(account):
     }
 
 
+@serialize_ctrader_connection
 def discover_authorized_accounts(
     *, client_id: str, client_secret: str, access_token: str, timeout: float = 20.0
 ):
