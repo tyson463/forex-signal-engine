@@ -503,11 +503,16 @@ def ctrader_demo_daily_loss(
             from_timestamp=from_ms,
             to_timestamp=to_ms,
         )
+        broker_currency = account_after.get("deposit_asset_code")
+        objective_currency = broker_currency or USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY
+        objective_currency_source = "BROKER_VERIFIED" if broker_currency else "USER_CONFIRMED"
         daily["daily_profit_objective"] = evaluate_daily_profit_objective(
             daily_net_pnl=daily.get("daily_pnl"),
-            currency=account_after.get("deposit_asset_code"),
+            currency=objective_currency,
+            currency_source=objective_currency_source,
             verified=daily.get("daily_loss_status") == "VERIFIED" and daily.get("risk_ready") is True,
         )
+        daily["deposit_currency_source"] = objective_currency_source
         daily["as_of_utc"] = datetime.now(timezone.utc).isoformat()
         return {"mode": "DEMO", "account_id": account_id, **account_after, **daily, "token_trade_permission_confirmed": history.get("trade_permission_confirmed"), "token_permission_scope": history.get("permission_scope")}
     except HTTPException:
