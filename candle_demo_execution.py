@@ -1,0 +1,220 @@
+"""Single-candle DEMO execution handoff with persistent idempotency.
+
+This module is called only by the dedicated worker. It rebuilds fresh broker
+state for every completed candle and delegates final checks/submission to the
+existing protected DEMO execution module.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import logging
+import os
+
+from candle_candidate_engine import build_demo_candle_candidate
+from ctrader_account_state import fetch_demo_account_state
+from ctrader_contract_data import fetch_demo_symbol_contract
+from ctrader_conversion_quotes import fetch_demo_conversion_quotes
+from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
+from ctrader_spot_prices import fetch_demo_spot_prices
+from demo_execution import (
+    execute_reserved_demo_market_order, validate_demo_execution_candidate, DemoExecutionError,
+)
+from order_ledger import (
+    OrderLedgerError, make_signal_key, make_client_order_id,
+    order_fingerprint, reserve_order_intent, transition_order_intent,
+)
+
+logger = logging.getLogger("candle-demo-execution")
+
+
+class CandleExecutionPipelineError(RuntimeError):
+    """Raised when a single-candle DEMO execution cannot be safely prepared."""
+
+
+def _common_credentials(token):
+    return {
+        "client_id": os.environ["CTRADER_CLIENT_ID"],
+        "client_secret": os.environ["CTRADER_CLIENT_SECRET"],
+        "access_token": token,
+    }
+
+
+def execute_completed_candle(*, decision, account_id, token_provider, db_connect):
+    """Prepare, reserve and submit at most one fully protected DEMO order.
+
+    The callback is synchronous by design and must run outside the cTrader
+    reactor callback thread. Any ambiguous send is persisted UNKNOWN and never
+    retried automatically.
+    """
+    if not isinstance(decision, dict) or decision.get("signal") not in {"BUY", "SELL"}:
+        return {"status": "SKIPPED", "reason": "not_an_entry_signal", "orders_submitted": False}
+    candle = decision.get("_completed_candle")
+    atr = decision.get("_atr")
+    symbol = str(decision.get("symbol") or "").upper()
+    if not isinstance(candle, dict) or atr is None or not symbol:
+        raise CandleExecutionPipelineError("Completed candle, ATR or symbol context is missing.")
+
+    token = token_provider()
+    common = _common_credentials(token)
+    before = fetch_demo_account_state(**common, account_id=account_id)
+    if before.get("mode") != "DEMO" or before.get("account_id") != account_id:
+        raise CandleExecutionPipelineError("Selected account is not verified DEMO.")
+    if before.get("balance_version") is None:
+        raise CandleExecutionPipelineError("Broker balance version is missing.")
+
+    now = datetime.now(timezone.utc)
+    utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    from_ms, to_ms = int(utc_start.timestamp() * 1000), int(now.timestamp() * 1000)
+    daily_history = fetch_demo_daily_history(
+        **common, account_id=account_id,
+        from_timestamp=from_ms, to_timestamp=to_ms,
+    )
+    after = fetch_demo_account_state(**common, account_id=account_id)
+    if (
+        after.get("balance_version") != before.get("balance_version")
+        or after.get("balance") != before.get("balance")
+        or after.get("mode") != "DEMO"
+        or after.get("account_id") != account_id
+    ):
+        raise CandleExecutionPipelineError("Account changed during daily-risk reconciliation; candidate discarded.")
+    daily = summarise_daily_loss(
+        account_id=account_id,
+        deals_response=daily_history["deals"],
+        cashflow_response=daily_history["cashflows"],
+        current_balance=after["balance"],
+        current_equity=after["equity"],
+        net_unrealized_pnl=after["net_unrealized_pnl"],
+        money_digits=after["money_digits"],
+        bonus_balances={
+            "manager_bonus": after["manager_bonus"],
+            "ib_bonus": after["ib_bonus"],
+            "non_withdrawable_bonus": after["non_withdrawable_bonus"],
+        },
+        from_timestamp=from_ms, to_timestamp=to_ms,
+    )
+    verified_account = {
+        **after, **daily,
+        "token_trade_permission_confirmed": daily_history.get("trade_permission_confirmed"),
+        "token_permission_scope": daily_history.get("permission_scope"),
+        "as_of_utc": datetime.now(timezone.utc).isoformat(),
+    }
+
+    contract = fetch_demo_symbol_contract(
+        **common, account_id=account_id, symbol=symbol,
+    )
+    spot = fetch_demo_spot_prices(
+        **common, account_id=account_id, symbols=(symbol,),
+    )
+    conversion = fetch_demo_conversion_quotes(
+        **common, account_id=account_id,
+        source_asset_id=contract["contract"]["quote_asset_id"],
+        deposit_asset_id=verified_account["deposit_asset_id"],
+    )
+    candidate = build_demo_candle_candidate(
+        symbol=symbol, candle=candle, atr=atr,
+        quote_snapshot=spot, contract_response=contract,
+        conversion_snapshot=conversion, account_state=verified_account,
+        now_timestamp=datetime.now(timezone.utc).timestamp(),
+    )
+    if not candidate.get("candidate"):
+        return {"status": "NO_CANDIDATE", "signal": "WAIT", "orders_submitted": False}
+
+    relative_stop = int(round(abs(candidate["entry_price"] - candidate["stop_loss"]) * 100000))
+    relative_target = int(round(abs(candidate["take_profit"] - candidate["entry_price"]) * 100000))
+    if relative_stop <= 0 or relative_target <= 0:
+        raise CandleExecutionPipelineError("Broker-relative protection distances are invalid.")
+    fingerprint = order_fingerprint(
+        account_id=account_id, symbol_id=int(candidate["symbol_id"]),
+        side=candidate["side"], volume=int(candidate["volume_protocol_units"]),
+        relative_stop_loss=relative_stop,
+        relative_take_profit=relative_target,
+        client_order_id=candidate["client_order_id"],
+    )
+
+    with db_connect() as conn:
+        reserved = reserve_order_intent(
+            conn, account_id=account_id, signal_key=candidate["signal_key"],
+            client_order_id=candidate["client_order_id"],
+            request_fingerprint=fingerprint,
+        )
+    if not reserved["created"]:
+        return {
+            "status": "DUPLICATE_OR_ALREADY_PROCESSED",
+            "intent_state": reserved["state"],
+            "orders_submitted": reserved["state"] not in {"PREPARED", "ABORTED"},
+        }
+
+    try:
+        validate_demo_execution_candidate(
+            candidate=candidate, account_state=verified_account, account_id=account_id,
+        )
+    except DemoExecutionError as exc:
+        with db_connect() as conn:
+            transition_order_intent(
+                conn, account_id=account_id,
+                client_order_id=candidate["client_order_id"],
+                target_state="ABORTED",
+                details={"preflight_rejected": str(exc)[:240], "orders_submitted": False},
+            )
+        return {"status": "PREFLIGHT_REJECTED", "orders_submitted": False, "reason": str(exc)}
+
+    with db_connect() as conn:
+        transition_order_intent(
+            conn, account_id=account_id,
+            client_order_id=candidate["client_order_id"],
+            target_state="SENT",
+            details={"strategy_version": candidate["strategy_version"],
+                     "symbol": symbol, "candle_timestamp": candidate["candle_timestamp"]},
+        )
+    try:
+        result = execute_reserved_demo_market_order(
+            **common, account_id=account_id, candidate=candidate,
+            account_state=verified_account, intent_state="SENT",
+        )
+    except DemoExecutionError as exc:
+        # The executor's own error distinguishes ambiguous sends only through
+        # its returned payload; an exception is fail-closed and not retried.
+        with db_connect() as conn:
+            transition_order_intent(
+                conn, account_id=account_id,
+                client_order_id=candidate["client_order_id"],
+                target_state="UNKNOWN",
+                details={"reason": str(exc)[:240], "retry_allowed": False},
+            )
+        raise
+
+    status = result.get("status")
+    if status == "FILLED_AND_PROTECTED" and result.get("protection_verified") is True:
+        with db_connect() as conn:
+            transition_order_intent(
+                conn, account_id=account_id, client_order_id=candidate["client_order_id"],
+                target_state="FILLED_UNVERIFIED", details=result,
+            )
+            transition_order_intent(
+                conn, account_id=account_id, client_order_id=candidate["client_order_id"],
+                target_state="PROTECTED", details=result,
+            )
+    elif status == "REJECTED":
+        target = "REJECTED"
+        with db_connect() as conn:
+            transition_order_intent(
+                conn, account_id=account_id, client_order_id=candidate["client_order_id"],
+                target_state=target, details=result,
+            )
+    elif status == "NOT_SENT" and result.get("orders_submitted") is False:
+        with db_connect() as conn:
+            transition_order_intent(
+                conn, account_id=account_id, client_order_id=candidate["client_order_id"],
+                target_state="ABORTED", details=result,
+            )
+    else:
+        with db_connect() as conn:
+            transition_order_intent(
+                conn, account_id=account_id, client_order_id=candidate["client_order_id"],
+                target_state="UNKNOWN", details={**result, "retry_allowed": False},
+            )
+    logger.info(
+        "CANDLE_EXECUTION symbol=%s side=%s status=%s submitted=%s",
+        symbol, candidate["side"], status, result.get("orders_submitted"),
+    )
+    return result
