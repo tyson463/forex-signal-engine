@@ -14,6 +14,7 @@ class M1BidCandleBuilder:
 
     def __init__(self):
         self._current = {}
+        self._last_tick_ms = {}
 
     @staticmethod
     def _valid_tick(timestamp_ms, bid):
@@ -29,22 +30,28 @@ class M1BidCandleBuilder:
     def update(self, symbol, *, timestamp_ms, bid):
         """Add one bid tick; return a completed candle or None.
 
-        Out-of-order ticks are ignored. On a minute boundary, the prior candle
-        is emitted and the new minute is started with this tick.
+        Any tick older than the last accepted tick for that symbol is ignored,
+        including out-of-order ticks within the same minute. On a minute
+        boundary, the prior candle is emitted and the new minute is started.
         """
         if not isinstance(symbol, str) or not symbol.strip():
             raise ValueError("symbol is required")
         minute_start, price = self._valid_tick(timestamp_ms, bid)
         key = symbol.strip().upper()
-        current = self._current.get(key)
 
+        if timestamp_ms < self._last_tick_ms.get(key, 0):
+            return None
+
+        current = self._current.get(key)
         if current is None:
             self._current[key] = self._new_candle(minute_start, price)
+            self._last_tick_ms[key] = timestamp_ms
             return None
 
         if minute_start < current["timestamp"]:
             return None
 
+        self._last_tick_ms[key] = timestamp_ms
         if minute_start == current["timestamp"]:
             current["high"] = max(current["high"], price)
             current["low"] = min(current["low"], price)
@@ -70,5 +77,8 @@ class M1BidCandleBuilder:
         """Reset one symbol, or all symbols, after a feed disconnect."""
         if symbol is None:
             self._current.clear()
+            self._last_tick_ms.clear()
         else:
-            self._current.pop(str(symbol).strip().upper(), None)
+            key = str(symbol).strip().upper()
+            self._current.pop(key, None)
+            self._last_tick_ms.pop(key, None)
