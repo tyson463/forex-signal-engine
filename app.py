@@ -110,9 +110,8 @@ def health():
     return {"status": "ok", "mode": "DEMO", "live_trading_enabled": False}
 
 
-@app.post("/ctrader/m1-shadow-scan")
-def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
-    """Run one idempotent, read-only M1 scan across the approved DEMO FX majors."""
+def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str = "M1"):
+    """Run an idempotent broker-candle scan; only M1 may use guarded DEMO execution."""
     _require_start_key(x_start_key)
     if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
         raise HTTPException(status_code=403, detail="M1 scanner refuses non-DEMO or live-enabled configuration.")
@@ -176,6 +175,7 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
             and os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() != "true"
             and os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
             and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
+            and candle_period == "M1"
             and (datetime.now(timezone.utc) + timedelta(hours=3)).weekday() < 5
         )
 
@@ -193,6 +193,7 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
             account_id=account_id, fetch_history=fetch_history,
             fetch_quotes=fetch_quotes, connect=_connect,
             execute_signal=execute_m1_signal if execution_enabled else None,
+            candle_period=candle_period,
         )
         result["execution_enabled"] = execution_enabled
         result["research_only"] = not execution_enabled
@@ -201,7 +202,23 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         logger.exception("M1 DEMO shadow scan failed closed; exception_type=%s", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="M1 DEMO scan could not be completed safely.") from exc
+        raise HTTPException(status_code=503, detail="DEMO candle shadow scan could not be completed safely.") from exc
+
+
+
+@app.post("/ctrader/m1-shadow-scan")
+def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
+    return _run_ctrader_candle_shadow_scan(x_start_key, "M1")
+
+
+@app.post("/ctrader/m5-shadow-scan")
+def ctrader_m5_shadow_scan(x_start_key: str | None = Header(default=None)):
+    return _run_ctrader_candle_shadow_scan(x_start_key, "M5")
+
+
+@app.post("/ctrader/m15-shadow-scan")
+def ctrader_m15_shadow_scan(x_start_key: str | None = Header(default=None)):
+    return _run_ctrader_candle_shadow_scan(x_start_key, "M15")
 
 
 @app.get("/ctrader/credentials/status")

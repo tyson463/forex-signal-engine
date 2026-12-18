@@ -142,3 +142,60 @@ def test_m1_execution_callback_runs_once_only_for_new_completed_candle(monkeypat
     assert first["execution_path_armed"] is True
     assert first["decisions"][0]["execution_path_armed"] is True
     assert second["decisions"][0]["duplicate"] is True
+
+
+
+def test_m5_shadow_scan_is_research_only_and_requests_five_minute_history(monkeypatch):
+    from m1_shadow_scanner import CandleShadowEvaluator
+
+    now = 1_800_000_300.0
+    candles = []
+    price = 1.1000
+    for index in range(20):
+        stamp = int(now) - (20 - index) * 300
+        candles.append({
+            "timestamp": stamp, "open": price, "high": price + 0.0003,
+            "low": price - 0.0003, "close": price + 0.00002,
+            "complete": True,
+        })
+        price += 0.00001
+    store = set()
+    requested = []
+    processed = []
+
+    def fake_process(self, **kwargs):
+        processed.append(kwargs)
+        return {
+            "signal": "WAIT", "strategy_version": kwargs["strategy_version"],
+            "reason": "test", "candle_timestamp": kwargs["candle"]["timestamp"],
+            "symbol": kwargs["symbol"], "duplicate": False,
+            "research_only": True, "orders_submitted": False,
+        }
+
+    monkeypatch.setattr(CandleShadowEvaluator, "process", fake_process)
+
+    def fetch_history(**kwargs):
+        requested.append(kwargs["period"])
+        return {"candles": candles}
+
+    def fetch_quotes(**kwargs):
+        return {"prices": [{
+            "symbol": "EURUSD", "status": "available", "bid": 1.1001,
+            "ask": 1.1002, "bid_timestamp": now, "ask_timestamp": now,
+        }]}
+
+    result = run_m1_shadow_scan(
+        account_id=12345, fetch_history=fetch_history,
+        fetch_quotes=fetch_quotes, connect=lambda: FakeConnection(store),
+        now_timestamp=now, symbols=("EURUSD",), candle_period="M5",
+    )
+
+    assert requested == ["M5"]
+    assert processed[0]["candle_period_seconds"] == 300
+    assert processed[0]["max_candle_age_seconds"] == 450
+    assert processed[0]["strategy_version"] == "single-candle-impulse-0.1-M5"
+    assert result["timeframe"] == "M5"
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["execution_path_armed"] is False
+    assert result["orders_submitted"] is False

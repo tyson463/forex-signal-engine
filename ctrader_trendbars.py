@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from ctrader_auth import CTraderAuthError
 
 
-PERIOD_SECONDS = {"M1": 60, "M15": 900, "H1": 3600, "H4": 14400}
+PERIOD_SECONDS = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400}
 MAX_BARS = 500
 
 

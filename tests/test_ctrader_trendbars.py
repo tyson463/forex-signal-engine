@@ -19,7 +19,7 @@ def test_trendbar_request_is_bounded_and_account_scoped():
 
 @pytest.mark.parametrize("args", [
     (0, 1, "H1"), (49889986, 0, "H1"),
-    (49889986, 1, "M5"), (49889986, 1, "H1"),
+    (49889986, 1, "M6"), (49889986, 1, "H1"),
 ])
 def test_trendbar_request_rejects_invalid_scope_or_count(args):
     if args[-1] == "H1" and args[0] == 49889986 and args[1] == 1:
@@ -78,3 +78,11 @@ def test_decoder_sorts_bars_and_rejects_invalid_precision():
 
     with pytest.raises(CTraderAuthError):
         decode_trendbars(SimpleNamespace(trendbar=[]), digits=-1, period="H1")
+
+
+def test_m5_trendbar_request_is_supported_and_uses_five_minute_window():
+    request = build_trendbars_request(
+        49889986, 1, "M5", count=200, to_timestamp_ms=1_800_000_000_000
+    )
+    assert request.count == 200
+    assert request.toTimestamp - request.fromTimestamp == 200 * 300 * 1000
