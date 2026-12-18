@@ -93,3 +93,35 @@ def test_invalid_quote_or_candle_prices_are_rejected():
     values["bid"] = 1.1012
     with pytest.raises(ValueError, match="Ask"):
         evaluate_candle_opportunity(**values)
+
+
+
+def test_atr_uses_only_completed_chronological_candles():
+    from candle_opportunity import calculate_atr
+
+    candles = [
+        {"timestamp": i * 60 + 60, "open": 1.0, "high": 1.2,
+         "low": 0.9, "close": 1.1, "complete": True}
+        for i in range(15)
+    ]
+    assert calculate_atr(candles, period=14) == pytest.approx(0.3)
+
+
+def test_atr_rejects_incomplete_or_unsorted_candles():
+    from candle_opportunity import calculate_atr
+
+    candles = [
+        {"timestamp": i * 60 + 60, "open": 1.0, "high": 1.2,
+         "low": 0.9, "close": 1.1, "complete": True}
+        for i in range(15)
+    ]
+    assert calculate_atr(candles[:10], period=14) is None
+
+    candles[-1]["complete"] = False
+    with pytest.raises(ValueError, match="completed"):
+        calculate_atr(candles, period=14)
+
+    candles[-1]["complete"] = True
+    candles[-1]["timestamp"] = candles[-2]["timestamp"]
+    with pytest.raises(ValueError, match="increasing"):
+        calculate_atr(candles, period=14)
