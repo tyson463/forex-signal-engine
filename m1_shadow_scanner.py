@@ -1,0 +1,155 @@
+"""Stateless, idempotent M1 shadow scanner orchestration.
+
+This module is research-only. It evaluates the latest completed broker M1 candle
+for configured FX majors and persists one decision per symbol/candle/version.
+It never submits orders.
+"""
+from __future__ import annotations
+
+import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+
+from candle_shadow_evaluator import CandleShadowEvaluator
+from config import EXECUTION_SYMBOLS
+
+PIP_SIZES = {
+    "EURUSD": 0.0001, "GBPUSD": 0.0001, "USDJPY": 0.01,
+    "USDCHF": 0.0001, "AUDUSD": 0.0001, "USDCAD": 0.0001,
+    "NZDUSD": 0.0001,
+}
+
+
+def ensure_m1_shadow_schema(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS candle_shadow_decisions (
+            id BIGSERIAL PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            candle_timestamp BIGINT NOT NULL,
+            signal TEXT NOT NULL,
+            strategy_version TEXT NOT NULL,
+            decision JSONB NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (symbol, candle_timestamp, strategy_version)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS m1_scan_runs (
+            id BIGSERIAL PRIMARY KEY,
+            scanned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            mode TEXT NOT NULL CHECK (mode = 'DEMO'),
+            scanned_symbols INTEGER NOT NULL,
+            evaluated_symbols INTEGER NOT NULL,
+            signals INTEGER NOT NULL,
+            errors JSONB NOT NULL DEFAULT '[]'::jsonb
+        )
+    """)
+
+
+def _persist_decision(conn, decision):
+    symbol = str(decision["symbol"]).upper()
+    stamp = int(decision["candle_timestamp"])
+    version = str(decision.get("strategy_version") or "single-candle-impulse-0.1")
+    safe = {k: v for k, v in decision.items() if not k.startswith("_")}
+    row = conn.execute("""
+        INSERT INTO candle_shadow_decisions
+            (symbol, candle_timestamp, signal, strategy_version, decision)
+        VALUES (%s, %s, %s, %s, %s::jsonb)
+        ON CONFLICT (symbol, candle_timestamp, strategy_version) DO NOTHING
+        RETURNING id
+    """, (symbol, stamp, str(decision.get("signal", "WAIT")), version,
+          json.dumps(safe, default=str))).fetchone()
+    return row is not None
+
+
+def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
+                       now_timestamp=None, symbols=EXECUTION_SYMBOLS):
+    """Fetch broker M1 data concurrently, evaluate and persist closed candles."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise ValueError("A verified DEMO account ID is required.")
+    selected = tuple(symbols)
+    if not selected or len(set(selected)) != len(selected) or any(s not in PIP_SIZES for s in selected):
+        raise ValueError("Only unique configured FX major symbols are supported.")
+    now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
+
+    quotes_result = fetch_quotes(account_id=account_id, symbols=selected)
+    quote_by_symbol = {
+        row.get("symbol"): row for row in quotes_result.get("prices", [])
+        if row.get("status") == "available"
+    }
+
+    histories = {}
+    errors = []
+    with ThreadPoolExecutor(max_workers=min(7, len(selected))) as pool:
+        jobs = {
+            pool.submit(fetch_history, account_id=account_id, symbol=symbol,
+                        period="M1", count=200): symbol
+            for symbol in selected
+        }
+        for future in as_completed(jobs):
+            symbol = jobs[future]
+            try:
+                histories[symbol] = future.result()
+            except Exception as exc:
+                errors.append({"symbol": symbol, "error": type(exc).__name__})
+
+    evaluator = CandleShadowEvaluator(atr_period=14)
+    decisions = []
+    inserted = 0
+    with connect() as conn:
+        ensure_m1_shadow_schema(conn)
+        for symbol in selected:
+            history_result = histories.get(symbol)
+            quote = quote_by_symbol.get(symbol)
+            if not history_result or not quote:
+                continue
+            candles = history_result.get("candles", [])
+            if len(candles) < 15:
+                errors.append({"symbol": symbol, "error": "insufficient_completed_m1_history"})
+                continue
+            candle = candles[-1]
+            # Broker decoder marks closed bars only; never infer a forming candle.
+            if candle.get("complete") is not True:
+                errors.append({"symbol": symbol, "error": "latest_bar_not_completed"})
+                continue
+            q = {
+                "bid": quote.get("bid"), "ask": quote.get("ask"),
+                "bid_timestamp": quote.get("bid_timestamp"),
+                "ask_timestamp": quote.get("ask_timestamp"),
+            }
+            try:
+                decision = evaluator.process(
+                    symbol=symbol, candle=candle, history=candles, quote=q,
+                    now_timestamp=now, pip_size=PIP_SIZES[symbol],
+                )
+                decision.pop("_completed_candle", None)
+                decision.pop("_atr", None)
+                decision["mode"] = "DEMO"
+                decision["account_id"] = account_id
+                decisions.append(decision)
+                if not decision.get("duplicate"):
+                    inserted += int(_persist_decision(conn, decision))
+            except (ValueError, TypeError, KeyError) as exc:
+                errors.append({"symbol": symbol, "error": type(exc).__name__})
+
+        signal_count = sum(1 for d in decisions if d.get("signal") in {"BUY", "SELL"})
+        conn.execute("""
+            INSERT INTO m1_scan_runs
+                (mode, scanned_symbols, evaluated_symbols, signals, errors)
+            VALUES ('DEMO', %s, %s, %s, %s::jsonb)
+        """, (len(selected), len(decisions), signal_count, json.dumps(errors)))
+
+    return {
+        "status": "SCANNED" if decisions else "NO_DATA",
+        "mode": "DEMO",
+        "scanned_symbols": len(selected),
+        "evaluated_symbols": len(decisions),
+        "new_decisions_saved": inserted,
+        "signals": sum(1 for d in decisions if d.get("signal") in {"BUY", "SELL"}),
+        "decisions": decisions,
+        "errors": errors,
+        "research_only": True,
+        "orders_submitted": False,
+        "live_trading_enabled": False,
+        "scanned_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+    }
