@@ -72,5 +72,5 @@ def test_spot_snapshot_rejects_future_timestamp():
 def test_spot_snapshot_normalises_millisecond_timestamps():
     from ctrader_spot_prices import _quote_has_fresh_sides
 
-    quote = {"bid_timestamp": 980000000, "ask_timestamp": 995000000}
-    assert _quote_has_fresh_sides(quote, now_timestamp=1000, max_age_seconds=30) is True
+    quote = {"bid_timestamp": 999999980000, "ask_timestamp": 999999995000}
+    assert _quote_has_fresh_sides(quote, now_timestamp=1000000000, max_age_seconds=30) is True
