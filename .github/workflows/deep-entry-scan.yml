@@ -47,22 +47,25 @@ jobs:
           fi
 
           response="$(mktemp)"
-          code="$(curl --silent --show-error --max-time 540 \
-            --output "$response" --write-out "%{http_code}" \
-            --request POST \
-            --header "X-Start-Key: ${OAUTH_START_KEY}" \
-            "$url")"
-
-          # Retry only the known transient Cloudflare 520 response.
-          if [ "$code" = "520" ]; then
-            echo "::warning::Cloudflare returned 520; retrying once."
-            sleep 3
+          code="000"
+          for attempt in 1 2 3; do
             code="$(curl --silent --show-error --max-time 540 \
               --output "$response" --write-out "%{http_code}" \
               --request POST \
               --header "X-Start-Key: ${OAUTH_START_KEY}" \
-              "$url")"
-          fi
+              "$url" || true)"
+            case "$code" in
+              200) break ;;
+              502|503|520|000)
+                if [ "$attempt" -lt 3 ]; then
+                  delay=$((attempt * 5))
+                  echo "::warning::Transient engine/edge response HTTP $code; retry $((attempt + 1))/3 after ${delay}s."
+                  sleep "$delay"
+                fi
+                ;;
+              *) break ;;
+            esac
+          done
 
           echo "Protected DEMO scan HTTP status: $code"
           cat "$response"
