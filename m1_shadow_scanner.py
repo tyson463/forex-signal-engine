@@ -70,8 +70,10 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
     selected = tuple(symbols)
     if not selected or len(set(selected)) != len(selected) or any(s not in PIP_SIZES for s in selected):
         raise ValueError("Only unique configured FX major symbols are supported.")
-    now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
-
+    # An injected clock is retained for deterministic tests/replays. In production,
+    # take the reference time only after history and live quotes have been fetched;
+    # otherwise fresh broker timestamps can appear to be in the future relative to
+    # the stale scan-start clock captured before the network requests.
     histories = {}
     errors = []
     with ThreadPoolExecutor(max_workers=min(7, len(selected))) as pool:
@@ -97,6 +99,9 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         row.get("symbol"): row for row in quotes_result.get("prices", [])
         if row.get("status") == "available"
     }
+    # Compare broker quote timestamps with a clock sampled after quote retrieval.
+    # This prevents network/history latency from making fresh quotes look future-dated.
+    now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
 
     evaluator = CandleShadowEvaluator(atr_period=14)
     decisions = []
