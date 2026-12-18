@@ -215,7 +215,20 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
     # M5/M15 scan from being skipped when that happens.
     with _connect() as conn:
         schedule_now = conn.execute("SELECT NOW()").fetchone()[0]
-    due_periods = due_research_timeframes(schedule_now)
+        previous_rows = conn.execute("""
+            SELECT strategy_version, MAX(created_at)
+            FROM candle_shadow_decisions
+            WHERE strategy_version IN (
+                'single-candle-impulse-0.1-M5',
+                'single-candle-impulse-0.1-M15'
+            )
+            GROUP BY strategy_version
+        """).fetchall()
+    last_scanned_at = {
+        strategy_version.rsplit("-", 1)[-1]: scanned_at
+        for strategy_version, scanned_at in previous_rows
+    }
+    due_periods = due_research_timeframes(schedule_now, last_scanned_at)
     result = _run_ctrader_candle_shadow_scan(x_start_key, "M1")
     research_scans = {}
     logger.info("Higher-timeframe research scans due from database clock: %s", due_periods)

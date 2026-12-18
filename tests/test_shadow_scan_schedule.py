@@ -1,33 +1,52 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from shadow_scan_schedule import due_research_timeframes
 
 
-@pytest.mark.parametrize(
-    ("minute", "expected"),
-    [
-        (1, ()),
-        (5, ("M5",)),
-        (10, ("M5",)),
-        (15, ("M5", "M15")),
-        (30, ("M5", "M15")),
-        (45, ("M5", "M15")),
-        (59, ()),
-    ],
-)
-def test_research_scans_are_scheduled_on_utc_boundaries(minute, expected):
-    now = datetime(2026, 12, 18, 12, minute, tzinfo=timezone.utc)
-    assert due_research_timeframes(now) == expected
+UTC = timezone.utc
+NOW = datetime(2026, 12, 18, 12, 30, 7, tzinfo=UTC)
 
 
-def test_rejects_naive_datetime():
+def test_missing_history_schedules_both_research_periods():
+    assert due_research_timeframes(NOW) == ("M5", "M15")
+
+
+def test_only_overdue_periods_are_scheduled():
+    last = {
+        "M5": NOW - timedelta(minutes=4, seconds=59),
+        "M15": NOW - timedelta(minutes=15),
+    }
+    assert due_research_timeframes(NOW, last) == ("M15",)
+
+
+def test_both_periods_schedule_after_long_delay():
+    last = {
+        "M5": NOW - timedelta(minutes=5),
+        "M15": NOW - timedelta(minutes=15),
+    }
+    assert due_research_timeframes(NOW, last) == ("M5", "M15")
+
+
+def test_recent_scans_do_not_schedule_early():
+    last = {
+        "M5": NOW - timedelta(minutes=1),
+        "M15": NOW - timedelta(minutes=10),
+    }
+    assert due_research_timeframes(NOW, last) == ()
+
+
+def test_utc_conversion_is_respected():
+    last = {"M5": NOW.astimezone(timezone(timedelta(hours=3))) - timedelta(minutes=5)}
+    assert due_research_timeframes(NOW, last) == ("M5", "M15")
+
+
+def test_rejects_naive_current_time():
     with pytest.raises(ValueError):
         due_research_timeframes(datetime(2026, 12, 18, 12, 15))
 
 
-def test_accepts_other_timezone_and_converts_to_utc():
-    east_africa = timezone.utc  # UTC minute boundary is authoritative.
-    now = datetime(2026, 12, 18, 12, 15, tzinfo=east_africa)
-    assert due_research_timeframes(now) == ("M5", "M15")
+def test_rejects_naive_previous_scan_time():
+    with pytest.raises(ValueError):
+        due_research_timeframes(NOW, {"M5": datetime(2026, 12, 18, 12, 0)})
