@@ -69,8 +69,11 @@ def fetch_demo_historical_candles(
             else:
                 result.set_result(value)
 
-        def on_error(_failure):
-            finish(error=CTraderAuthError("cTrader DEMO historical-data transport failed."))
+        def on_error(failure):
+            failure_type = type(getattr(failure, "value", failure)).__name__
+            finish(error=CTraderAuthError(
+                f"cTrader DEMO historical-data transport failed at {stage['value']} ({failure_type})."
+            ))
 
         def on_connected(_client):
             client.send(build_application_auth_request(client_id, client_secret)).addErrback(on_error)
@@ -78,7 +81,14 @@ def fetch_demo_historical_candles(
         def on_message(_client, message):
             try:
                 if message.payloadType == ProtoOAErrorRes().payloadType:
-                    finish(error=CTraderAuthError("cTrader rejected the DEMO historical-data request."))
+                    error_response = Protobuf.extract(message)
+                    error_code = str(getattr(error_response, "errorCode", "") or "UNKNOWN")[:80]
+                    description = str(getattr(error_response, "description", "") or "")[:120]
+                    detail = f"cTrader rejected historical request at {stage['value']} ({error_code})"
+                    if description:
+                        detail += f": {description}"
+                    finish(error=CTraderAuthError(detail))
+
                     return
                 if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
                     stage["value"] = "account_auth"
