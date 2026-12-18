@@ -160,8 +160,12 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                     })
             q = {
                 "bid": quote.get("bid"), "ask": quote.get("ask"),
-                "bid_timestamp": seconds(quote.get("bid_timestamp")),
-                "ask_timestamp": seconds(quote.get("ask_timestamp")),
+                # Use the authenticated subscription receipt time for freshness.
+                # Preserve the broker last-change times separately for audit.
+                "bid_timestamp": seconds(quote.get("bid_received_at") or quote.get("bid_timestamp")),
+                "ask_timestamp": seconds(quote.get("ask_received_at") or quote.get("ask_timestamp")),
+                "broker_bid_timestamp": seconds(quote.get("bid_timestamp")),
+                "broker_ask_timestamp": seconds(quote.get("ask_timestamp")),
             }
             # Re-sample production time after any history refresh so network
             # latency cannot make an aging candle appear fresher than it is.
