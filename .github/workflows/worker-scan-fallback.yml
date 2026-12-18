@@ -5,6 +5,10 @@ on:
     # Backup trigger; Cloudflare remains the primary once-per-minute scheduler.
     - cron: "*/5 * * * *"
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/worker-scan-fallback.yml"
 
 permissions:
   contents: read
