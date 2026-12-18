@@ -83,6 +83,8 @@ jobs:
                 .entry_engine == "single-candle-m1"
                 and .legacy_mtf_entries_enabled == false
                 and .orders_submitted == false
+              elif .profit_manager.action == "CLOSE_WEAKER" then
+                (.status | type == "string" and length > 0)
               elif .status == "DEEP_SCAN_COMPLETED" then
                 (.symbols_scanned | type == "array" and length == 7)
                 and (.scan_results | type == "array" and length == 7)
