@@ -74,6 +74,9 @@ def test_m1_scan_persists_each_symbol_candle_only_once():
     assert first["orders_submitted"] is False
     assert first["live_trading_enabled"] is False
     assert first["research_only"] is True
+    assert first["execution_enabled"] is False
+    assert first["execution_path_armed"] is False
+    assert first["decision_generation_research_only"] is True
 
 
 def test_m1_scan_fails_closed_for_invalid_account():
@@ -135,4 +138,7 @@ def test_m1_execution_callback_runs_once_only_for_new_completed_candle(monkeypat
 
     assert len(calls) == 1
     assert first["decisions"][0]["execution"]["status"] == "NOT_SENT"
+    assert first["execution_enabled"] is True
+    assert first["execution_path_armed"] is True
+    assert first["decisions"][0]["execution_path_armed"] is True
     assert second["decisions"][0]["duplicate"] is True
