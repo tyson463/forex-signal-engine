@@ -85,7 +85,11 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
             try:
                 histories[symbol] = future.result()
             except Exception as exc:
-                errors.append({"symbol": symbol, "error": type(exc).__name__})
+                errors.append({
+                    "symbol": symbol,
+                    "error": type(exc).__name__,
+                    "reason": str(exc)[:180],
+                })
 
     # Fetch the live quote after historical bars so the bid/ask snapshot is as fresh as possible.
     quotes_result = fetch_quotes(account_id=account_id, symbols=selected)
