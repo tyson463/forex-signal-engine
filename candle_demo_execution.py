@@ -39,14 +39,24 @@ def _common_credentials(token):
 
 
 def execute_completed_candle(*, decision, account_id, token_provider, db_connect):
-    """Prepare, reserve and submit at most one fully protected DEMO order.
-
-    The callback is synchronous by design and must run outside the cTrader
-    reactor callback thread. Any ambiguous send is persisted UNKNOWN and never
-    retried automatically.
-    """
+    """Serialize account-level entry checks and submit at most one protected DEMO order."""
     if not isinstance(decision, dict) or decision.get("signal") not in {"BUY", "SELL"}:
         return {"status": "SKIPPED", "reason": "not_an_entry_signal", "orders_submitted": False}
+    # Session-level PostgreSQL lock serializes M1 entries across overlapping
+    # minute scans and Render request threads for this one broker account.
+    with db_connect() as lock_conn:
+        lock_conn.execute("SELECT pg_advisory_lock(%s)", (int(account_id),))
+        try:
+            return _execute_locked_candle(
+                decision=decision, account_id=account_id,
+                token_provider=token_provider, db_connect=db_connect,
+            )
+        finally:
+            lock_conn.execute("SELECT pg_advisory_unlock(%s)", (int(account_id),))
+
+
+def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
+    """Build fresh broker state, reserve an intent, then submit once; ambiguity is never retried."""
     candle = decision.get("_completed_candle")
     atr = decision.get("_atr")
     symbol = str(decision.get("symbol") or "").upper()
