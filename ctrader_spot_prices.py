@@ -162,6 +162,7 @@ def fetch_demo_symbols(
         raise CTraderAuthError("Read-only demo symbol lookup timed out.") from exc
 
 
+@serialize_ctrader_connection
 def fetch_demo_spot_prices(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, symbols=None, timeout: float = 15.0,
