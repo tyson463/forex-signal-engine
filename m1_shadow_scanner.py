@@ -149,7 +149,9 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                             execution_result = {
                                 "status": "EXECUTION_ERROR",
                                 "error_type": type(exc).__name__,
-                                "orders_submitted": False,
+                                "orders_submitted": None,
+                                "submission_state": "UNKNOWN",
+                                "retry_allowed": False,
                             }
                 decision.pop("_completed_candle", None)
                 decision.pop("_atr", None)
