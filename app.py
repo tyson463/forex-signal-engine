@@ -1189,6 +1189,19 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 "orders_submitted": False, "live_trading_enabled": False,
             }
 
+        # Production cutover: keep the existing profit manager alive, but
+        # retire every legacy MTF entry scan once the M1 worker is confirmed.
+        if os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true":
+            return {
+                "mode": "DEMO", "status": "CANDLE_ENGINE_PRIMARY_ACTIVE",
+                "entry_engine": "single-candle-m1",
+                "legacy_mtf_entries_enabled": False,
+                "account_id": account_id,
+                "open_positions_count": account_snapshot.get("open_positions_count"),
+                "profit_manager": decision,
+                "orders_submitted": False, "live_trading_enabled": False,
+            }
+
         # Scheduled deep scans evaluate every approved FX major in one run.
         # Manual/legacy autonomous ticks retain the five-minute rotating scan.
         tick_number = int(datetime.now(timezone.utc).timestamp() // 300)
