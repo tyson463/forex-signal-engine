@@ -1,4 +1,4 @@
-name: DEMO Profit Protection and Entry Scan Every 5 Minutes
+name: DEMO Profit Protection and Entry Scan / M1 Cutover Guard Every 5 Minutes
 
 on:
   schedule:
@@ -39,11 +39,11 @@ jobs:
           if [[ "${GITHUB_EVENT_NAME}" == "push" || "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] || (( 10#$minute % 15 == 0 )); then
             route="scheduled-deep-scan"
             url="https://forex-signal-engine-v2.onrender.com/ctrader/scheduled-deep-scan"
-            echo "Running full seven-pair DEMO scan; profit protection runs first."
+            echo "Running full DEMO cycle; after cutover the legacy MTF entry scan is disabled."
           else
             route="autonomous-tick"
             url="https://forex-signal-engine-v2.onrender.com/ctrader/autonomous-tick"
-            echo "Running rotating single-pair DEMO tick; profit protection runs first."
+            echo "Running DEMO cycle; after cutover only profit protection remains on this scheduler."
           fi
 
           response="$(mktemp)"
@@ -74,35 +74,30 @@ jobs:
             exit 1
           fi
 
-          if [ "$route" = "scheduled-deep-scan" ]; then
-            if ! jq -e '
-              .mode == "DEMO"
-              and .live_trading_enabled == false
-              and .status == "DEEP_SCAN_COMPLETED"
-              and (.symbols_scanned | type == "array" and length == 7)
-              and (.scan_results | type == "array" and length == 7)
-              and ([.scan_results[].symbol] | length == 7)
-              and (.profit_manager | type == "object")
-            ' "$response" >/dev/null; then
-              echo "::error::Engine did not confirm a complete protected seven-pair DEMO scan."
-              exit 1
-            fi
-            echo "Verified complete seven-pair DEMO scan:"
-            jq '{mode, status, symbols_scanned, scan_results, orders_submitted, profit_manager, live_trading_enabled}' "$response"
-          else
-            if ! jq -e '
-              .mode == "DEMO"
-              and .live_trading_enabled == false
-              and .status != "DISABLED"
-              and (.symbol_scanned | type == "string" and length > 0)
-              and (.profit_manager | type == "object")
-            ' "$response" >/dev/null; then
-              echo "::error::Engine did not confirm a protected DEMO symbol scan."
-              exit 1
-            fi
-            echo "Verified protected rotating DEMO tick:"
-            jq '{mode, tick_number, symbol_scanned, status, candidate, orders_submitted, profit_manager, live_trading_enabled}' "$response"
+          if ! jq -e '
+            .mode == "DEMO"
+            and .live_trading_enabled == false
+            and (.profit_manager | type == "object")
+            and (
+              if .status == "CANDLE_ENGINE_PRIMARY_ACTIVE" then
+                .entry_engine == "single-candle-m1"
+                and .legacy_mtf_entries_enabled == false
+                and .orders_submitted == false
+              elif .status == "DEEP_SCAN_COMPLETED" then
+                (.symbols_scanned | type == "array" and length == 7)
+                and (.scan_results | type == "array" and length == 7)
+                and ([.scan_results[].symbol] | length == 7)
+              else
+                (.symbol_scanned | type == "string" and length > 0)
+                and .status != "DISABLED"
+              end
+            )
+          ' "$response" >/dev/null; then
+            echo "::error::Engine did not confirm a valid protected DEMO cycle or explicit M1 cutover."
+            exit 1
           fi
+          echo "Verified DEMO scheduler response:"
+          jq '{mode, status, entry_engine, legacy_mtf_entries_enabled, symbols_scanned, symbol_scanned, scan_results, orders_submitted, profit_manager, live_trading_enabled}' "$response"
           echo "Protected scan completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
 
 # Immediate protected full-universe scan after the guarded M15 pullback release.
