@@ -83,3 +83,40 @@ def test_spot_snapshot_default_freshness_matches_m1_strategy_limit():
 
     fresh_quote = {"bid_timestamp": 991, "ask_timestamp": 995}
     assert _quote_has_fresh_sides(fresh_quote, now_timestamp=1000) is True
+
+
+def test_spot_snapshot_uses_receive_time_not_last_price_change_time():
+    from ctrader_spot_prices import _quote_has_fresh_sides
+
+    quote = {
+        "bid_timestamp": 700,
+        "ask_timestamp": 710,
+        "bid_received_at": 999,
+        "ask_received_at": 999.5,
+    }
+    assert _quote_has_fresh_sides(quote, now_timestamp=1000) is True
+
+
+def test_spot_snapshot_rejects_old_received_snapshot_even_if_broker_time_is_new():
+    from ctrader_spot_prices import _quote_has_fresh_sides
+
+    quote = {
+        "bid_timestamp": 999,
+        "ask_timestamp": 999,
+        "bid_received_at": 970,
+        "ask_received_at": 970,
+    }
+    assert _quote_has_fresh_sides(quote, now_timestamp=1000) is False
+
+
+def test_spot_merge_tracks_local_receive_time_per_side():
+    bid = _merge_spot_quote(
+        SimpleNamespace(bid=110000, timestamp=1000), 5, received_at=2000,
+    )
+    merged = _merge_spot_quote(
+        SimpleNamespace(ask=110010, timestamp=1010), 5, bid, received_at=2001,
+    )
+    assert merged["bid_timestamp"] == 1000
+    assert merged["ask_timestamp"] == 1010
+    assert merged["bid_received_at"] == 2000
+    assert merged["ask_received_at"] == 2001
