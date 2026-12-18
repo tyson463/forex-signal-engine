@@ -164,6 +164,10 @@ class CTraderDemoSpotStream:
                         send(account_request, "account_auth")
                         return
                     if stage["name"] == "account_auth" and payload == ProtoOAAccountAuthRes().payloadType:
+                        account_response = Protobuf.extract(message)
+                        if int(getattr(account_response, "ctidTraderAccountId", 0)) != self.account_id:
+                            fail("account authentication response ID mismatch")
+                            return
                         send(build_symbols_list_request(self.account_id), "symbols")
                         return
                     if stage["name"] == "symbols" and payload == ProtoOASymbolsListRes().payloadType:
