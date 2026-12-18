@@ -14,7 +14,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from ctrader_auth import CTraderAuthError, exchange_authorization_code
+from ctrader_auth import CTraderAuthError, exchange_authorization_code, refresh_access_token
 from ctrader_accounts import discover_authorized_accounts
 from ctrader_market_data import fetch_demo_symbols
 from ctrader_spot_prices import fetch_demo_spot_prices
@@ -34,7 +34,7 @@ from order_ledger import (
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
-from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
+from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick\nfrom m1_shadow_scanner import run_m1_shadow_scan
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
@@ -106,6 +106,79 @@ def _require_start_key(value: str | None) -> None:
 @app.get("/health")
 def health():
     return {"status": "ok", "mode": "DEMO", "live_trading_enabled": False}
+
+
+@app.post("/ctrader/m1-shadow-scan")
+def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
+    """Run one idempotent, read-only M1 scan across the approved DEMO FX majors."""
+    _require_start_key(x_start_key)
+    if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
+        raise HTTPException(status_code=403, detail="M1 scanner refuses non-DEMO or live-enabled configuration.")
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, refresh_token_enc, expires_at
+                FROM ctrader_credentials WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, refresh_enc, expires_at = row
+        cipher = _cipher()
+        access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
+        refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
+            tokens = refresh_access_token(
+                client_id=_required("CTRADER_CLIENT_ID"),
+                client_secret=_required("CTRADER_CLIENT_SECRET"),
+                refresh_token=refresh_token,
+            )
+            access_token, refresh_token = tokens.access_token, tokens.refresh_token
+            expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+            with _connect() as conn:
+                conn.execute("""
+                    UPDATE ctrader_credentials
+                    SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
+                        expires_at=%s, updated_at=NOW()
+                    WHERE id=1
+                """, (cipher.encrypt(access_token.encode()).decode(),
+                      cipher.encrypt(refresh_token.encode()).decode(),
+                      tokens.token_type, expiry))
+        client_id = _required("CTRADER_CLIENT_ID")
+        client_secret = _required("CTRADER_CLIENT_SECRET")
+        accounts = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=25,
+        ).get("accounts", [])
+        demo = [a for a in accounts if a.get("isLive") is False
+                and a.get("classification_confirmed") is True
+                and isinstance(a.get("ctidTraderAccountId"), int)]
+        if len(demo) != 1:
+            raise HTTPException(status_code=403, detail="Exactly one explicitly classified DEMO account is required.")
+        account_id = int(demo[0]["ctidTraderAccountId"])
+
+        def fetch_history(**kwargs):
+            return fetch_demo_historical_candles(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, timeout=25, **kwargs,
+            )
+
+        def fetch_quotes(**kwargs):
+            return fetch_demo_spot_prices(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, timeout=25, **kwargs,
+            )
+
+        result = run_m1_shadow_scan(
+            account_id=account_id, fetch_history=fetch_history,
+            fetch_quotes=fetch_quotes, connect=_connect,
+        )
+        return result
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        logger.exception("M1 DEMO shadow scan failed closed; exception_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="M1 DEMO scan could not be completed safely.") from exc
 
 
 @app.get("/ctrader/credentials/status")
