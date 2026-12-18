@@ -240,7 +240,7 @@ def ctrader_demo_spot_prices(
 def ctrader_demo_historical_candles(
     account_id: int = Query(..., gt=0),
     symbol: str = Query(..., min_length=6, max_length=12),
-    timeframe: str = Query(..., pattern="^(M15|H1|H4)$"),
+    timeframe: str = Query(..., pattern="^(M1|M15|H1|H4)$"),
     count: int = Query(default=250, ge=200, le=500),
     x_start_key: str | None = Header(default=None),
 ):
