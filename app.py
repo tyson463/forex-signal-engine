@@ -643,6 +643,7 @@ def ctrader_demo_candidate(
                     "A complete broker bid/ask quote is unavailable.",
                     "Account-currency conversion quotes became stale before evaluation.",
                     "A conversion quote is stale or has an invalid broker timestamp.",
+                    "DEMO conversion quote request timed out.",
                 }
                 if quote_attempt == 0 and retryable_quote_error:
                     logger.warning(
