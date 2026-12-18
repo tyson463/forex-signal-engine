@@ -115,17 +115,23 @@ class M1ShadowPipeline:
         self._history[key].extend(dict(row) for row in rows)
         return len(rows)
 
-    def reset_feed(self, symbol=None):
-        """Discard partial candles and quotes after disconnect; keep dedupe keys."""
+    def reset_feed(self, symbol=None, *, preserve_history=False):
+        """Discard partial candles and quotes; optionally retain completed ATR history.
+
+        A transient socket reconnect must not erase the broker-seeded warm-up
+        window. Explicit worker shutdown keeps the default full reset.
+        """
         if symbol is None:
             self.builder.reset()
             self._quotes.clear()
-            self._history.clear()
+            if not preserve_history:
+                self._history.clear()
         else:
             key = str(symbol).strip().upper()
             self.builder.reset(key)
             self._quotes.pop(key, None)
-            self._history.pop(key, None)
+            if not preserve_history:
+                self._history.pop(key, None)
 
     def history_count(self, symbol):
         return len(self._history.get(str(symbol).strip().upper(), ()))
