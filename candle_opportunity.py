@@ -34,7 +34,7 @@ def evaluate_candle_opportunity(
     max_candle_age_seconds=90,
     max_quote_age_seconds=10,
     max_spread_pips=2.0,
-    max_spread_to_atr=0.12,
+    max_spread_to_atr=0.10,
     min_body_ratio=0.60,
     min_range_to_atr=0.55,
     max_range_to_atr=2.0,
@@ -81,7 +81,11 @@ def evaluate_candle_opportunity(
     if candle_age > max_candle_age_seconds or candle_age < 0:
         return _wait("Completed candle is stale.", candle_age_seconds=candle_age)
     if min(bid_age, ask_age) < 0 or max(bid_age, ask_age) > max_quote_age_seconds:
-        return _wait("Bid/ask quote is stale or timestamped in the future.")
+        return _wait(
+            "Bid/ask quote is stale or timestamped in the future.",
+            bid_age_seconds=round(bid_age, 3),
+            ask_age_seconds=round(ask_age, 3),
+        )
 
     candle_range = high - low
     if candle_range <= 0:
@@ -105,6 +109,11 @@ def evaluate_candle_opportunity(
         "range_to_atr": round(range_to_atr, 4),
         "spread_pips": round(spread_pips, 4),
         "spread_to_atr": round(spread_to_atr, 5),
+        "atr_price": round(atr_value, 8),
+        "atr_pips": round(atr_value / pip, 3),
+        "spread_price": round(spread, 8),
+        "bid_age_seconds": round(bid_age, 3),
+        "ask_age_seconds": round(ask_age, 3),
     }
 
     if spread_pips > max_spread_pips or spread_to_atr > max_spread_to_atr:
