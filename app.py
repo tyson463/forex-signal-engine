@@ -175,6 +175,7 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
             os.getenv("MODE", "DEMO").strip().upper() == "DEMO"
             and os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() != "true"
             and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
+            and (datetime.now(timezone.utc) + timedelta(hours=3)).weekday() < 5
         )
 
         def execute_m1_signal(decision):
@@ -1295,6 +1296,19 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
         if request.url.path == "/ctrader/profit-manager-tick":
             return {
                 "mode": "DEMO", "status": "PROFIT_MANAGER_MONITORED",
+                "account_id": account_id,
+                "open_positions_count": account_snapshot.get("open_positions_count"),
+                "profit_manager": decision,
+                "orders_submitted": False, "live_trading_enabled": False,
+            }
+
+        # M1 cutover: keep this five-minute scheduler responsible for
+        # profit protection, but never run the retired legacy MTF entry engine.
+        if os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true":
+            return {
+                "mode": "DEMO", "status": "CANDLE_ENGINE_PRIMARY_ACTIVE",
+                "entry_engine": "single-candle-m1",
+                "legacy_mtf_entries_enabled": False,
                 "account_id": account_id,
                 "open_positions_count": account_snapshot.get("open_positions_count"),
                 "profit_manager": decision,
