@@ -36,6 +36,7 @@ from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
 from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
 from m1_shadow_scanner import run_m1_shadow_scan
+from candle_demo_execution import execute_completed_candle
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
@@ -170,10 +171,30 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
                 access_token=access_token, timeout=25, **kwargs,
             )
 
+        execution_enabled = (
+            os.getenv("MODE", "DEMO").strip().upper() == "DEMO"
+            and os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() != "true"
+            and os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() == "true"
+            and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
+        )
+
+        def execute_m1_signal(decision):
+            if not execution_enabled:
+                raise RuntimeError("M1 DEMO execution is disabled by configuration.")
+            return execute_completed_candle(
+                decision=decision,
+                account_id=account_id,
+                token_provider=lambda: access_token,
+                db_connect=_connect,
+            )
+
         result = run_m1_shadow_scan(
             account_id=account_id, fetch_history=fetch_history,
             fetch_quotes=fetch_quotes, connect=_connect,
+            execute_signal=execute_m1_signal if execution_enabled else None,
         )
+        result["execution_enabled"] = execution_enabled
+        result["research_only"] = not execution_enabled
         return result
     except HTTPException:
         raise
