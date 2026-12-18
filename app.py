@@ -42,6 +42,15 @@ from daily_profit_objective import evaluate_daily_profit_objective
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
+@app.on_event("startup")
+def initialize_database_schema() -> None:
+    """Create and migrate the minimal persistent schema before serving requests."""
+    _init_schema()
+    with _connect() as conn:
+        ensure_order_ledger(conn)
+        ensure_strategy_observation_schema(conn)
+    logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
+
 
 def _required(name: str) -> str:
     value = os.getenv(name, "").strip()
