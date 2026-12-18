@@ -36,6 +36,7 @@ from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
 from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
 from m1_shadow_scanner import run_m1_shadow_scan
+from shadow_scan_schedule import due_research_timeframes
 from candle_demo_execution import execute_completed_candle
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
@@ -208,7 +209,23 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
 @app.post("/ctrader/m1-shadow-scan")
 def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
-    return _run_ctrader_candle_shadow_scan(x_start_key, "M1")
+    """Run M1 and schedule M5/M15 research scans from the existing minute trigger."""
+    result = _run_ctrader_candle_shadow_scan(x_start_key, "M1")
+    research_scans = {}
+    for period in due_research_timeframes(datetime.now(timezone.utc)):
+        try:
+            research_scans[period] = _run_ctrader_candle_shadow_scan(x_start_key, period)
+        except HTTPException as exc:
+            logger.exception("Scheduled %s research scan failed; M1 scan remains successful.", period)
+            research_scans[period] = {
+                "status": "ERROR", "timeframe": period,
+                "http_status": exc.status_code,
+                "reason": str(exc.detail)[:180],
+                "research_only": True, "execution_enabled": False,
+                "orders_submitted": False, "live_trading_enabled": False,
+            }
+    result["scheduled_research_scans"] = research_scans
+    return result
 
 
 @app.post("/ctrader/m5-shadow-scan")
