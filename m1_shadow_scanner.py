@@ -133,6 +133,34 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                     return None
                 value = float(value)
                 return value / 1000.0 if value > 10_000_000_000 else value
+
+            # cTrader can occasionally return an old final bar even though the
+            # request succeeded. Refresh that symbol once; keep the same strict
+            # age limit and never fall back to accepting the stale candle.
+            candle_stamp = seconds(candle.get("timestamp"))
+            max_age = period_seconds * 1.5
+            if candle_stamp is not None and now - candle_stamp > max_age:
+                try:
+                    refreshed = fetch_history(
+                        account_id=account_id, symbol=symbol,
+                        period=candle_period, count=200,
+                    )
+                    refreshed_candles = refreshed.get("candles", [])
+                    if len(refreshed_candles) >= 15 and refreshed_candles[-1].get("complete") is True:
+                        history_result = refreshed
+                        candles = refreshed_candles
+                        candle = candles[-1]
+                except Exception as exc:
+                    errors.append({
+                        "symbol": symbol,
+                        "error": "stale_history_refresh_failed",
+                        "reason": str(exc)[:180],
+                    })
+            def seconds(value):
+                if value is None:
+                    return None
+                value = float(value)
+                return value / 1000.0 if value > 10_000_000_000 else value
             q = {
                 "bid": quote.get("bid"), "ask": quote.get("ask"),
                 "bid_timestamp": seconds(quote.get("bid_timestamp") or quote.get("event_timestamp")),
