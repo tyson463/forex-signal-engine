@@ -53,3 +53,36 @@ def test_stop_invalidates_late_socket_events_and_resets_pipeline():
     supervisor.stop()
     assert supervisor.connected(generation) is False
     assert supervisor.state == "STOPPED"
+
+
+def test_transient_disconnect_preserves_completed_atr_history_but_clears_feed():
+    pipeline = M1ShadowPipeline(atr_period=2, history_size=10)
+    rows = [
+        {"timestamp": 60, "open": 1.1, "high": 1.1002, "low": 1.0999,
+         "close": 1.1001, "complete": True},
+        {"timestamp": 120, "open": 1.1001, "high": 1.1003, "low": 1.1,
+         "close": 1.1002, "complete": True},
+        {"timestamp": 180, "open": 1.1002, "high": 1.1004, "low": 1.1001,
+         "close": 1.1003, "complete": True},
+    ]
+    pipeline.seed_history("EURUSD", rows)
+    pipeline.process_tick(
+        "EURUSD", timestamp_ms=240_000, bid=1.1003, ask=1.1005,
+        pip_size=0.0001, now_timestamp=240,
+    )
+    supervisor = CTraderStreamSupervisor(pipeline)
+    generation = supervisor.start()
+    assert supervisor.connected(generation)
+    assert supervisor.disconnected(generation, "temporary socket loss") == 1.0
+    assert pipeline.history_count("EURUSD") == 3
+
+    # New connection starts with no stale quote or partial M1 candle.
+    assert pipeline.process_tick(
+        "EURUSD", timestamp_ms=300_000, bid=1.1004, ask=None,
+        pip_size=0.0001, now_timestamp=300,
+    ) is None
+    assert pipeline.history_count("EURUSD") == 3
+
+    # A full stop intentionally clears the retained history.
+    supervisor.stop()
+    assert pipeline.history_count("EURUSD") == 0
