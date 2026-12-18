@@ -1,5 +1,6 @@
 """Fail-closed UTC daily drawdown reconstruction from cTrader DEMO history."""
 from __future__ import annotations
+from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
@@ -123,6 +124,7 @@ def summarise_daily_loss(*, account_id, deals_response, cashflow_response,
     }
 
 
+@serialize_ctrader_connection
 def fetch_demo_daily_history(*, client_id, client_secret, access_token, account_id,
                              from_timestamp, to_timestamp, timeout=20.0):
     """Fetch UTC-day deals and cashflows from cTrader DEMO; never sends trade requests."""
