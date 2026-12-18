@@ -125,3 +125,15 @@ def test_atr_rejects_incomplete_or_unsorted_candles():
     candles[-1]["timestamp"] = candles[-2]["timestamp"]
     with pytest.raises(ValueError, match="increasing"):
         calculate_atr(candles, period=14)
+
+
+def test_spread_to_atr_default_matches_portfolio_risk_limit():
+    values = inputs()
+    # 0.11 ATR exceeds the configured 0.10 risk limit.
+    values.update({"bid": 1.10158, "ask": 1.1018, "atr": 0.0020})
+    result = evaluate_candle_opportunity(**values)
+    assert result["signal"] == "WAIT"
+    assert result["spread_to_atr"] == pytest.approx(0.11)
+    assert result["atr_pips"] == pytest.approx(20.0)
+    assert result["spread_pips"] == pytest.approx(2.2)
+    assert result["spread_price"] == pytest.approx(0.00022)
