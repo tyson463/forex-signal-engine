@@ -174,7 +174,6 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
         execution_enabled = (
             os.getenv("MODE", "DEMO").strip().upper() == "DEMO"
             and os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() != "true"
-            and os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() == "true"
             and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
         )
 
