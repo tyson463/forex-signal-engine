@@ -82,8 +82,9 @@ through an injected provider on every new connection.
 existing encrypted OAuth rows, refreshes and stores rotated tokens before expiry,
 re-verifies the selected account as DEMO, warms each of the seven major-pair
 histories with completed broker M1 bars, then starts the read-only shadow stream.
-Shadow decisions are structured logs only at this stage; no orders or position
-changes are possible from this worker.
+Shadow decisions are stored idempotently in the `candle_shadow_decisions` Postgres
+table (one row per symbol/bar/strategy version) and also written to structured
+logs; no orders or position changes are possible from this worker.
 
 Required worker environment:
 - `DATABASE_URL`
