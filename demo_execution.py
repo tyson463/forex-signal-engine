@@ -94,6 +94,12 @@ def _preflight(*, candidate, account_state, account_id):
             raise DemoExecutionError(f"Candidate field {key} is missing.")
 
 
+def validate_demo_execution_candidate(*, candidate, account_state, account_id):
+    """Run the same fail-closed preflight before an order intent is marked SENT."""
+    _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+    return {"approved": True, "mode": "DEMO", "orders_submitted": False}
+
+
 def execute_reserved_demo_market_order(*, client_id, client_secret, access_token,
                                         account_id, candidate, account_state,
                                         intent_state, timeout=20.0):
