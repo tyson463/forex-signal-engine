@@ -28,8 +28,8 @@ def fetch_demo_historical_candles(
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if _normalise_symbol_name(symbol) not in WATCH_SYMBOLS:
         raise CTraderAuthError("Only configured DEMO watchlist symbols are supported.")
-    if period not in {"M1", "M15", "H1", "H4"}:
-        raise CTraderAuthError("Only M15, H1 and H4 candles are supported.")
+    if period not in {"M1", "M5", "M15", "H1", "H4"}:
+        raise CTraderAuthError("Unsupported cTrader candle period.")
     if isinstance(count, bool) or not isinstance(count, int) or not 200 <= count <= 500:
         raise CTraderAuthError("Candle count must be between 200 and 500.")
     if timeout <= 0 or timeout > 60:
