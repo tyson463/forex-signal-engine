@@ -20,7 +20,6 @@ from demo_execution import (
     execute_reserved_demo_market_order, validate_demo_execution_candidate, DemoExecutionError,
 )
 from order_ledger import (
-    OrderLedgerError, make_signal_key, make_client_order_id,
     order_fingerprint, reserve_order_intent, transition_order_intent,
 )
 
@@ -141,7 +140,10 @@ def execute_completed_candle(*, decision, account_id, token_provider, db_connect
         return {
             "status": "DUPLICATE_OR_ALREADY_PROCESSED",
             "intent_state": reserved["state"],
-            "orders_submitted": reserved["state"] not in {"PREPARED", "ABORTED"},
+            "orders_submitted": (
+                None if reserved["state"] in {"SENT", "UNKNOWN"}
+                else reserved["state"] in {"FILLED_UNVERIFIED", "PROTECTED"}
+            ),
         }
 
     try:
@@ -171,15 +173,16 @@ def execute_completed_candle(*, decision, account_id, token_provider, db_connect
             **common, account_id=account_id, candidate=candidate,
             account_state=verified_account, intent_state="SENT",
         )
-    except DemoExecutionError as exc:
-        # The executor's own error distinguishes ambiguous sends only through
-        # its returned payload; an exception is fail-closed and not retried.
+    except Exception as exc:
+        # Once SENT is persisted, any exception is ambiguous: the broker may
+        # have accepted the request before the transport failed. Never retry.
         with db_connect() as conn:
             transition_order_intent(
                 conn, account_id=account_id,
                 client_order_id=candidate["client_order_id"],
                 target_state="UNKNOWN",
-                details={"reason": str(exc)[:240], "retry_allowed": False},
+                details={"reason": str(exc)[:240], "retry_allowed": False,
+                         "submission_state": "UNKNOWN"},
             )
         raise
 
