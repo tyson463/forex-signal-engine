@@ -83,6 +83,36 @@ class M1ShadowPipeline:
             now_timestamp=float(now_timestamp), pip_size=float(pip_size),
         )
 
+    def seed_history(self, symbol, candles):
+        """Load completed broker M1 history before streaming; never seeds partial bars."""
+        key = str(symbol).strip().upper()
+        if not key or key not in self._history:
+            if not key:
+                raise ValueError("symbol is required")
+        rows = list(candles)
+        if len(rows) > self.history_size:
+            rows = rows[-self.history_size:]
+        previous = None
+        for candle in rows:
+            if not isinstance(candle, dict):
+                raise ValueError("history candles must be dictionaries")
+            stamp = candle.get("timestamp")
+            values = [candle.get(name) for name in ("open", "high", "low", "close")]
+            if (isinstance(stamp, bool) or not isinstance(stamp, (int, float))
+                    or not isfinite(float(stamp)) or stamp <= 0
+                    or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                           or not isfinite(float(v)) or v <= 0 for v in values)):
+                raise ValueError("history contains invalid candle data")
+            if previous is not None and stamp <= previous:
+                raise ValueError("history candles must be strictly chronological")
+            o, h, low, close = map(float, values)
+            if h < max(o, close, low) or low > min(o, close):
+                raise ValueError("history candle OHLC values are inconsistent")
+            previous = stamp
+        self._history[key].clear()
+        self._history[key].extend(dict(row) for row in rows)
+        return len(rows)
+
     def reset_feed(self, symbol=None):
         """Discard partial candles and quotes after disconnect; keep dedupe keys."""
         if symbol is None:
