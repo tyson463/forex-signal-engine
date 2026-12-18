@@ -5,6 +5,7 @@ are explicitly approved. It never submits orders.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
@@ -83,12 +84,41 @@ def _token_provider():
     return access
 
 
+def _ensure_shadow_schema():
+    with _db() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS candle_shadow_decisions (
+                id BIGSERIAL PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                candle_timestamp BIGINT NOT NULL,
+                signal TEXT NOT NULL,
+                strategy_version TEXT NOT NULL,
+                decision JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (symbol, candle_timestamp, strategy_version)
+            )
+        """)
+
+
 def _record_shadow_decision(decision):
-    # Structured log only for this first shadow run; no order or position side effects.
+    # Persist one research-only outcome per symbol/bar; never creates orders.
+    symbol = str(decision.get("symbol") or "").upper()
+    candle_timestamp = decision.get("candle_timestamp")
+    signal = str(decision.get("signal") or "WAIT").upper()
+    version = str(decision.get("strategy_version") or "single-candle-impulse-0.1")
+    if not symbol or isinstance(candle_timestamp, bool) or not isinstance(candle_timestamp, int):
+        logger.error("Skipping malformed shadow decision persistence")
+        return
+    with _db() as conn:
+        conn.execute("""
+            INSERT INTO candle_shadow_decisions
+                (symbol, candle_timestamp, signal, strategy_version, decision)
+            VALUES (%s, %s, %s, %s, %s::jsonb)
+            ON CONFLICT (symbol, candle_timestamp, strategy_version) DO NOTHING
+        """, (symbol, candle_timestamp, signal, version, json.dumps(decision, default=str)))
     logger.info(
         "SHADOW symbol=%s candle=%s signal=%s reason=%s research_only=%s",
-        decision.get("symbol"), decision.get("candle_timestamp"),
-        decision.get("signal"), decision.get("reason"),
+        symbol, candle_timestamp, signal, decision.get("reason"),
         decision.get("research_only"),
     )
 
@@ -102,6 +132,7 @@ def main():
         client_id=client_id, client_secret=client_secret, access_token=token,
     )
     accounts = account_result.get("accounts", [])
+    _ensure_shadow_schema()
     pipeline = M1ShadowPipeline(atr_period=14, history_size=240)
 
     # Warm the ATR/history window with completed broker M1 bars before subscribing.
