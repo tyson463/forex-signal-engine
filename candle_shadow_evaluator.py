@@ -72,6 +72,8 @@ class CandleShadowEvaluator:
         self._remember(key)
         return {
             **decision,
+            "_completed_candle": dict(candle),
+            "_atr": atr,
             "symbol": key[0],
             "candle_timestamp": timestamp,
             "duplicate": False,
