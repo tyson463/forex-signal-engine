@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from ctrader_auth import CTraderAuthError
 
 
-PERIOD_SECONDS = {"M15": 900, "H1": 3600, "H4": 14400}
+PERIOD_SECONDS = {"M1": 60, "M15": 900, "H1": 3600, "H4": 14400}
 MAX_BARS = 500
 
 
@@ -23,7 +23,7 @@ def build_trendbars_request(account_id: int, symbol_id: int, period: str,
     if isinstance(symbol_id, bool) or not isinstance(symbol_id, int) or symbol_id <= 0:
         raise CTraderAuthError("A positive broker symbol ID is required.")
     if period not in PERIOD_SECONDS:
-        raise CTraderAuthError("Only M15, H1 and H4 trendbars are supported.")
+        raise CTraderAuthError("Only M1, M15, H1 and H4 trendbars are supported.")
     if isinstance(count, bool) or not isinstance(count, int) or not 200 <= count <= MAX_BARS:
         raise CTraderAuthError("Historical candle count must be between 200 and 500.")
     if to_timestamp_ms is None:
