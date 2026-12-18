@@ -39,3 +39,30 @@ protection, and execution-cost backtests are connected.
 
 A signal from one candle is a faster hypothesis, not a promise that each candle
 will be profitable.
+
+
+## Tick-feed lifecycle groundwork
+
+The pure `M1ShadowPipeline` module now consumes partial bid/ask spot events,
+builds only completed bid-side M1 bars, and passes each completed bar to the
+research evaluator. `CTraderStreamSupervisor` adds a transport-independent,
+fail-closed connection state machine:
+
+- A feed is not usable until connect, application/account authentication, and
+  spot-subscription acknowledgement have all completed.
+- Every connection has a generation number; callbacks from an old socket are
+  ignored after disconnect, retry, or stop.
+- Disconnect resets partial candles, cached quotes, and per-symbol history so
+  reconnect cannot trade on stale feed state.
+- Reconnect delay grows exponentially and is capped; an optional attempt limit
+  leaves the feed DISCONNECTED rather than pretending it is healthy.
+- Status explicitly reports `market_data_usable=false` unless STREAMING.
+- This supervisor is not itself a socket client and does not start a background
+  worker. The persistent cTrader adapter, secure token refresh/persistence,
+  health endpoint, and deployment are still outstanding.
+
+The next integration must use the existing confirmed DEMO account path, refresh
+rotating OAuth credentials safely, subscribe to the configured FX symbols, and
+feed timestamped `ProtoOASpotEvent` values into `M1ShadowPipeline`.
+It must remain read-only and shadow-only until feed recovery, timestamp units,
+quote freshness, and realistic net-cost performance are verified.
