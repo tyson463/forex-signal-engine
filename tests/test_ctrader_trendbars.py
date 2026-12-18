@@ -78,3 +78,32 @@ def test_decoder_sorts_bars_and_rejects_invalid_precision():
 
     with pytest.raises(CTraderAuthError):
         decode_trendbars(SimpleNamespace(trendbar=[]), digits=-1, period="H1")
+
+
+
+def test_m1_trendbar_request_uses_one_minute_window():
+    end_ms = 1_800_000_000_000
+    request = build_trendbars_request(
+        49889986, 1, "M1", count=200, to_timestamp_ms=end_ms
+    )
+    assert request.fromTimestamp == end_ms - 200 * 60 * 1000
+    assert request.toTimestamp == end_ms
+
+
+def test_m1_decoder_excludes_current_unfinished_minute():
+    now_ms = 1_800_000_000_000
+    closed_start = now_ms // 60000 - 2
+    open_start = now_ms // 60000
+    rows = [
+        SimpleNamespace(utcTimestampInMinutes=closed_start, low=110000,
+                       deltaOpen=20, deltaClose=40, deltaHigh=60, volume=2),
+        SimpleNamespace(utcTimestampInMinutes=open_start, low=110000,
+                       deltaOpen=20, deltaClose=40, deltaHigh=60, volume=1),
+    ]
+    candles = decode_trendbars(
+        SimpleNamespace(trendbar=rows), digits=5, period="M1",
+        now_timestamp_ms=now_ms,
+    )
+    assert len(candles) == 1
+    assert candles[0]["timestamp"] == closed_start * 60
+    assert candles[0]["complete"] is True
