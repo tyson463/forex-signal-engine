@@ -1,14 +1,7 @@
 name: DEMO Profit Protection and Entry Scan Every 5 Minutes
 
 on:
-  schedule:
-    # Five-minute protection cadence; full-universe scans run at :00/:15/:30/:45 UTC.
-    - cron: "*/5 * * * *"
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/deep-entry-scan.yml"
+  # Temporarily paused during clean engine rebuild. Re-enable only after fresh DEMO validation.
 
 permissions:
   contents: read
