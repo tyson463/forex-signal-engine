@@ -130,10 +130,10 @@ def test_atr_rejects_incomplete_or_unsorted_candles():
 def test_spread_to_atr_default_matches_portfolio_risk_limit():
     values = inputs()
     # 0.11 ATR exceeds the configured 0.10 risk limit.
-    values.update({"bid": 1.10158, "ask": 1.1018, "atr": 0.0020})
+    values.update({"bid": 1.10162, "ask": 1.1018, "atr": 0.001636363636})
     result = evaluate_candle_opportunity(**values)
     assert result["signal"] == "WAIT"
     assert result["spread_to_atr"] == pytest.approx(0.11)
-    assert result["atr_pips"] == pytest.approx(20.0)
-    assert result["spread_pips"] == pytest.approx(2.2)
-    assert result["spread_price"] == pytest.approx(0.00022)
+    assert result["atr_pips"] == pytest.approx(16.364, abs=0.001)
+    assert result["spread_pips"] == pytest.approx(1.8)
+    assert result["spread_price"] == pytest.approx(0.00018)
