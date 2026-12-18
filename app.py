@@ -210,13 +210,16 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 @app.post("/ctrader/m1-shadow-scan")
 def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
     """Run M1 and schedule M5/M15 research scans from the existing minute trigger."""
-    result = _run_ctrader_candle_shadow_scan(x_start_key, "M1")
-    # Use PostgreSQL's clock, the same clock used by persisted scan timestamps.
-    # This avoids host/database minute-boundary drift suppressing M5/M15 runs.
+    # Snapshot PostgreSQL time before the M1 broker calls. M1 can take long
+    # enough to cross a minute boundary; scheduling from the start keeps a due
+    # M5/M15 scan from being skipped when that happens.
     with _connect() as conn:
         schedule_now = conn.execute("SELECT NOW()").fetchone()[0]
+    due_periods = due_research_timeframes(schedule_now)
+    result = _run_ctrader_candle_shadow_scan(x_start_key, "M1")
     research_scans = {}
-    for period in due_research_timeframes(schedule_now):
+    logger.info("Higher-timeframe research scans due from database clock: %s", due_periods)
+    for period in due_periods:
         try:
             research_scans[period] = _run_ctrader_candle_shadow_scan(x_start_key, period)
         except HTTPException as exc:
