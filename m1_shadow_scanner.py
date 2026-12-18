@@ -112,10 +112,15 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
             if candle.get("complete") is not True:
                 errors.append({"symbol": symbol, "error": "latest_bar_not_completed"})
                 continue
+            def seconds(value):
+                if value is None:
+                    return None
+                value = float(value)
+                return value / 1000.0 if value > 10_000_000_000 else value
             q = {
                 "bid": quote.get("bid"), "ask": quote.get("ask"),
-                "bid_timestamp": quote.get("bid_timestamp"),
-                "ask_timestamp": quote.get("ask_timestamp"),
+                "bid_timestamp": seconds(quote.get("bid_timestamp") or quote.get("event_timestamp")),
+                "ask_timestamp": seconds(quote.get("ask_timestamp") or quote.get("event_timestamp")),
             }
             try:
                 decision = evaluator.process(
