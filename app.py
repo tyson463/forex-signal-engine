@@ -211,8 +211,12 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
     """Run M1 and schedule M5/M15 research scans from the existing minute trigger."""
     result = _run_ctrader_candle_shadow_scan(x_start_key, "M1")
+    # Use PostgreSQL's clock, the same clock used by persisted scan timestamps.
+    # This avoids host/database minute-boundary drift suppressing M5/M15 runs.
+    with _connect() as conn:
+        schedule_now = conn.execute("SELECT NOW()").fetchone()[0]
     research_scans = {}
-    for period in due_research_timeframes(datetime.now(timezone.utc)):
+    for period in due_research_timeframes(schedule_now):
         try:
             research_scans[period] = _run_ctrader_candle_shadow_scan(x_start_key, period)
         except HTTPException as exc:
