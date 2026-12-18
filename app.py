@@ -34,7 +34,8 @@ from order_ledger import (
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
-from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick\nfrom m1_shadow_scanner import run_m1_shadow_scan
+from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
+from m1_shadow_scanner import run_m1_shadow_scan
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
