@@ -63,7 +63,8 @@ def _persist_decision(conn, decision):
 
 
 def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
-                       now_timestamp=None, symbols=EXECUTION_SYMBOLS):
+                       now_timestamp=None, symbols=EXECUTION_SYMBOLS,
+                       execute_signal=None):
     """Fetch broker M1 data concurrently, evaluate and persist closed candles."""
     if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
         raise ValueError("A verified DEMO account ID is required.")
@@ -128,10 +129,9 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                     symbol=symbol, candle=candle, history=candles, quote=q,
                     now_timestamp=now, pip_size=PIP_SIZES[symbol],
                 )
-                decision.pop("_completed_candle", None)
-                decision.pop("_atr", None)
                 decision["mode"] = "DEMO"
                 decision["account_id"] = account_id
+                execution_result = None
                 if not decision.get("duplicate"):
                     saved = _persist_decision(conn, decision)
                     inserted += int(saved)
@@ -139,6 +139,22 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                         decision["duplicate"] = True
                         decision["signal"] = "SKIP"
                         decision["reason"] = "This symbol and completed candle were already recorded."
+                    elif execute_signal is not None and decision.get("signal") in {"BUY", "SELL"}:
+                        # Only the first persisted evaluation of a completed candle
+                        # reaches the order pipeline; its ledger adds a second
+                        # idempotency barrier before any broker request.
+                        try:
+                            execution_result = execute_signal(decision)
+                        except Exception as exc:
+                            execution_result = {
+                                "status": "EXECUTION_ERROR",
+                                "error_type": type(exc).__name__,
+                                "orders_submitted": False,
+                            }
+                decision.pop("_completed_candle", None)
+                decision.pop("_atr", None)
+                if execution_result is not None:
+                    decision["execution"] = execution_result
                 decisions.append(decision)
             except (ValueError, TypeError, KeyError) as exc:
                 errors.append({"symbol": symbol, "error": type(exc).__name__})
