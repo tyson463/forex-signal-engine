@@ -72,7 +72,7 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
     if candle_period != "M1" and execute_signal is not None:
         raise ValueError("Higher-timeframe scans are strictly research-only.")
     period_seconds = {"M1": 60, "M5": 300, "M15": 900}[candle_period]
-    strategy_version = f"single-candle-impulse-0.1-{candle_period}"
+    strategy_version = "single-candle-impulse-0.1" if candle_period == "M1" else f"single-candle-impulse-0.1-{candle_period}"
     selected = tuple(symbols)
     if not selected or len(set(selected)) != len(selected) or any(s not in PIP_SIZES for s in selected):
         raise ValueError("Only unique configured FX major symbols are supported.")
