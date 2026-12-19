@@ -547,6 +547,7 @@ def test_account_state_reads_are_queued_on_the_persistent_demo_socket(monkeypatc
         "symbol": [Symbol("", 1, 5), Symbol("", 2, 3)],
     })())
     client.emit(15, AccountScoped())
+    assert session.health()["state"] == "streaming"
 
     results = []
     errors = []
@@ -560,8 +561,9 @@ def test_account_state_reads_are_queued_on_the_persistent_demo_socket(monkeypatc
     worker = threading.Thread(target=fetch)
     worker.start()
     deadline = time.monotonic() + 2
-    while len(client.requests) < 7 and time.monotonic() < deadline:
+    while len(client.requests) < 7 and not errors and time.monotonic() < deadline:
         time.sleep(0.01)
+    assert errors == []
     assert len(client.requests) == 7
 
     class Trader:
