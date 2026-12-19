@@ -32,7 +32,10 @@ def calculate_completed_m1_atr(candles, *, period=14):
         if not isinstance(candle, dict) or candle.get("complete") is not True:
             raise M1CandidateBuildError("ATR requires completed M1 candles only.")
         timestamp = candle.get("timestamp")
-        if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
+        if (
+            isinstance(timestamp, bool) or not isinstance(timestamp, int)
+            or timestamp <= 0 or timestamp % 60 != 0
+        ):
             raise M1CandidateBuildError("Completed M1 candle timestamp is invalid.")
         if previous_timestamp is not None and timestamp != previous_timestamp + 60:
             raise M1CandidateBuildError("ATR history contains a missing M1 candle.")
