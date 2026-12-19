@@ -263,6 +263,7 @@ def build_m1_intrabar_demo_candidate(
     return {
         **sizing,
         "mode": "DEMO",
+        "account_id": account_id,
         "candidate": True,
         "signal": side,
         "side": side,
@@ -286,3 +287,45 @@ def build_m1_intrabar_demo_candidate(
         "live_trading_enabled": False,
         "decision": current_decision,
     }
+
+
+
+def build_m1_intrabar_order_request(candidate):
+    """Build (but never send) a protected cTrader MARKET request from a sized preview."""
+    if not isinstance(candidate, dict):
+        raise M1CandidateBuildError("A sized M1 DEMO candidate is required.")
+    if (
+        candidate.get("mode") != "DEMO"
+        or candidate.get("approved_for_sizing") is not True
+        or candidate.get("research_only") is not True
+        or candidate.get("execution_enabled") is not False
+        or candidate.get("orders_submitted") is not False
+        or candidate.get("live_trading_enabled") is not False
+        or candidate.get("strategy_execution_enabled") is not False
+    ):
+        raise M1CandidateBuildError("Only an approved non-live DEMO sizing preview can build an order request.")
+    account_id = candidate.get("account_id")
+    symbol_id = candidate.get("symbol_id")
+    volume = candidate.get("volume_protocol_units")
+    if (
+        isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0
+        or isinstance(symbol_id, bool) or not isinstance(symbol_id, int) or symbol_id <= 0
+        or isinstance(volume, bool) or not isinstance(volume, int) or volume <= 0
+    ):
+        raise M1CandidateBuildError("DEMO account, symbol and protocol volume must be positive integers.")
+    try:
+        from ctrader_session import build_demo_market_order_request
+        return build_demo_market_order_request(
+            account_id=account_id,
+            symbol_id=symbol_id,
+            side=candidate["side"],
+            volume=volume,
+            entry_price=candidate["entry_price"],
+            stop_loss=candidate["stop_loss"],
+            take_profit=candidate["take_profit"],
+            client_order_id=candidate["client_order_id"],
+        )
+    except Exception as exc:
+        raise M1CandidateBuildError(
+            "Protected M1 DEMO order request could not be built."
+        ) from exc
