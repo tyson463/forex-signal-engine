@@ -299,7 +299,7 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
         def fetch_history(**kwargs):
             if _PERSISTENT_M1_SESSION is not None:
                 return _PERSISTENT_M1_SESSION.historical_candles(
-                    account_id=account_id, timeout=20, **kwargs,
+                    timeout=20, **kwargs,
                 )
             return fetch_demo_historical_candles(
                 client_id=client_id, client_secret=client_secret,
@@ -308,9 +308,7 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
         def fetch_quotes(**kwargs):
             if _PERSISTENT_M1_SESSION is not None:
-                return _PERSISTENT_M1_SESSION.spot_snapshot(
-                    account_id=account_id, **kwargs,
-                )
+                return _PERSISTENT_M1_SESSION.spot_snapshot(**kwargs)
             return fetch_demo_spot_prices(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, timeout=25, **kwargs,
