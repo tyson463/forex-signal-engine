@@ -226,7 +226,11 @@ class CTraderPersistentM1Session:
         generation = self._generation
         self._stage = "refreshing_credentials"
         self._dispatcher = CTraderRequestDispatcher(
-            send=lambda request: client.send(request, responseTimeoutInSeconds=20),
+            send_with_id=lambda request, client_msg_id: client.send(
+                request,
+                clientMsgId=client_msg_id,
+                responseTimeoutInSeconds=20,
+            ),
             error_payload_type=self._request_types["error"]().payloadType,
             spot_event_payload_type=self._request_types["spot"]().payloadType,
             on_spot_event=self._handle_spot_event,
