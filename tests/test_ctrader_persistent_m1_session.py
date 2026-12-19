@@ -319,3 +319,67 @@ def test_persistent_session_refreshes_access_token_provider_on_each_connection()
     assert client.requests[0][0].clientId == "app-id"
     assert session.access_token == "fresh-access-token"
     session.stop()
+
+
+
+def test_persistent_session_accepts_queued_authenticated_read_on_same_socket():
+    client = FakeClient()
+    session = make_session(client)
+    assert session.start() is True
+
+    class Account:
+        ctidTraderAccountId = 123
+        isLive = False
+
+        @staticmethod
+        def HasField(name):
+            return name == "isLive"
+
+    class AccountList:
+        ctidTraderAccount = [Account()]
+
+    class AccountScoped:
+        ctidTraderAccountId = 123
+
+    class Symbol:
+        def __init__(self, name, symbol_id, digits=None):
+            self.symbolName = name
+            self.symbolId = symbol_id
+            if digits is not None:
+                self.digits = digits
+
+    client.emit(10, object())
+    client.emit(11, AccountList())
+    client.emit(12, AccountScoped())
+    client.emit(13, type("Symbols", (), {
+        "symbol": [Symbol("EURUSD", 1), Symbol("USDJPY", 2)]
+    })())
+    client.emit(14, type("Metadata", (), {
+        "symbol": [Symbol("", 1, 5), Symbol("", 2, 3)]
+    })())
+    client.emit(15, AccountScoped())
+    assert session.health()["state"] == "streaming"
+
+    request = type("ReadRequest", (), {"name": "read-only"})()
+    pending = session.submit_request(
+        request, expected_payload_type=16, timeout=10
+    )
+    assert len(client.requests) == 7
+    assert client.requests[-1][0] is request
+    client.emit(16, AccountScoped())
+    assert pending.result(timeout=1).ctidTraderAccountId == 123
+    assert session.health()["execution_enabled"] is False
+    session.stop()
+
+
+def test_persistent_session_rejects_queued_read_until_stream_is_authenticated():
+    client = FakeClient()
+    session = make_session(client)
+    assert session.start() is True
+    pending = session.submit_request(
+        object(), expected_payload_type=16, timeout=10
+    )
+    with pytest.raises(Exception, match="not authenticated and streaming"):
+        pending.result(timeout=1)
+    assert len(client.requests) == 1
+    session.stop()
