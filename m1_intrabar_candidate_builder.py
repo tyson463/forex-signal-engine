@@ -15,6 +15,50 @@ class M1CandidateBuildError(ValueError):
     """Raised when an intrabar signal cannot be safely sized."""
 
 
+def calculate_completed_m1_atr(candles, *, period=14):
+    """Calculate simple ATR from consecutive, completed M1 OHLC bars."""
+    if isinstance(period, bool) or not isinstance(period, int) or not 2 <= period <= 100:
+        raise M1CandidateBuildError("ATR period must be between 2 and 100.")
+    if not isinstance(candles, (list, tuple)) or len(candles) < period + 1:
+        raise M1CandidateBuildError("Not enough completed M1 candles for ATR.")
+    ordered = sorted(candles, key=lambda row: row.get("timestamp", 0))
+    selected = ordered[-(period + 1):]
+    previous_timestamp = None
+    previous_close = None
+    true_ranges = []
+    for candle in selected:
+        if not isinstance(candle, dict) or candle.get("complete") is not True:
+            raise M1CandidateBuildError("ATR requires completed M1 candles only.")
+        timestamp = candle.get("timestamp")
+        if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
+            raise M1CandidateBuildError("Completed M1 candle timestamp is invalid.")
+        if previous_timestamp is not None and timestamp != previous_timestamp + 60:
+            raise M1CandidateBuildError("ATR history contains a missing M1 candle.")
+        try:
+            high = float(candle["high"])
+            low = float(candle["low"])
+            close = float(candle["close"])
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise M1CandidateBuildError("Completed M1 candle OHLC is incomplete.") from exc
+        if (
+            not all(isfinite(value) and value > 0 for value in (high, low, close))
+            or high < low or not low <= close <= high
+        ):
+            raise M1CandidateBuildError("Completed M1 candle OHLC is invalid.")
+        if previous_close is not None:
+            true_ranges.append(max(
+                high - low,
+                abs(high - previous_close),
+                abs(low - previous_close),
+            ))
+        previous_timestamp = timestamp
+        previous_close = close
+    atr = sum(true_ranges) / period
+    if not isfinite(atr) or atr <= 0:
+        raise M1CandidateBuildError("Completed M1 ATR is not positive and finite.")
+    return atr
+
+
 def build_m1_intrabar_demo_candidate(
     *,
     decision,
