@@ -27,14 +27,19 @@ from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
 logger = logging.getLogger(__name__)
 
 
+def _live_trading_is_disabled() -> bool:
+    value = os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower()
+    return value in {"", "false", "0", "no", "off"}
+
+
 class DemoExecutionError(RuntimeError):
     """Raised when autonomous DEMO execution prerequisites are not met."""
 
 
 def _preflight(*, candidate, account_state, account_id):
-    if MODE != "DEMO" or LIVE_TRADING_ENABLED:
+    if MODE != "DEMO" or LIVE_TRADING_ENABLED or not _live_trading_is_disabled():
         raise DemoExecutionError("Live mode is disabled; only DEMO execution is allowed.")
-    if os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
+    if not _live_trading_is_disabled():
         raise DemoExecutionError("Runtime live-trading flag must remain false.")
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
         raise DemoExecutionError("Autonomous DEMO execution is disabled by its safety switch.")
@@ -700,7 +705,7 @@ def close_demo_position_for_profit_on_session(
     intent_state="SENT", timeout=20.0,
 ):
     """Close one DEMO position on the shared socket and verify the retained account state."""
-    if MODE != "DEMO" or LIVE_TRADING_ENABLED or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
+    if MODE != "DEMO" or LIVE_TRADING_ENABLED or not _live_trading_is_disabled():
         raise DemoExecutionError("Profit exits are DEMO-only; live trading must remain disabled.")
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
         raise DemoExecutionError("Autonomous DEMO execution is disabled.")
@@ -820,7 +825,7 @@ def close_demo_position_for_profit(*, client_id, client_secret, access_token,
                                    keep_position_id=None, expected_stop_loss=None,
                                    expected_take_profit=None, timeout=20.0):
     """Close one selected DEMO position and verify the other position's protection."""
-    if MODE != "DEMO" or LIVE_TRADING_ENABLED or os.getenv("LIVE_TRADING_ENABLED", "false").lower() == "true":
+    if MODE != "DEMO" or LIVE_TRADING_ENABLED or not _live_trading_is_disabled():
         raise DemoExecutionError("Profit exits are DEMO-only; live trading must remain disabled.")
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
         raise DemoExecutionError("Autonomous DEMO execution is disabled.")
