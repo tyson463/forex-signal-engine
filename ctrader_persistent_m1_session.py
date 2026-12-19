@@ -51,7 +51,7 @@ class CTraderPersistentM1Session:
         pip_sizes=None, client_factory=None, protobuf=None,
         request_types=None, reactor=None,
     ):
-        if not all((client_id, client_secret, access_token)):
+        if not all((client_id, client_secret)) or (access_token_provider is None and not access_token):
             raise CTraderAuthError("cTrader application credentials and access token are required.")
         if selected_account_id is not None and (
             isinstance(selected_account_id, bool)
