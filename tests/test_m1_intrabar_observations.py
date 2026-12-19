@@ -3,6 +3,8 @@ import pytest
 from m1_intrabar_observations import (
     ensure_intrabar_observation_schema,
     record_intrabar_candidate,
+    ensure_intrabar_candle_schema,
+    record_intrabar_candle,
 )
 
 
