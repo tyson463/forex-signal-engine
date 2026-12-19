@@ -298,13 +298,21 @@ class CTraderPersistentM1Session:
             timeout=25.0,
         )
 
+        generation = self._generation
+
         def completed(result):
-            self._reactor.callFromThread(self._complete_request, result, continuation)
+            self._reactor.callFromThread(
+                self._complete_request, result, continuation, generation
+            )
 
         future.add_done_callback(completed)
 
-    def _complete_request(self, future, continuation):
-        if self._stopping or self._stage == "reconnecting":
+    def _complete_request(self, future, continuation, generation):
+        if (
+            self._stopping
+            or self._stage == "reconnecting"
+            or generation != self._generation
+        ):
             return
         try:
             response = future.result()
@@ -334,6 +342,7 @@ class CTraderPersistentM1Session:
             self._dispatcher.close("cTrader transport disconnected")
             self._dispatcher = None
         if not self._stopping:
+            self._generation += 1
             self._stage = "reconnecting"
             self._last_error = type(getattr(reason, "value", reason)).__name__
             logger.warning("Persistent cTrader DEMO stream disconnected; SDK ClientService will reconnect.")
