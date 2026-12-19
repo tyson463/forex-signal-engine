@@ -162,3 +162,26 @@ def test_dispatcher_rejects_invalid_optional_account_id():
     )
     with pytest.raises(ValueError):
         dispatcher.submit("bad", expected_payload_type=10, account_id=0)
+
+
+def test_dispatcher_timeout_poison_session_to_prevent_late_response_misrouting():
+    now = [100.0]
+    sent = []
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda request: sent.append(request) or Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+        monotonic=lambda: now[0],
+    )
+    first = dispatcher.submit("one", expected_payload_type=10, account_id=123, timeout=2)
+    queued = dispatcher.submit("two", expected_payload_type=11, account_id=123, timeout=5)
+    now[0] = 103.0
+    dispatcher.expire()
+    with pytest.raises(CTraderSessionError, match="reconnect"):
+        first.result()
+    with pytest.raises(CTraderSessionError, match="reconnect"):
+        queued.result()
+    assert dispatcher.closed is True
+    assert sent == ["one"]
+    # A delayed response from request one is not allowed to complete request two.
+    assert dispatcher.handle_message(Message(10), lambda _: Response(123)) is False
