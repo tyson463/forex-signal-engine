@@ -233,6 +233,7 @@ class CTraderPersistentM1Session:
             ),
             error_payload_type=self._request_types["error"]().payloadType,
             spot_event_payload_type=self._request_types["spot"]().payloadType,
+            message_id_prefix=f"fse-{self._generation}",
             on_spot_event=self._handle_spot_event,
         )
         if self.access_token_provider is None:
