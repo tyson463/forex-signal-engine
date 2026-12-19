@@ -1134,6 +1134,11 @@ class CTraderPersistentM1Session:
             return {}
         return self._adapter.stream.snapshot()
 
+    @property
+    def account_id(self):
+        """Authenticated account ID, exposed only to internal app handlers."""
+        return self._account_id
+
     def health(self):
         age = None if self._last_tick_at is None else max(0.0, time.time() - self._last_tick_at)
         return {
