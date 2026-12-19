@@ -88,6 +88,11 @@ def fake_request_types():
         "conversion_chain": message_type(24),
         "deals": message_type(25),
         "cashflows": message_type(26),
+        "execution": message_type(27),
+        "order_error": message_type(28),
+        "new_order": message_type(30),
+        "close_position": message_type(31),
+        "cancel_order": message_type(32),
     }
 
 
@@ -914,3 +919,97 @@ def test_contract_snapshot_rejects_symbol_not_in_persistent_watchlist():
     session._account_id = 123
     with pytest.raises(Exception, match="outside the persistent DEMO watchlist"):
         session.contract_snapshot(account_id=123, symbol="XAUUSD")
+
+
+
+def test_guarded_demo_market_order_uses_persistent_socket_and_requires_sent_intent():
+    client = FakeClient()
+    session = make_session(client)
+    assert session.start() is True
+
+    class Account:
+        ctidTraderAccountId = 123
+        isLive = False
+
+        @staticmethod
+        def HasField(name):
+            return name == "isLive"
+
+    class AccountList:
+        ctidTraderAccount = [Account()]
+
+    class AccountScoped:
+        ctidTraderAccountId = 123
+
+    class Symbol:
+        def __init__(self, name, symbol_id, digits):
+            self.symbolName = name
+            self.symbolId = symbol_id
+            self.digits = digits
+
+    client.emit(10, object())
+    client.emit(11, AccountList())
+    client.emit(12, AccountScoped())
+    client.emit(13, type("Symbols", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("EURUSD", 1, 5), Symbol("USDJPY", 2, 3)],
+    })())
+    client.emit(14, type("Metadata", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("", 1, 5), Symbol("", 2, 3)],
+    })())
+    client.emit(15, AccountScoped())
+    assert session.health()["state"] == "streaming"
+
+    order_type = session._request_types["new_order"]
+    request = order_type()
+    request.ctidTraderAccountId = 123
+    request.symbolId = 1
+    request.orderType = 1
+    request.tradeSide = 1
+    request.volume = 1000
+    request.relativeStopLoss = 100
+    request.relativeTakeProfit = 200
+    request.label = "ForexSignalEngine-DEMO"
+    request.clientOrderId = "test-order-001"
+
+    with pytest.raises(Exception, match="durably marked SENT"):
+        session.submit_demo_execution_request(
+            account_id=123, request=request, intent_state="PENDING"
+        )
+    assert len(client.requests) == 6
+
+    pending = session.submit_demo_execution_request(
+        account_id=123, request=request, intent_state="SENT"
+    )
+    assert len(client.requests) == 7
+    assert client.requests[-1][0] is request
+    response = type("Execution", (), {
+        "ctidTraderAccountId": 123,
+        "position": [],
+    })()
+    client.emit(27, response)
+    assert pending.result(timeout=1).ctidTraderAccountId == 123
+    assert session.health()["execution_enabled"] is False
+    session.stop()
+
+
+def test_guarded_demo_market_order_rejects_unprotected_or_unlabelled_requests():
+    session = make_session(FakeClient())
+    session._stage = "streaming"
+    session._account_id = 123
+    session._symbol_ids = {"EURUSD": {"symbol_id": 1}}
+    request = session._request_types["new_order"]()
+    request.ctidTraderAccountId = 123
+    request.symbolId = 1
+    request.orderType = 1
+    request.tradeSide = 1
+    request.volume = 1000
+    request.relativeStopLoss = 0
+    request.relativeTakeProfit = 200
+    request.label = "unlabelled"
+    request.clientOrderId = "bad-order"
+    with pytest.raises(Exception, match="configured-symbol, labelled, protected"):
+        session.submit_demo_execution_request(
+            account_id=123, request=request, intent_state="SENT"
+        )
