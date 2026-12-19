@@ -7,6 +7,7 @@ from m1_intrabar_observations import (
     record_intrabar_candle,
     calculate_intrabar_outcome,
     measure_intrabar_outcomes_for_candle,
+    summarize_intrabar_outcomes,
 )
 
 
@@ -278,3 +279,34 @@ def test_completed_candle_measures_ready_candidate_horizon_in_database():
     )
     assert insert_call[1][5] == 1
     assert insert_call[1][6:9] == (6.0, 3.0, 3.0)
+
+
+
+def test_shadow_outcome_summary_labels_positive_move_rate_not_trade_win_rate():
+    class Cursor:
+        def fetchall(self):
+            return [("BUY", 1, 10, 6.5, 2.1, 3.2, 0.7)]
+
+    class Connection:
+        def execute(self, query, params):
+            assert "m1_intrabar_outcomes" in query
+            assert params == (49889986, 30)
+            return Cursor()
+
+    rows = summarize_intrabar_outcomes(
+        Connection(), account_id=49889986, days=30
+    )
+    assert rows == [{
+        "signal": "BUY",
+        "horizon_minutes": 1,
+        "sample_count": 10,
+        "average_favorable_excursion_pips": 6.5,
+        "average_adverse_excursion_pips": 2.1,
+        "average_final_move_pips": 3.2,
+        "positive_final_move_rate_pct": 70.0,
+    }]
+
+
+def test_shadow_outcome_summary_rejects_invalid_day_window():
+    with pytest.raises(ValueError):
+        summarize_intrabar_outcomes(FakeConnection(), account_id=49889986, days=31)
