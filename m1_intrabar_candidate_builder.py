@@ -149,10 +149,20 @@ def build_m1_intrabar_demo_candidate(
         }
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise M1CandidateBuildError("M1 quote, candle or contract precision is incomplete.") from exc
+    candle_values = (
+        candle["open"], candle["high"], candle["low"], candle["close"]
+    )
     if not all(isfinite(value) for value in (
-        bid, ask, bid_received, ask_received, event_timestamp, now, pip_size
+        bid, ask, bid_received, ask_received, event_timestamp, now, pip_size,
+        *candle_values,
     )):
         raise M1CandidateBuildError("M1 quote or candle contains non-finite values.")
+    if (
+        candle["high"] < candle["low"]
+        or not candle["low"] <= candle["open"] <= candle["high"]
+        or not candle["low"] <= candle["close"] <= candle["high"]
+    ):
+        raise M1CandidateBuildError("Developing M1 candle OHLC values are inconsistent.")
     if (
         digits < 2 or digits > 10 or not 1 <= pip_position <= digits
         or pip_size != 10 ** (-pip_position)
