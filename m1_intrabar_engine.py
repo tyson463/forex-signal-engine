@@ -101,6 +101,7 @@ def evaluate_intrabar_opportunity(
         "research_only": True,
         "execution_enabled": False,
         "orders_submitted": False,
+        "live_trading_enabled": False,
     }
     if spread_pips > max_spread_pips:
         return {**common, "signal": "WAIT", "reason": "Spread exceeds the intrabar cost ceiling."}
@@ -126,6 +127,7 @@ def _wait(reason, **extra):
         "research_only": True,
         "execution_enabled": False,
         "orders_submitted": False,
+        "live_trading_enabled": False,
         **extra,
     }
 
