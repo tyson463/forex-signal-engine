@@ -28,3 +28,31 @@ def test_fernet_round_trip(monkeypatch):
     monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", key)
     encrypted = _cipher().encrypt(b"private-token")
     assert _cipher().decrypt(encrypted) == b"private-token"
+
+
+def test_spot_price_endpoint_uses_persistent_stream_without_opening_second_connection(monkeypatch):
+    import app as app_module
+
+    class FakePersistentSession:
+        def spot_snapshot(self, *, account_id, symbols):
+            return {
+                "mode": "DEMO",
+                "account_id": account_id,
+                "symbols": list(symbols),
+                "source": "persistent",
+                "orders_submitted": False,
+            }
+
+    monkeypatch.setenv("OAUTH_START_KEY", "test-start-key")
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", FakePersistentSession())
+    monkeypatch.setattr(
+        app_module, "fetch_demo_spot_prices",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("second connection opened")),
+    )
+
+    result = app_module.ctrader_demo_spot_prices(
+        account_id=123, symbol="EURUSD", x_start_key="test-start-key"
+    )
+    assert result["source"] == "persistent"
+    assert result["symbols"] == ["EURUSD"]
+    assert result["orders_submitted"] is False
