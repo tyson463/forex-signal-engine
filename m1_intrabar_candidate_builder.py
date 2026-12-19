@@ -45,6 +45,11 @@ def build_m1_intrabar_demo_candidate(
     side = decision.get("signal")
     if side not in {"BUY", "SELL"}:
         raise M1CandidateBuildError("Only BUY or SELL M1 signals can be sized.")
+    if (
+        decision.get("strategy_version") != STRATEGY_VERSION
+        or decision.get("candle_complete") is not False
+    ):
+        raise M1CandidateBuildError("Only the current developing-candle strategy version can be sized.")
     symbol = "".join(ch for ch in str(decision.get("symbol") or "").upper() if ch.isalpha())
     if symbol not in EXECUTION_SYMBOLS:
         raise M1CandidateBuildError("Symbol is not in the configured DEMO FX execution universe.")
@@ -129,7 +134,7 @@ def build_m1_intrabar_demo_candidate(
         max_quote_age_seconds=3.0,
         max_spread_pips=1.8,
         min_move_pips=0.8,
-        min_displacement_to_spread=2.0,
+        min_move_to_spread=2.0,
     )
     if current_decision.get("signal") != side:
         raise M1CandidateBuildError("M1 signal no longer passes the live quote revalidation.")
