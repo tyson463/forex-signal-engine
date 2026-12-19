@@ -282,3 +282,80 @@ def test_m1_scan_does_not_use_generic_event_timestamp_to_refresh_stale_bid():
     assert decision["ask_age_seconds"] == 0.0
     assert result["orders_submitted"] is False
     assert result["live_trading_enabled"] is False
+
+
+def test_m1_refreshes_all_stale_histories_before_fresh_quote_snapshot(monkeypatch):
+    from m1_shadow_scanner import CandleShadowEvaluator
+
+    now, fresh_candles = _fixture()
+    stale_candles = [
+        {**row, "timestamp": row["timestamp"] - 120}
+        for row in fresh_candles
+    ]
+    symbols = ("EURUSD", "GBPUSD")
+    history_calls = {symbol: 0 for symbol in symbols}
+    processed = []
+    store = set()
+
+    def fake_process(self, **kwargs):
+        processed.append(kwargs)
+        assert kwargs["now_timestamp"] == now
+        assert kwargs["quote"]["bid_timestamp"] == now
+        assert kwargs["quote"]["ask_timestamp"] == now
+        return {
+            "signal": "WAIT",
+            "strategy_version": kwargs["strategy_version"],
+            "reason": "test",
+            "candle_timestamp": kwargs["candle"]["timestamp"],
+            "symbol": kwargs["symbol"],
+            "duplicate": False,
+            "research_only": True,
+            "orders_submitted": False,
+        }
+
+    monkeypatch.setattr(CandleShadowEvaluator, "process", fake_process)
+
+    def fetch_history(*, symbol, **kwargs):
+        history_calls[symbol] += 1
+        return {
+            "candles": stale_candles if history_calls[symbol] == 1 else fresh_candles
+        }
+
+    def fetch_quotes(*, symbols, **kwargs):
+        # Every stale history must have been refreshed before the live quote
+        # snapshot is requested; otherwise the first refresh would age quotes
+        # for all later symbols beyond the 10-second execution limit.
+        assert tuple(symbols) == symbols_expected
+        assert history_calls == {"EURUSD": 2, "GBPUSD": 2}
+        return {
+            "prices": [
+                {
+                    "symbol": symbol,
+                    "status": "available",
+                    "bid": 1.1001,
+                    "ask": 1.1002,
+                    "bid_timestamp": now - 300,
+                    "ask_timestamp": now - 300,
+                    "bid_received_at": now,
+                    "ask_received_at": now,
+                }
+                for symbol in symbols
+            ]
+        }
+
+    symbols_expected = symbols
+    result = run_m1_shadow_scan(
+        account_id=12345,
+        fetch_history=fetch_history,
+        fetch_quotes=fetch_quotes,
+        connect=lambda: FakeConnection(store),
+        now_timestamp=now,
+        symbols=symbols,
+    )
+
+    assert history_calls == {"EURUSD": 2, "GBPUSD": 2}
+    assert len(processed) == 2
+    assert result["evaluated_symbols"] == 2
+    assert result["new_decisions_saved"] == 2
+    assert result["orders_submitted"] is False
+    assert result["live_trading_enabled"] is False
