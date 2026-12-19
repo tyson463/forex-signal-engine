@@ -307,6 +307,19 @@ def build_m1_intrabar_order_request(candidate):
     account_id = candidate.get("account_id")
     symbol_id = candidate.get("symbol_id")
     volume = candidate.get("volume_protocol_units")
+    candle_timestamp = candidate.get("candle_timestamp")
+    symbol = "".join(ch for ch in str(candidate.get("symbol") or "").upper() if ch.isalpha())
+    if (
+        candidate.get("candidate") is not True
+        or candidate.get("strategy_version") != STRATEGY_VERSION
+        or isinstance(candle_timestamp, bool)
+        or not isinstance(candle_timestamp, int)
+        or candle_timestamp <= 0
+        or symbol not in EXECUTION_SYMBOLS
+        or candidate.get("signal") != candidate.get("side")
+        or candidate.get("side") not in {"BUY", "SELL"}
+    ):
+        raise M1CandidateBuildError("M1 candidate identity or strategy version is invalid.")
     if (
         isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0
         or isinstance(symbol_id, bool) or not isinstance(symbol_id, int) or symbol_id <= 0
