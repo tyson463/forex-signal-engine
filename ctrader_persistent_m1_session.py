@@ -141,6 +141,7 @@ class CTraderPersistentM1Session:
             ProtoOASymbolByIdRes,
             ProtoOASymbolsListRes,
             ProtoOAGetTrendbarsRes,
+            ProtoOAGetTrendbarsRes,
         )
         self._client_factory = self._client_factory or (
             lambda: Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
@@ -152,6 +153,7 @@ class CTraderPersistentM1Session:
             "symbols": ProtoOASymbolsListRes,
             "metadata": ProtoOASymbolByIdRes,
             "subscribe": ProtoOASubscribeSpotsRes,
+            "trendbars": ProtoOAGetTrendbarsRes,
             "error": ProtoOAErrorRes,
             "spot": ProtoOASpotEvent,
             "trendbars": ProtoOAGetTrendbarsRes,
@@ -421,6 +423,8 @@ class CTraderPersistentM1Session:
                 "ask": ask if fresh else None,
                 "spread": round(ask - bid, digits) if fresh else None,
                 "event_timestamp": state["event_timestamp"],
+                "bid_timestamp": state["bid_timestamp"],
+                "ask_timestamp": state["ask_timestamp"],
                 "bid_received_at": bid_received,
                 "ask_received_at": ask_received,
                 "bid_age_seconds": bid_age,
@@ -489,6 +493,59 @@ class CTraderPersistentM1Session:
             "has_more": bool(getattr(response, "hasMore", False)),
             "candles": candles,
             "source": "persistent_demo_session",
+        }
+
+    def historical_candles(
+        self, *, account_id, symbol, period, count=250, timeout=20.0
+    ):
+        """Fetch completed OHLC bars over the authenticated persistent DEMO socket."""
+        from ctrader_trendbars import PERIOD_SECONDS, build_trendbars_request, decode_trendbars
+
+        if self._stage != "streaming" or self._dispatcher is None:
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if isinstance(account_id, bool) or account_id != self._account_id:
+            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        key = _normalise_symbol(symbol)
+        if key not in self.symbols:
+            raise CTraderAuthError("Historical symbol is outside the persistent DEMO watchlist.")
+        if period not in PERIOD_SECONDS:
+            raise CTraderAuthError("Unsupported cTrader historical timeframe.")
+        if isinstance(count, bool) or not isinstance(count, int) or not 200 <= count <= 500:
+            raise CTraderAuthError("Historical candle count must be between 200 and 500.")
+        if timeout <= 0 or timeout > 20:
+            raise ValueError("Historical request timeout must be between 0 and 20 seconds.")
+
+        symbol_id = self._symbol_ids[key]["symbol_id"]
+        digits = self._metadata[symbol_id]["digits"]
+        request = build_trendbars_request(
+            self._account_id, symbol_id, period, count=count
+        )
+        future = self.submit_request(
+            request,
+            expected_payload_type=self._request_types["trendbars"]().payloadType,
+            timeout=timeout,
+            account_id=self._account_id,
+        )
+        response = future.result(timeout=timeout + 2)
+        if int(getattr(response, "ctidTraderAccountId", 0)) != self._account_id:
+            raise CTraderAuthError("Historical response belongs to a different DEMO account.")
+        if int(getattr(response, "period", 0)) != int(request.period):
+            raise CTraderAuthError("Historical response timeframe did not match the request.")
+        candles = decode_trendbars(response, digits=digits, period=period)
+        return {
+            "mode": "DEMO",
+            "account_id": self._account_id,
+            "account_classification_confirmed": True,
+            "read_only": True,
+            "orders_submitted": False,
+            "symbol": key,
+            "symbol_id": symbol_id,
+            "digits": digits,
+            "timeframe": period,
+            "requested_count": count,
+            "returned_count": len(candles),
+            "has_more": bool(getattr(response, "hasMore", False)),
+            "candles": candles,
         }
 
     def submit_request(
