@@ -414,3 +414,33 @@ def test_dispatcher_requires_client_message_id_for_correlated_production_respons
         lambda _message: Response(123),
     ) is True
     assert pending.result().ctidTraderAccountId == 123
+
+
+
+def test_dispatcher_treats_empty_protobuf_client_msg_id_as_uncorrelated_order_error():
+    sent = {}
+    dispatcher = CTraderRequestDispatcher(
+        send_with_id=lambda request, message_id: (
+            sent.__setitem__(request, message_id) or Deferred()
+        ),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    pending = dispatcher.submit(
+        "market-order",
+        expected_payload_type=10,
+        account_id=123,
+        error_payload_types={55},
+    )
+
+    class OrderError:
+        ctidTraderAccountId = 123
+        errorCode = "ORDER_REJECTED"
+
+    assert dispatcher.handle_message(
+        Message(55, client_msg_id=""),
+        lambda _message: OrderError(),
+    ) is True
+    with pytest.raises(CTraderSessionError, match="reconciliation"):
+        pending.result()
+    assert dispatcher.closed is True
