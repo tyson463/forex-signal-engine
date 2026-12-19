@@ -467,7 +467,7 @@ class CTraderPersistentM1Session:
         }
 
     def conversion_quotes(
-        self, *, account_id, source_asset_id, deposit_asset_id, timeout=120.0,
+        self, *, account_id, source_asset_id, deposit_asset_id, timeout=20.0,
     ):
         """Resolve and price a broker conversion chain using the live spot cache."""
         from ctrader_auth import CTraderAuthError
@@ -478,6 +478,8 @@ class CTraderPersistentM1Session:
             raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
         if isinstance(account_id, bool) or account_id != self._account_id:
             raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 20:
+            raise ValueError("Conversion quote timeout must be between 0 and 20 seconds.")
         for value in (source_asset_id, deposit_asset_id):
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise CTraderAuthError("Conversion asset IDs must be positive integers.")
@@ -570,7 +572,7 @@ class CTraderPersistentM1Session:
             "source": "persistent_demo_session",
         }
 
-    def account_state_snapshot(self, *, account_id, timeout=120.0):
+    def account_state_snapshot(self, *, account_id, timeout=20.0):
         """Fetch balance, equity, open positions and PnL on the persistent socket."""
         from ctrader_auth import CTraderAuthError
         from ctrader_account_state import summarise_account_state
