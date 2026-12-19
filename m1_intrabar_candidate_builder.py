@@ -18,6 +18,7 @@ class M1CandidateBuildError(ValueError):
 def build_m1_intrabar_demo_candidate(
     *,
     decision,
+    current_candle,
     atr,
     quote_snapshot,
     contract_response,
@@ -97,12 +98,19 @@ def build_m1_intrabar_demo_candidate(
         pip_position = int(contract["pip_position"])
         pip_size = float(decision["pip_size"])
         candle_timestamp = int(decision["candle_timestamp"])
+        if (
+            not isinstance(current_candle, dict)
+            or current_candle.get("symbol") != symbol
+            or current_candle.get("timestamp") != candle_timestamp
+            or current_candle.get("complete") is not False
+        ):
+            raise ValueError("current developing candle does not match the M1 signal")
         candle = {
             "timestamp": candle_timestamp,
-            "open": float(decision["candle_open"]),
-            "high": float(decision["candle_high"]),
-            "low": float(decision["candle_low"]),
-            "close": float(decision["candle_close"]),
+            "open": float(current_candle["open"]),
+            "high": float(current_candle["high"]),
+            "low": float(current_candle["low"]),
+            "close": float(current_candle["close"]),
             "complete": False,
         }
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
