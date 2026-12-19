@@ -85,6 +85,7 @@ class CTraderPersistentM1Session:
         self._dispatcher = None
         self._adapter = None
         self._account_id = None
+        self._permission_scope = None
         self._symbol_ids = {}
         self._metadata = {}
         self._stage = "stopped"
@@ -233,6 +234,13 @@ class CTraderPersistentM1Session:
 
     def _on_account_list(self, response):
         accounts = [_account_summary(item) for item in response.ctidTraderAccount]
+        try:
+            self._permission_scope = (
+                int(response.permissionScope)
+                if response.HasField("permissionScope") else None
+            )
+        except (AttributeError, ValueError, TypeError):
+            self._permission_scope = None
         if self.selected_account_id is None:
             demo_ids = [
                 item["ctidTraderAccountId"] for item in accounts
@@ -337,8 +345,8 @@ class CTraderPersistentM1Session:
                 "classification_confirmed": True,
             }],
             "account_count": 1,
-            "permission_scope": None,
-            "trade_permission_confirmed": None,
+            "permission_scope": self._permission_scope,
+            "trade_permission_confirmed": self._permission_scope == 1,
             "live_trading_enabled": False,
             "orders_submitted": False,
             "source": "persistent_demo_session",
