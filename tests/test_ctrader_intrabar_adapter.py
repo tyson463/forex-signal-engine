@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from ctrader_intrabar_stream import M1IntrabarStream
+from m1_intrabar_stream import M1IntrabarStream
 from ctrader_intrabar_adapter import CTraderIntrabarAdapter
 
 
