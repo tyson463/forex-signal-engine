@@ -737,6 +737,23 @@ def ctrader_demo_conversion_quotes(
 ):
     """Return fresh broker conversion quotes into the verified account deposit currency."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            account = _PERSISTENT_M1_SESSION.account_state_snapshot(account_id=account_id)
+            if not account.get("account_classification_confirmed") or account.get("mode") != "DEMO":
+                raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+            deposit_asset_id = account.get("deposit_asset_id")
+            if not isinstance(deposit_asset_id, int) or deposit_asset_id <= 0:
+                raise HTTPException(status_code=409, detail="Account deposit currency is unavailable.")
+            return _PERSISTENT_M1_SESSION.conversion_quotes(
+                account_id=account_id,
+                source_asset_id=source_asset_id,
+                deposit_asset_id=deposit_asset_id,
+            )
+        except HTTPException:
+            raise
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream cannot serve conversion quotes yet.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
