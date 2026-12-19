@@ -11,6 +11,7 @@ import threading
 
 
 _CONDITION = threading.Condition(threading.RLock())
+_ONE_SHOT_LOCK = threading.RLock()
 _ACTIVE_ONE_SHOT_WORKFLOWS = 0
 _STREAM_LEASED = False
 _THREAD_STATE = threading.local()
@@ -70,12 +71,14 @@ def serialize_ctrader_connection(function):
                         "The persistent cTrader DEMO stream currently owns the connection."
                     )
                 _ACTIVE_ONE_SHOT_WORKFLOWS += 1
+            _ONE_SHOT_LOCK.acquire()
         _THREAD_STATE.depth = depth + 1
         try:
             return function(*args, **kwargs)
         finally:
             _THREAD_STATE.depth -= 1
             if depth == 0:
+                _ONE_SHOT_LOCK.release()
                 with _CONDITION:
                     _ACTIVE_ONE_SHOT_WORKFLOWS -= 1
                     _CONDITION.notify_all()
