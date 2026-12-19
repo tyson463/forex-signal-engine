@@ -56,3 +56,34 @@ def test_spot_price_endpoint_uses_persistent_stream_without_opening_second_conne
     assert result["source"] == "persistent"
     assert result["symbols"] == ["EURUSD"]
     assert result["orders_submitted"] is False
+
+
+def test_account_symbol_and_spot_reads_reuse_persistent_demo_session(monkeypatch):
+    import app as app_module
+
+    class FakePersistentSession:
+        def accounts_snapshot(self):
+            return {"source": "persistent", "accounts": [{"isLive": False}]}
+
+        def symbols_snapshot(self, *, account_id):
+            return {"source": "persistent", "account_id": account_id}
+
+        def spot_snapshot(self, *, account_id, symbols):
+            return {"source": "persistent", "account_id": account_id, "symbols": list(symbols)}
+
+    monkeypatch.setenv("OAUTH_START_KEY", "test-start-key")
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", FakePersistentSession())
+    for name in ("discover_authorized_accounts", "fetch_demo_symbols", "fetch_demo_spot_prices"):
+        monkeypatch.setattr(
+            app_module, name,
+            lambda **_kwargs: (_ for _ in ()).throw(AssertionError("competing cTrader connection opened")),
+        )
+
+    accounts = app_module.ctrader_demo_accounts(x_start_key="test-start-key")
+    symbols = app_module.ctrader_demo_symbols(account_id=123, x_start_key="test-start-key")
+    prices = app_module.ctrader_demo_spot_prices(
+        account_id=123, symbol="EURUSD", x_start_key="test-start-key"
+    )
+    assert accounts["source"] == symbols["source"] == prices["source"] == "persistent"
+    assert symbols["account_id"] == prices["account_id"] == 123
+    assert prices["symbols"] == ["EURUSD"]
