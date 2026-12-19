@@ -96,7 +96,7 @@ def fake_request_types():
     }
 
 
-def make_session(client, access_token_provider=None, symbols=("EURUSD", "USDJPY")):
+def make_session(client, access_token_provider=None, intent_verifier=None, symbols=("EURUSD", "USDJPY")):
     return CTraderPersistentM1Session(
         client_id="app-id",
         client_secret="app-secret",
