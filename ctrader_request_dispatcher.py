@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import Future
+import itertools
 import threading
 import time
 
@@ -24,11 +25,15 @@ class CTraderRequestDispatcher:
     account-list responses can supply a validator for their own schema.
     """
 
-    def __init__(self, *, send, error_payload_type, spot_event_payload_type,
-                 on_spot_event=None, monotonic=time.monotonic):
-        if not callable(send):
-            raise ValueError("send callback is required")
+    def __init__(self, *, send=None, send_with_id=None, error_payload_type,
+                 spot_event_payload_type, on_spot_event=None,
+                 monotonic=time.monotonic):
+        if not callable(send) and not callable(send_with_id):
+            raise ValueError("send or send_with_id callback is required")
         self._send = send
+        self._send_with_id = send_with_id
+        self._require_client_msg_id = callable(send_with_id)
+        self._message_ids = itertools.count(1)
         self._error_type = error_payload_type
         self._spot_type = spot_event_payload_type
         self._on_spot_event = on_spot_event
@@ -65,6 +70,7 @@ class CTraderRequestDispatcher:
         future = Future()
         item = {
             "request": request,
+            "client_msg_id": f"fse-{next(self._message_ids)}",
             "expected": expected_payload_type,
             "account_id": account_id,
             "validate_response": validate_response,
@@ -86,7 +92,12 @@ class CTraderRequestDispatcher:
         item = self._queue.popleft()
         self._pending = item
         try:
-            deferred = self._send(item["request"])
+            if self._send_with_id is not None:
+                deferred = self._send_with_id(
+                    item["request"], item["client_msg_id"]
+                )
+            else:
+                deferred = self._send(item["request"])
             add_errback = getattr(deferred, "addErrback", None)
             if callable(add_errback):
                 add_errback(lambda failure: self._send_failed(item, failure))
@@ -132,6 +143,17 @@ class CTraderRequestDispatcher:
             item = self._pending
             if item is None:
                 return False
+            message_id = getattr(message, "clientMsgId", None)
+            if self._require_client_msg_id:
+                if message_id is None:
+                    if payload_type == self._error_type or payload_type in item["error_payload_types"]:
+                        self._abort_locked(
+                            "uncorrelated cTrader error event; execution outcome requires reconciliation"
+                        )
+                        return True
+                    return False
+                if str(message_id) != item["client_msg_id"]:
+                    return False
             if payload_type == self._error_type or payload_type in item["error_payload_types"]:
                 try:
                     broker_error = extract(message)
