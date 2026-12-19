@@ -144,8 +144,14 @@ def ensure_intrabar_entry_schema(conn):
             strategy_version TEXT NOT NULL,
             claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             outcome TEXT NOT NULL DEFAULT 'CLAIMED',
-            PRIMARY KEY (account_id, symbol, candle_timestamp, strategy_version)
+            PRIMARY KEY (account_id, symbol, candle_timestamp)
         )
+    """)
+    # Upgrade an older schema whose primary key included strategy_version.
+    # The additional unique index guarantees one claim per physical candle.
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS m1_intrabar_entry_claims_one_per_candle
+        ON m1_intrabar_entry_claims (account_id, symbol, candle_timestamp)
     """)
 
 
@@ -164,7 +170,7 @@ def reserve_one_entry_for_candle(conn, *, account_id, decision):
         INSERT INTO m1_intrabar_entry_claims
             (account_id, symbol, candle_timestamp, strategy_version)
         VALUES (%s, %s, %s, %s)
-        ON CONFLICT (account_id, symbol, candle_timestamp, strategy_version) DO NOTHING
+        ON CONFLICT (account_id, symbol, candle_timestamp) DO NOTHING
         RETURNING account_id
     """, (account_id, symbol, stamp, version)).fetchone()
     return row is not None
