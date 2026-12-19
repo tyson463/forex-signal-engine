@@ -47,7 +47,7 @@ class CTraderPersistentM1Session:
 
     def __init__(
         self, *, client_id, client_secret, access_token,
-        on_candidate=None, selected_account_id=None, symbols=None,
+        on_candidate=None, access_token_provider=None, selected_account_id=None, symbols=None,
         pip_sizes=None, client_factory=None, protobuf=None,
         request_types=None, reactor=None,
     ):
@@ -67,7 +67,10 @@ class CTraderPersistentM1Session:
         self.client_id = client_id
         self.client_secret = client_secret
         self.access_token = access_token
+        if access_token_provider is not None and not callable(access_token_provider):
+            raise ValueError("access_token_provider must be callable")
         self.on_candidate = on_candidate
+        self.access_token_provider = access_token_provider
         self.selected_account_id = selected_account_id
         self.symbols = selected
         self.pip_sizes = dict(pip_sizes or {s: _default_pip_size(s) for s in selected})
@@ -95,6 +98,9 @@ class CTraderPersistentM1Session:
         self._last_error = None
         self._candidate_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="m1-candidate-store"
+        )
+        self._token_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="ctrader-token-refresh"
         )
 
     def start(self):
@@ -168,20 +174,50 @@ class CTraderPersistentM1Session:
         if self._stopping:
             return
         self._generation += 1
-        self._stage = "application_auth"
+        generation = self._generation
+        self._stage = "refreshing_credentials"
         self._dispatcher = CTraderRequestDispatcher(
             send=lambda request: client.send(request, responseTimeoutInSeconds=20),
             error_payload_type=self._request_types["error"]().payloadType,
             spot_event_payload_type=self._request_types["spot"]().payloadType,
             on_spot_event=self._handle_spot_event,
         )
+        if self.access_token_provider is None:
+            self._begin_application_auth(self.access_token, generation)
+        else:
+            future = self._token_executor.submit(self.access_token_provider)
+
+            def refreshed(result):
+                try:
+                    token = result.result()
+                    if not isinstance(token, str) or not token.strip():
+                        raise CTraderAuthError("OAuth token provider returned an empty access token.")
+                except Exception as exc:
+                    self._reactor.callFromThread(self._fail, type(exc).__name__)
+                    return
+                self._reactor.callFromThread(
+                    self._begin_application_auth, token, generation
+                )
+
+            future.add_done_callback(refreshed)
+        logger.info("Persistent cTrader DEMO connection established; preparing application authentication.")
+
+    def _begin_application_auth(self, access_token, generation):
+        if (
+            self._stopping
+            or generation != self._generation
+            or self._client is None
+            or not getattr(self._client, "isConnected", False)
+        ):
+            return
+        self.access_token = access_token
+        self._stage = "application_auth"
         self._submit(
             build_application_auth_request(self.client_id, self.client_secret),
             "application_auth",
             continuation=self._on_application_auth,
             validator=lambda _response: True,
         )
-        logger.info("Persistent cTrader DEMO connection established; authenticating application.")
 
     def _on_application_auth(self, _response):
         self._stage = "account_list"
@@ -411,6 +447,7 @@ class CTraderPersistentM1Session:
                 release_persistent_stream_lease()
                 self._lease = False
             self._candidate_executor.shutdown(wait=False, cancel_futures=True)
+            self._token_executor.shutdown(wait=False, cancel_futures=True)
 
         def stop_on_reactor():
             if self._dispatcher is not None:
