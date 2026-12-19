@@ -26,6 +26,10 @@ from ctrader_session import (
     build_account_list_request,
     build_application_auth_request,
     build_demo_account_auth_request,
+    build_demo_position_unrealized_pnl_request,
+    build_demo_reconcile_request,
+    build_demo_trader_request,
+    build_asset_list_request,
     build_subscribe_spots_request,
     build_symbols_by_id_request,
     build_symbols_list_request,
@@ -141,6 +145,10 @@ class CTraderPersistentM1Session:
             ProtoOASymbolByIdRes,
             ProtoOASymbolsListRes,
             ProtoOAGetTrendbarsRes,
+            ProtoOATraderRes,
+            ProtoOAReconcileRes,
+            ProtoOAGetPositionUnrealizedPnLRes,
+            ProtoOAAssetListRes,
         )
         self._client_factory = self._client_factory or (
             lambda: Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
@@ -153,6 +161,10 @@ class CTraderPersistentM1Session:
             "metadata": ProtoOASymbolByIdRes,
             "subscribe": ProtoOASubscribeSpotsRes,
             "trendbars": ProtoOAGetTrendbarsRes,
+            "trader": ProtoOATraderRes,
+            "reconcile": ProtoOAReconcileRes,
+            "pnl": ProtoOAGetPositionUnrealizedPnLRes,
+            "assets": ProtoOAAssetListRes,
             "error": ProtoOAErrorRes,
             "spot": ProtoOASpotEvent,
         }
@@ -446,6 +458,43 @@ class CTraderPersistentM1Session:
             "complete": all(row["status"] == "available" for row in rows),
             "prices": rows,
         }
+
+    def account_state_snapshot(self, *, account_id, timeout=120.0):
+        """Fetch balance, equity, open positions and PnL on the persistent socket."""
+        from ctrader_auth import CTraderAuthError
+        from ctrader_account_state import summarise_account_state
+
+        if self._stage != "streaming":
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if isinstance(account_id, bool) or account_id != self._account_id:
+            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        requests = (
+            ("trader", build_demo_trader_request(self._account_id)),
+            ("reconcile", build_demo_reconcile_request(self._account_id)),
+            ("pnl", build_demo_position_unrealized_pnl_request(self._account_id)),
+            ("assets", build_asset_list_request(self._account_id)),
+        )
+        pending = {
+            key: self.submit_request(
+                request,
+                expected_payload_type=self._request_types[key]().payloadType,
+                timeout=timeout,
+                account_id=self._account_id,
+            )
+            for key, request in requests
+        }
+        received = {}
+        for key, future in pending.items():
+            response = future.result(timeout=timeout + 5)
+            if getattr(response, "ctidTraderAccountId", None) != self._account_id:
+                raise CTraderAuthError("Account-state response belongs to a different DEMO account.")
+            received[key] = response.trader if key == "trader" else response
+        return summarise_account_state(
+            received["trader"],
+            received["reconcile"],
+            received["pnl"],
+            received["assets"].asset,
+        )
 
     def historical_candles(
         self, *, account_id, symbol, period, count=250, timeout=20.0,
