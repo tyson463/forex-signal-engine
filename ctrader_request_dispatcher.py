@@ -146,9 +146,12 @@ class CTraderRequestDispatcher:
                 return True
             expected_account = item["account_id"]
             if expected_account is not None and self._account_id(response) != expected_account:
-                self._finish_locked(item, error=CTraderSessionError(
-                    "cTrader response account did not match the authenticated DEMO account"
-                ))
+                # A same-type response for another account cannot safely be
+                # treated as this request's completion. Its real response may
+                # still arrive later, so advancing FIFO here could misroute it.
+                self._abort_locked(
+                    "cTrader response account did not match the authenticated DEMO account; session must reconnect"
+                )
                 return True
             validator = item["validate_response"]
             if validator is not None:
