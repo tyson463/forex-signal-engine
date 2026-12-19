@@ -326,6 +326,23 @@ def build_m1_intrabar_order_request(candidate):
         or isinstance(volume, bool) or not isinstance(volume, int) or volume <= 0
     ):
         raise M1CandidateBuildError("DEMO account, symbol and protocol volume must be positive integers.")
+    expected_signal_key = make_signal_key(
+        account_id=account_id,
+        symbol=symbol,
+        side=candidate["side"],
+        strategy_version=STRATEGY_VERSION,
+        h4_timestamp=candle_timestamp,
+        h1_timestamp=candle_timestamp,
+        m15_timestamp=candle_timestamp,
+    )
+    expected_client_order_id = make_client_order_id(
+        account_id=account_id, signal_key=expected_signal_key
+    )
+    if (
+        candidate.get("signal_key") != expected_signal_key
+        or candidate.get("client_order_id") != expected_client_order_id
+    ):
+        raise M1CandidateBuildError("M1 signal key or client order ID does not match the candle identity.")
     try:
         from ctrader_session import build_demo_market_order_request
         return build_demo_market_order_request(
