@@ -41,10 +41,12 @@ from candle_demo_execution import execute_completed_candle
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
-from m1_intrabar_observations import ensure_intrabar_observation_schema
+from m1_intrabar_observations import ensure_intrabar_observation_schema, record_intrabar_candidate
+from ctrader_persistent_m1_session import CTraderPersistentM1Session
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
+_PERSISTENT_M1_SESSION = None
 
 @app.on_event("startup")
 def initialize_database_schema() -> None:
@@ -59,6 +61,73 @@ def initialize_database_schema() -> None:
         ensure_strategy_observation_schema(conn)
         ensure_intrabar_observation_schema(conn)
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
+    _start_persistent_m1_stream_if_enabled()
+
+
+@app.on_event("shutdown")
+def stop_persistent_m1_stream() -> None:
+    global _PERSISTENT_M1_SESSION
+    if _PERSISTENT_M1_SESSION is not None:
+        _PERSISTENT_M1_SESSION.stop()
+        _PERSISTENT_M1_SESSION = None
+
+
+def _persist_m1_intrabar_candidate(decision, account_id):
+    with _connect() as conn:
+        return record_intrabar_candidate(conn, account_id=account_id, decision=decision)
+
+
+def _start_persistent_m1_stream_if_enabled() -> None:
+    global _PERSISTENT_M1_SESSION
+    if os.getenv("CTRADER_M1_STREAM_ENABLED", "false").strip().lower() != "true":
+        return
+    if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
+        logger.error("Persistent M1 stream refused unsafe mode configuration.")
+        return
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, refresh_token_enc, expires_at
+                FROM ctrader_credentials WHERE id = 1
+            """).fetchone()
+        if not row:
+            logger.warning("Persistent M1 stream not started: cTrader credentials are not connected.")
+            return
+        access_enc, refresh_enc, expires_at = row
+        cipher = _cipher()
+        access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
+        refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
+            tokens = refresh_access_token(
+                client_id=_required("CTRADER_CLIENT_ID"),
+                client_secret=_required("CTRADER_CLIENT_SECRET"),
+                refresh_token=refresh_token,
+            )
+            access_token, refresh_token = tokens.access_token, tokens.refresh_token
+            expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+            with _connect() as conn:
+                conn.execute("""
+                    UPDATE ctrader_credentials
+                    SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
+                        expires_at=%s, updated_at=NOW()
+                    WHERE id=1
+                """, (cipher.encrypt(access_token.encode()).decode(),
+                      cipher.encrypt(refresh_token.encode()).decode(),
+                      tokens.token_type, expiry))
+        session = CTraderPersistentM1Session(
+            client_id=_required("CTRADER_CLIENT_ID"),
+            client_secret=_required("CTRADER_CLIENT_SECRET"),
+            access_token=access_token,
+            on_candidate=_persist_m1_intrabar_candidate,
+        )
+        if session.start():
+            _PERSISTENT_M1_SESSION = session
+            logger.info("Persistent cTrader DEMO M1 stream startup requested; execution remains disabled.")
+        else:
+            logger.warning("Persistent cTrader DEMO M1 stream could not acquire exclusive connection ownership.")
+    except Exception as exc:
+        logger.exception("Persistent cTrader DEMO M1 stream startup failed closed; error_type=%s", type(exc).__name__)
 
 
 def _required(name: str) -> str:
@@ -110,7 +179,19 @@ def _require_start_key(value: str | None) -> None:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "mode": "DEMO", "live_trading_enabled": False}
+    return {
+        "status": "ok", "mode": "DEMO", "live_trading_enabled": False,
+        "m1_intrabar_stream": (
+            _PERSISTENT_M1_SESSION.health()
+            if _PERSISTENT_M1_SESSION is not None
+            else {
+                "state": "disabled",
+                "execution_enabled": False,
+                "orders_submitted": False,
+                "live_trading_enabled": False,
+            }
+        ),
+    }
 
 
 def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str = "M1", *, force_research_only: bool = False):
