@@ -267,3 +267,31 @@ def test_contract_endpoint_uses_persistent_metadata_cache(monkeypatch):
         "account_id": 123,
         "symbol": "EURUSD",
     }
+
+
+def test_persistent_m1_stream_is_disabled_without_explicit_env_flag(monkeypatch):
+    import app as app_module
+
+    monkeypatch.delenv("CTRADER_M1_STREAM_ENABLED", raising=False)
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", None)
+    monkeypatch.setattr(
+        app_module, "_connect",
+        lambda: (_ for _ in ()).throw(AssertionError("disabled stream must not read credentials")),
+    )
+    app_module._start_persistent_m1_stream_if_enabled()
+    assert app_module._PERSISTENT_M1_SESSION is None
+
+
+def test_persistent_m1_stream_refuses_non_demo_or_live_enabled_configuration(monkeypatch):
+    import app as app_module
+
+    monkeypatch.setenv("CTRADER_M1_STREAM_ENABLED", "true")
+    monkeypatch.setenv("MODE", "LIVE")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", None)
+    monkeypatch.setattr(
+        app_module, "_connect",
+        lambda: (_ for _ in ()).throw(AssertionError("unsafe mode must be rejected before DB access")),
+    )
+    app_module._start_persistent_m1_stream_if_enabled()
+    assert app_module._PERSISTENT_M1_SESSION is None
