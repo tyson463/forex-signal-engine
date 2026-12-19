@@ -27,7 +27,10 @@ from multi_timeframe import score_multi_timeframe_setup
 from candidate_engine import CandidateError, build_demo_candidate
 from ctrader_historical_data import fetch_demo_historical_candles
 from oauth_security import generate_oauth_state, validate_redirect_uri
-from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
+from demo_execution import (
+    DemoExecutionError, _preflight, execute_reserved_demo_market_order,
+    close_demo_position_for_profit, close_demo_position_for_profit_on_session,
+)
 from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
     transition_order_intent, order_fingerprint,
@@ -41,9 +44,17 @@ from candle_demo_execution import execute_completed_candle
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
+from m1_intrabar_engine import ensure_intrabar_entry_schema
+from m1_intrabar_observations import (
+    ensure_intrabar_observation_schema, record_intrabar_candidate,
+    ensure_intrabar_candle_schema, record_intrabar_candle,
+    measure_intrabar_outcomes_for_candle, summarize_intrabar_outcomes,
+)
+from ctrader_persistent_m1_session import CTraderPersistentM1Session
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
+_PERSISTENT_M1_SESSION = None
 
 @app.on_event("startup")
 def initialize_database_schema() -> None:
@@ -56,7 +67,181 @@ def initialize_database_schema() -> None:
     with _connect() as conn:
         ensure_order_ledger(conn)
         ensure_strategy_observation_schema(conn)
+        ensure_intrabar_observation_schema(conn)
+        ensure_intrabar_candle_schema(conn)
+        ensure_intrabar_entry_schema(conn)
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
+    _start_persistent_m1_stream_if_enabled()
+
+
+@app.on_event("shutdown")
+def stop_persistent_m1_stream() -> None:
+    global _PERSISTENT_M1_SESSION
+    if _PERSISTENT_M1_SESSION is not None:
+        _PERSISTENT_M1_SESSION.stop()
+        _PERSISTENT_M1_SESSION = None
+
+
+def _persist_m1_intrabar_candidate(decision, account_id):
+    with _connect() as conn:
+        return record_intrabar_candidate(conn, account_id=account_id, decision=decision)
+
+
+def _persist_m1_intrabar_candle(candle, account_id):
+    with _connect() as conn:
+        inserted = record_intrabar_candle(
+            conn, account_id=account_id, candle=candle
+        )
+    # Outcome analytics run after the bar commit so a measurement problem
+    # cannot roll back the raw market observation.
+    try:
+        with _connect() as conn:
+            measure_intrabar_outcomes_for_candle(
+                conn,
+                account_id=account_id,
+                symbol=candle["symbol"],
+                candle_timestamp=candle["timestamp"],
+            )
+    except Exception as exc:
+        logger.warning(
+            "M1 outcome measurement deferred; error_type=%s",
+            type(exc).__name__,
+        )
+    return inserted
+
+
+def _verify_persistent_demo_intent(account_id, request) -> bool:
+    """Fail-closed verification that the exact order/close intent is durably SENT."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        return False
+    client_order_id = getattr(request, "clientOrderId", "")
+    if isinstance(client_order_id, str) and client_order_id.strip():
+        side_value = getattr(request, "tradeSide", None)
+        side = "BUY" if side_value == 1 else "SELL" if side_value == 2 else None
+        if side is None:
+            return False
+        try:
+            fingerprint = order_fingerprint(
+                account_id=account_id,
+                symbol_id=int(request.symbolId),
+                side=side,
+                volume=int(request.volume),
+                relative_stop_loss=int(request.relativeStopLoss),
+                relative_take_profit=int(request.relativeTakeProfit),
+                client_order_id=client_order_id,
+            )
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return False
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT state, request_fingerprint
+                FROM demo_order_intents
+                WHERE account_id=%s AND client_order_id=%s
+                FOR UPDATE
+            """, (account_id, client_order_id)).fetchone()
+        return bool(row and row[0] == "SENT" and row[1] == fingerprint)
+
+    position_id = getattr(request, "positionId", 0)
+    if isinstance(position_id, int) and not isinstance(position_id, bool) and position_id > 0:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT state, target_volume FROM profit_exit_intents
+                WHERE account_id=%s AND position_id=%s
+                FOR UPDATE
+            """, (account_id, position_id)).fetchone()
+        try:
+            return bool(
+                row and row[0] == "SENT"
+                and int(row[1]) == int(getattr(request, "volume", 0))
+            )
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+    order_id = getattr(request, "orderId", 0)
+    if isinstance(order_id, int) and not isinstance(order_id, bool) and order_id > 0:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT state FROM demo_order_intents
+                WHERE account_id=%s AND order_id=%s
+                FOR UPDATE
+            """, (account_id, order_id)).fetchone()
+        return bool(row and row[0] in {"SENT", "ACCEPTED", "PARTIAL"})
+    return False
+
+
+def _get_persistent_ctrader_access_token() -> str:
+    """Load and refresh the encrypted OAuth token for each stream connection."""
+    with _connect() as conn:
+        row = conn.execute("""
+            SELECT access_token_enc, refresh_token_enc, expires_at
+            FROM ctrader_credentials WHERE id = 1
+        """).fetchone()
+    if not row:
+        raise CTraderAuthError("cTrader OAuth credentials are not connected.")
+    access_enc, refresh_enc, expires_at = row
+    cipher = _cipher()
+    access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
+    refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
+    expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+    if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
+        tokens = refresh_access_token(
+            client_id=_required("CTRADER_CLIENT_ID"),
+            client_secret=_required("CTRADER_CLIENT_SECRET"),
+            refresh_token=refresh_token,
+        )
+        access_token = tokens.access_token
+        expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+        with _connect() as conn:
+            conn.execute("""
+                UPDATE ctrader_credentials
+                SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
+                    expires_at=%s, updated_at=NOW()
+                WHERE id=1
+            """, (
+                cipher.encrypt(tokens.access_token.encode()).decode(),
+                cipher.encrypt(tokens.refresh_token.encode()).decode(),
+                tokens.token_type,
+                expiry,
+            ))
+    return access_token
+
+
+def _live_trading_is_disabled() -> bool:
+    value = os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower()
+    return value in {"", "false", "0", "no", "off"}
+
+
+def _start_persistent_m1_stream_if_enabled() -> None:
+    global _PERSISTENT_M1_SESSION
+    if os.getenv("CTRADER_M1_STREAM_ENABLED", "false").strip().lower() != "true":
+        return
+    if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or not _live_trading_is_disabled():
+        logger.error("Persistent M1 stream refused unsafe mode configuration.")
+        return
+    try:
+        with _connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM ctrader_credentials WHERE id = 1"
+            ).fetchone()
+        if not exists:
+            logger.warning("Persistent M1 stream not started: cTrader credentials are not connected.")
+            return
+        session = CTraderPersistentM1Session(
+            client_id=_required("CTRADER_CLIENT_ID"),
+            client_secret=_required("CTRADER_CLIENT_SECRET"),
+            access_token="",
+            access_token_provider=_get_persistent_ctrader_access_token,
+            intent_verifier=_verify_persistent_demo_intent,
+            on_candidate=_persist_m1_intrabar_candidate,
+            on_candle=_persist_m1_intrabar_candle,
+        )
+        if session.start():
+            _PERSISTENT_M1_SESSION = session
+            logger.info("Persistent cTrader DEMO M1 stream startup requested; execution remains disabled.")
+        else:
+            logger.warning("Persistent cTrader DEMO M1 stream could not acquire exclusive connection ownership.")
+    except Exception as exc:
+        logger.exception("Persistent cTrader DEMO M1 stream startup failed closed; error_type=%s", type(exc).__name__)
 
 
 def _required(name: str) -> str:
@@ -75,6 +260,40 @@ def _cipher() -> Fernet:
         return Fernet(_required("TOKEN_ENCRYPTION_KEY").encode("ascii"))
     except (ValueError, TypeError) as exc:
         raise RuntimeError("TOKEN_ENCRYPTION_KEY must be a valid Fernet key.") from exc
+
+
+def _get_current_ctrader_access_token() -> str:
+    """Load encrypted DEMO credentials and rotate OAuth tokens before expiry."""
+    with _connect() as conn:
+        row = conn.execute("""
+            SELECT access_token_enc, refresh_token_enc, expires_at
+            FROM ctrader_credentials WHERE id = 1
+        """).fetchone()
+    if not row:
+        raise CTraderAuthError("cTrader authorization is not connected.")
+    access_enc, refresh_enc, expires_at = row
+    cipher = _cipher()
+    access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
+    refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
+    expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+    if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
+        tokens = refresh_access_token(
+            client_id=_required("CTRADER_CLIENT_ID"),
+            client_secret=_required("CTRADER_CLIENT_SECRET"),
+            refresh_token=refresh_token,
+        )
+        access_token = tokens.access_token
+        expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+        with _connect() as conn:
+            conn.execute("""
+                UPDATE ctrader_credentials
+                SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
+                    expires_at=%s, updated_at=NOW()
+                WHERE id=1
+            """, (cipher.encrypt(tokens.access_token.encode()).decode(),
+                  cipher.encrypt(tokens.refresh_token.encode()).decode(),
+                  tokens.token_type, expiry))
+    return access_token
 
 
 def _state_hash(value: str) -> str:
@@ -106,52 +325,114 @@ def _require_start_key(value: str | None) -> None:
         raise HTTPException(status_code=401, detail="Authorization required")
 
 
+@app.get("/m1/shadow-performance")
+def m1_shadow_performance(
+    days: int = 30,
+    x_start_key: str = Header(default=""),
+):
+    """Return DEMO-only research MFE/MAE statistics for the last 1-30 days."""
+    _require_start_key(x_start_key)
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
+        raise HTTPException(status_code=422, detail="days must be between 1 and 30")
+    session = _PERSISTENT_M1_SESSION
+    if session is None or session.account_id is None:
+        state = "disabled" if session is None else session.health()["state"]
+        return {
+            "state": state,
+            "days": days,
+            "samples": [],
+            "research_only": True,
+            "execution_enabled": False,
+            "orders_submitted": False,
+            "live_trading_enabled": False,
+        }
+    if session.health().get("mode") != "DEMO":
+        raise HTTPException(status_code=403, detail="Research performance is DEMO-only.")
+    try:
+        with _connect() as conn:
+            samples = summarize_intrabar_outcomes(
+                conn, account_id=session.account_id, days=days
+            )
+    except Exception as exc:
+        logger.exception("M1 shadow performance query failed; error_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="M1 research performance is temporarily unavailable.") from exc
+    return {
+        "state": session.health()["state"],
+        "mode": "DEMO",
+        "days": days,
+        "samples": samples,
+        "research_only": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "live_trading_enabled": False,
+    }
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok", "mode": "DEMO", "live_trading_enabled": False}
+    return {
+        "status": "ok", "mode": "DEMO", "live_trading_enabled": False,
+        "m1_intrabar_stream": (
+            _PERSISTENT_M1_SESSION.health()
+            if _PERSISTENT_M1_SESSION is not None
+            else {
+                "state": "disabled",
+                "execution_enabled": False,
+                "orders_submitted": False,
+                "live_trading_enabled": False,
+            }
+        ),
+    }
 
 
 def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str = "M1", *, force_research_only: bool = False):
     """Run an idempotent broker-candle scan; only M1 may use guarded DEMO execution."""
     _require_start_key(x_start_key)
-    if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
+    if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or not _live_trading_is_disabled():
         raise HTTPException(status_code=403, detail="M1 scanner refuses non-DEMO or live-enabled configuration.")
     try:
-        with _connect() as conn:
-            row = conn.execute("""
-                SELECT access_token_enc, refresh_token_enc, expires_at
-                FROM ctrader_credentials WHERE id = 1
-            """).fetchone()
-        if not row:
-            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
-        access_enc, refresh_enc, expires_at = row
-        cipher = _cipher()
-        access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
-        refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
-        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-        if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
-            tokens = refresh_access_token(
-                client_id=_required("CTRADER_CLIENT_ID"),
-                client_secret=_required("CTRADER_CLIENT_SECRET"),
-                refresh_token=refresh_token,
-            )
-            access_token, refresh_token = tokens.access_token, tokens.refresh_token
-            expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+        if _PERSISTENT_M1_SESSION is not None:
+            # The persistent session owns OAuth refresh and the only DEMO socket.
+            # Do not rotate the refresh token a second time from a scan request.
+            account_result = _PERSISTENT_M1_SESSION.accounts_snapshot()
+            client_id = client_secret = access_token = None
+        else:
             with _connect() as conn:
-                conn.execute("""
-                    UPDATE ctrader_credentials
-                    SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
-                        expires_at=%s, updated_at=NOW()
-                    WHERE id=1
-                """, (cipher.encrypt(access_token.encode()).decode(),
-                      cipher.encrypt(refresh_token.encode()).decode(),
-                      tokens.token_type, expiry))
-        client_id = _required("CTRADER_CLIENT_ID")
-        client_secret = _required("CTRADER_CLIENT_SECRET")
-        accounts = discover_authorized_accounts(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, timeout=25,
-        ).get("accounts", [])
+                row = conn.execute("""
+                    SELECT access_token_enc, refresh_token_enc, expires_at
+                    FROM ctrader_credentials WHERE id = 1
+                """).fetchone()
+            if not row:
+                raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+            access_enc, refresh_enc, expires_at = row
+            cipher = _cipher()
+            access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
+            refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
+            expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
+                tokens = refresh_access_token(
+                    client_id=_required("CTRADER_CLIENT_ID"),
+                    client_secret=_required("CTRADER_CLIENT_SECRET"),
+                    refresh_token=refresh_token,
+                )
+                access_token = tokens.access_token
+                expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+                with _connect() as conn:
+                    conn.execute("""
+                        UPDATE ctrader_credentials
+                        SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
+                            expires_at=%s, updated_at=NOW()
+                        WHERE id=1
+                    """, (cipher.encrypt(tokens.access_token.encode()).decode(),
+                          cipher.encrypt(tokens.refresh_token.encode()).decode(),
+                          tokens.token_type, expiry))
+            client_id = _required("CTRADER_CLIENT_ID")
+            client_secret = _required("CTRADER_CLIENT_SECRET")
+            account_result = discover_authorized_accounts(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, timeout=25,
+            )
+        accounts = account_result.get("accounts", [])
         demo = [a for a in accounts if a.get("isLive") is False
                 and a.get("classification_confirmed") is True
                 and isinstance(a.get("ctidTraderAccountId"), int)]
@@ -160,12 +441,18 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
         account_id = int(demo[0]["ctidTraderAccountId"])
 
         def fetch_history(**kwargs):
+            if _PERSISTENT_M1_SESSION is not None:
+                return _PERSISTENT_M1_SESSION.historical_candles(
+                    timeout=120, **kwargs,
+                )
             return fetch_demo_historical_candles(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, timeout=25, **kwargs,
             )
 
         def fetch_quotes(**kwargs):
+            if _PERSISTENT_M1_SESSION is not None:
+                return _PERSISTENT_M1_SESSION.spot_snapshot(**kwargs)
             return fetch_demo_spot_prices(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, timeout=25, **kwargs,
@@ -173,9 +460,10 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
         execution_enabled = (
             os.getenv("MODE", "DEMO").strip().upper() == "DEMO"
-            and os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() != "true"
+            and _live_trading_is_disabled()
             and os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
             and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
+            and _PERSISTENT_M1_SESSION is None
             and candle_period == "M1"
             and (datetime.now(timezone.utc) + timedelta(hours=3)).weekday() < 5
             and not force_research_only
@@ -306,6 +594,11 @@ def ctrader_credentials_status(x_start_key: str | None = Header(default=None)):
 def ctrader_demo_accounts(x_start_key: str | None = Header(default=None)):
     """Discover authorised accounts through cTrader DEMO endpoint; never trade."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.accounts_snapshot()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream is not ready.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
@@ -339,6 +632,11 @@ def ctrader_demo_symbols(
 ):
     """Return broker symbol IDs after re-verifying the selected account is DEMO."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.symbols_snapshot(account_id=account_id)
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream cannot serve the requested symbol list.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
@@ -373,6 +671,17 @@ def ctrader_demo_spot_prices(
 ):
     """Return bounded read-only DEMO bid/ask snapshots; never place orders."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.spot_snapshot(
+                account_id=account_id,
+                symbols=(symbol.upper(),) if symbol else EXECUTION_SYMBOLS,
+            )
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Persistent DEMO stream cannot serve the requested spot snapshot.",
+            ) from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
@@ -410,6 +719,16 @@ def ctrader_demo_historical_candles(
 ):
     """Return completed read-only historical candles from the verified DEMO account."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.historical_candles(
+                account_id=account_id,
+                symbol=symbol,
+                period=timeframe,
+                count=count,
+            )
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream cannot serve historical candles yet.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
@@ -520,6 +839,11 @@ def ctrader_demo_account_state(
 ):
     """Return a read-only DEMO balance, equity and open-position snapshot."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.account_state_snapshot(account_id=account_id)
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream cannot serve account state yet.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
@@ -555,6 +879,23 @@ def ctrader_demo_conversion_quotes(
 ):
     """Return fresh broker conversion quotes into the verified account deposit currency."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            account = _PERSISTENT_M1_SESSION.account_state_snapshot(account_id=account_id)
+            if not account.get("account_classification_confirmed") or account.get("mode") != "DEMO":
+                raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+            deposit_asset_id = account.get("deposit_asset_id")
+            if not isinstance(deposit_asset_id, int) or deposit_asset_id <= 0:
+                raise HTTPException(status_code=409, detail="Account deposit currency is unavailable.")
+            return _PERSISTENT_M1_SESSION.conversion_quotes(
+                account_id=account_id,
+                source_asset_id=source_asset_id,
+                deposit_asset_id=deposit_asset_id,
+            )
+        except HTTPException:
+            raise
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream cannot serve conversion quotes yet.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
@@ -599,26 +940,41 @@ def ctrader_demo_daily_loss(
     """Reconstruct UTC-day drawdown from broker deals, cashflows and current equity."""
     _require_start_key(x_start_key)
     try:
-        with _connect() as conn:
-            row = conn.execute("""
-                SELECT access_token_enc, expires_at
-                FROM ctrader_credentials
-                WHERE id = 1
-            """).fetchone()
-        if not row:
-            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
-        access_enc, expires_at = row
-        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-        if expiry <= datetime.now(timezone.utc):
-            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
-        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
-        common = {
-            "client_id": _required("CTRADER_CLIENT_ID"),
-            "client_secret": _required("CTRADER_CLIENT_SECRET"),
-            "access_token": access_token,
-            "account_id": account_id,
-        }
-        account_before = fetch_demo_account_state(**common)
+        if _PERSISTENT_M1_SESSION is not None:
+            account_provider = lambda: _PERSISTENT_M1_SESSION.account_state_snapshot(
+                account_id=account_id
+            )
+            history_provider = lambda start_ms, end_ms: _PERSISTENT_M1_SESSION.daily_history(
+                account_id=account_id,
+                from_timestamp=start_ms,
+                to_timestamp=end_ms,
+            )
+        else:
+            with _connect() as conn:
+                row = conn.execute("""
+                    SELECT access_token_enc, expires_at
+                    FROM ctrader_credentials
+                    WHERE id = 1
+                """).fetchone()
+            if not row:
+                raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+            access_enc, expires_at = row
+            expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+            access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+            common = {
+                "client_id": _required("CTRADER_CLIENT_ID"),
+                "client_secret": _required("CTRADER_CLIENT_SECRET"),
+                "access_token": access_token,
+                "account_id": account_id,
+            }
+            account_provider = lambda: fetch_demo_account_state(**common)
+            history_provider = lambda start_ms, end_ms: fetch_demo_daily_history(
+                **common, from_timestamp=start_ms, to_timestamp=end_ms,
+            )
+
+        account_before = account_provider()
         if account_before.get("mode") != "DEMO" or not account_before.get("account_classification_confirmed"):
             raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
         if account_before.get("balance_version") is None:
@@ -627,10 +983,8 @@ def ctrader_demo_daily_loss(
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         from_ms = int(day_start.timestamp() * 1000)
         to_ms = int(now.timestamp() * 1000)
-        history = fetch_demo_daily_history(
-            **common, from_timestamp=from_ms, to_timestamp=to_ms,
-        )
-        account_after = fetch_demo_account_state(**common)
+        history = history_provider(from_ms, to_ms)
+        account_after = account_provider()
         if (
             account_after.get("balance_version") != account_before.get("balance_version")
             or account_after.get("balance") != account_before.get("balance")
@@ -665,7 +1019,11 @@ def ctrader_demo_daily_loss(
         )
         daily["deposit_currency_source"] = objective_currency_source
         daily["as_of_utc"] = datetime.now(timezone.utc).isoformat()
-        return {"mode": "DEMO", "account_id": account_id, **account_after, **daily, "token_trade_permission_confirmed": history.get("trade_permission_confirmed"), "token_permission_scope": history.get("permission_scope")}
+        return {
+            "mode": "DEMO", "account_id": account_id, **account_after, **daily,
+            "token_trade_permission_confirmed": history.get("trade_permission_confirmed"),
+            "token_permission_scope": history.get("permission_scope"),
+        }
     except HTTPException:
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
@@ -680,6 +1038,13 @@ def ctrader_demo_contract(
 ):
     """Return validated read-only broker contract metadata for a DEMO FX major."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.contract_snapshot(
+                account_id=account_id, symbol=symbol
+            )
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream cannot serve this contract yet.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
@@ -714,26 +1079,68 @@ def ctrader_demo_candidate(
     """Run a read-only DEMO data/risk pipeline and return a sized candidate, never an order."""
     _require_start_key(x_start_key)
     try:
-        with _connect() as conn:
-            row = conn.execute("""
-                SELECT access_token_enc, expires_at
-                FROM ctrader_credentials
-                WHERE id = 1
-            """).fetchone()
-        if not row:
-            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
-        access_enc, expires_at = row
-        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-        if expiry <= datetime.now(timezone.utc):
-            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
-        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
-        common = {
-            "client_id": _required("CTRADER_CLIENT_ID"),
-            "client_secret": _required("CTRADER_CLIENT_SECRET"),
-            "access_token": access_token,
-            "account_id": account_id,
-        }
-        account_before = fetch_demo_account_state(**common)
+        if _PERSISTENT_M1_SESSION is not None:
+            # All reads use the authenticated socket/cache; do not rotate OAuth here.
+            account_provider = lambda: _PERSISTENT_M1_SESSION.account_state_snapshot(
+                account_id=account_id
+            )
+            history_provider = lambda start_ms, end_ms: _PERSISTENT_M1_SESSION.daily_history(
+                account_id=account_id,
+                from_timestamp=start_ms,
+                to_timestamp=end_ms,
+            )
+            contract_provider = lambda: _PERSISTENT_M1_SESSION.contract_snapshot(
+                account_id=account_id, symbol=symbol
+            )
+            candle_provider = lambda timeframe: _PERSISTENT_M1_SESSION.historical_candles(
+                account_id=account_id, symbol=symbol,
+                period=timeframe, count=250, timeout=120,
+            )
+            spot_provider = lambda: _PERSISTENT_M1_SESSION.spot_snapshot(
+                account_id=account_id, symbols=(symbol,)
+            )
+            conversion_provider = lambda source_id, deposit_id: _PERSISTENT_M1_SESSION.conversion_quotes(
+                account_id=account_id,
+                source_asset_id=source_id,
+                deposit_asset_id=deposit_id,
+            )
+        else:
+            with _connect() as conn:
+                row = conn.execute("""
+                    SELECT access_token_enc, expires_at
+                    FROM ctrader_credentials
+                    WHERE id = 1
+                """).fetchone()
+            if not row:
+                raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+            access_enc, expires_at = row
+            expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+            access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+            common = {
+                "client_id": _required("CTRADER_CLIENT_ID"),
+                "client_secret": _required("CTRADER_CLIENT_SECRET"),
+                "access_token": access_token,
+                "account_id": account_id,
+            }
+            account_provider = lambda: fetch_demo_account_state(**common)
+            history_provider = lambda start_ms, end_ms: fetch_demo_daily_history(
+                **common, from_timestamp=start_ms, to_timestamp=end_ms,
+            )
+            contract_provider = lambda: fetch_demo_symbol_contract(
+                **common, symbol=symbol,
+            )
+            candle_provider = lambda timeframe: fetch_demo_historical_candles(
+                **common, symbol=symbol, period=timeframe, count=250,
+            )
+            spot_provider = lambda: fetch_demo_spot_prices(
+                **common, symbols=(symbol,),
+            )
+            conversion_provider = lambda source_id, deposit_id: fetch_demo_conversion_quotes(
+                **common, source_asset_id=source_id, deposit_asset_id=deposit_id,
+            )
+        account_before = account_provider()
         if account_before.get("mode") != "DEMO" or not account_before.get("account_classification_confirmed"):
             raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
         if account_before.get("balance_version") is None:
@@ -742,10 +1149,8 @@ def ctrader_demo_candidate(
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         from_ms = int(day_start.timestamp() * 1000)
         to_ms = int(now.timestamp() * 1000)
-        history = fetch_demo_daily_history(
-            **common, from_timestamp=from_ms, to_timestamp=to_ms,
-        )
-        account_after = fetch_demo_account_state(**common)
+        history = history_provider(from_ms, to_ms)
+        account_after = account_provider()
         if (
             account_after.get("balance_version") != account_before.get("balance_version")
             or account_after.get("balance") != account_before.get("balance")
@@ -775,25 +1180,20 @@ def ctrader_demo_candidate(
             "token_trade_permission_confirmed": history.get("trade_permission_confirmed"),
             "token_permission_scope": history.get("permission_scope"),
         }
-        contract_response = fetch_demo_symbol_contract(
-            **common, symbol=symbol,
-        )
+        contract_response = contract_provider()
         feature_sets = {}
         for timeframe in ("H4", "H1", "M15"):
-            history_response = fetch_demo_historical_candles(
-                **common, symbol=symbol, period=timeframe, count=250,
-            )
+            history_response = candle_provider(timeframe)
             feature_sets[timeframe] = calculate_features(history_response["candles"])
         # Fetch executable and conversion quotes only after the slower candle
         # requests. If either quote chain is stale, retry the read-only market
         # data once; never relax the timestamp limits or reuse stale prices.
         for quote_attempt in range(2):
             try:
-                spot_snapshot = fetch_demo_spot_prices(**common, symbols=(symbol,))
-                conversion = fetch_demo_conversion_quotes(
-                    **common,
-                    source_asset_id=contract_response["contract"]["quote_asset_id"],
-                    deposit_asset_id=account_after["deposit_asset_id"],
+                spot_snapshot = spot_provider()
+                conversion = conversion_provider(
+                    contract_response["contract"]["quote_asset_id"],
+                    account_after["deposit_asset_id"],
                 )
                 candidate_now = datetime.now(timezone.utc)
                 candidate = build_demo_candidate(
@@ -1132,43 +1532,56 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             "orders_submitted": False, "live_trading_enabled": False,
         }
     try:
-        with _connect() as conn:
-            row = conn.execute("""
-                SELECT access_token_enc, expires_at
-                FROM ctrader_credentials
-                WHERE id = 1
-            """).fetchone()
-        if not row:
-            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
-        access_enc, expires_at = row
-        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-        if expiry <= datetime.now(timezone.utc):
-            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
-        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
-        client_id = _required("CTRADER_CLIENT_ID")
-        client_secret = _required("CTRADER_CLIENT_SECRET")
-        authorised = discover_authorized_accounts(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token,
-        )
-        if not authorised.get("trade_permission_confirmed"):
-            raise HTTPException(status_code=403, detail="cTrader token trade scope is not confirmed.")
-        demos = [
-            item for item in authorised.get("accounts", [])
-            if item.get("classification_confirmed") and item.get("isLive") is False
-        ]
-        if len(demos) != 1:
-            raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
-        account_id = int(demos[0]["ctidTraderAccountId"])
-        select_demo_account(authorised["accounts"], account_id)
-
-        # Profit manager runs before scanning for new entries. It can protect
-        # an individually profitable position on a confirmed negative PnL trend,
-        # or rotate the weaker position once combined profit reaches $7+.
-        account_snapshot = fetch_demo_account_state(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, account_id=account_id,
-        )
+        if _PERSISTENT_M1_SESSION is not None:
+            authorised = _PERSISTENT_M1_SESSION.accounts_snapshot()
+            if not authorised.get("trade_permission_confirmed"):
+                raise HTTPException(status_code=403, detail="cTrader token trade scope is not confirmed.")
+            demos = [
+                item for item in authorised.get("accounts", [])
+                if item.get("classification_confirmed") and item.get("isLive") is False
+            ]
+            if len(demos) != 1:
+                raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
+            account_id = int(demos[0]["ctidTraderAccountId"])
+            account_snapshot = _PERSISTENT_M1_SESSION.account_state_snapshot(
+                account_id=account_id
+            )
+            account_snapshot["token_trade_permission_confirmed"] = True
+            client_id = client_secret = access_token = None
+        else:
+            with _connect() as conn:
+                row = conn.execute("""
+                    SELECT access_token_enc, expires_at
+                    FROM ctrader_credentials
+                    WHERE id = 1
+                """).fetchone()
+            if not row:
+                raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+            access_enc, expires_at = row
+            expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+            access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+            client_id = _required("CTRADER_CLIENT_ID")
+            client_secret = _required("CTRADER_CLIENT_SECRET")
+            authorised = discover_authorized_accounts(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token,
+            )
+            if not authorised.get("trade_permission_confirmed"):
+                raise HTTPException(status_code=403, detail="cTrader token trade scope is not confirmed.")
+            demos = [
+                item for item in authorised.get("accounts", [])
+                if item.get("classification_confirmed") and item.get("isLive") is False
+            ]
+            if len(demos) != 1:
+                raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
+            account_id = int(demos[0]["ctidTraderAccountId"])
+            select_demo_account(authorised["accounts"], account_id)
+            account_snapshot = fetch_demo_account_state(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+            )
         if (account_snapshot.get("mode") != "DEMO"
                 or not account_snapshot.get("account_classification_confirmed")
                 or account_snapshot.get("account_id") != account_id
@@ -1254,9 +1667,13 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     "decision": decision, "orders_submitted": False,
                     "live_trading_enabled": False,
                 }
-            fresh = fetch_demo_account_state(
-                client_id=client_id, client_secret=client_secret,
-                access_token=access_token, account_id=account_id,
+            fresh = (
+                _PERSISTENT_M1_SESSION.account_state_snapshot(account_id=account_id)
+                if _PERSISTENT_M1_SESSION is not None
+                else fetch_demo_account_state(
+                    client_id=client_id, client_secret=client_secret,
+                    access_token=access_token, account_id=account_id,
+                )
             )
             fresh_by_id = {int(p["position_id"]): p for p in fresh.get("open_positions", [])}
             fresh_target = fresh_by_id.get(int(decision["position_id"]))
@@ -1297,21 +1714,24 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                         account_id BIGINT NOT NULL,
                         position_id BIGINT NOT NULL,
                         keep_position_id BIGINT,
+                        target_volume BIGINT,
                         state TEXT NOT NULL,
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         result JSONB,
                         PRIMARY KEY (account_id, position_id)
                     )
                 """)
+                conn.execute("ALTER TABLE profit_exit_intents ADD COLUMN IF NOT EXISTS target_volume BIGINT")
                 conn.execute("ALTER TABLE profit_exit_intents ALTER COLUMN keep_position_id DROP NOT NULL")
                 reserved = conn.execute("""
                     INSERT INTO profit_exit_intents
-                        (account_id, position_id, keep_position_id, state)
-                    VALUES (%s, %s, %s, 'SENT')
+                        (account_id, position_id, keep_position_id, target_volume, state)
+                    VALUES (%s, %s, %s, %s, 'SENT')
                     ON CONFLICT (account_id, position_id) DO NOTHING
                     RETURNING position_id
                 """, (account_id, int(fresh_target["position_id"]),
-                      int(fresh_keeper["position_id"]) if fresh_keeper else None)).fetchone()
+                      int(fresh_keeper["position_id"]) if fresh_keeper else None,
+                      int(fresh_target["volume_protocol_units"]))).fetchone()
             if not reserved:
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_ALREADY_ATTEMPTED",
@@ -1324,15 +1744,26 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 int(fresh_target["position_id"]), decision.get("exit_trigger"),
                 fresh_target_pnl,
             )
-            exit_result = close_demo_position_for_profit(
-                client_id=client_id, client_secret=client_secret,
-                access_token=access_token, account_id=account_id,
-                target_position_id=int(fresh_target["position_id"]),
-                target_volume=int(fresh_target["volume_protocol_units"]),
-                keep_position_id=int(fresh_keeper["position_id"]) if fresh_keeper else None,
-                expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
-                expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
-            )
+            if _PERSISTENT_M1_SESSION is not None:
+                exit_result = close_demo_position_for_profit_on_session(
+                    session=_PERSISTENT_M1_SESSION,
+                    account_id=account_id,
+                    target_position_id=int(fresh_target["position_id"]),
+                    target_volume=int(fresh_target["volume_protocol_units"]),
+                    keep_position_id=int(fresh_keeper["position_id"]) if fresh_keeper else None,
+                    expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
+                    expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
+                )
+            else:
+                exit_result = close_demo_position_for_profit(
+                    client_id=client_id, client_secret=client_secret,
+                    access_token=access_token, account_id=account_id,
+                    target_position_id=int(fresh_target["position_id"]),
+                    target_volume=int(fresh_target["volume_protocol_units"]),
+                    keep_position_id=int(fresh_keeper["position_id"]) if fresh_keeper else None,
+                    expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
+                    expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
+                )
             with _connect() as conn:
                 conn.execute("""
                     UPDATE profit_exit_intents
@@ -1365,7 +1796,10 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
         # callback is armed, even if the standalone M1 route is configured for
         # guarded DEMO execution. The hybrid candle+structure decision is also
         # persisted separately by the scanner and can never reach execution.
-        if os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true":
+        if (
+            _PERSISTENT_M1_SESSION is not None
+            or os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
+        ):
             m1_scan = _run_ctrader_candle_shadow_scan(
                 x_start_key, "M1", force_research_only=True,
             )

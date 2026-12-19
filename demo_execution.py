@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import logging
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 
@@ -23,14 +24,26 @@ from ctrader_session import (
 from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
 
 
+logger = logging.getLogger(__name__)
+
+
+def _live_trading_is_disabled() -> bool:
+    value = os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower()
+    return value in {"", "false", "0", "no", "off"}
+
+
+def _demo_mode_is_enabled() -> bool:
+    return MODE == "DEMO" and os.getenv("MODE", "DEMO").strip().upper() == "DEMO"
+
+
 class DemoExecutionError(RuntimeError):
     """Raised when autonomous DEMO execution prerequisites are not met."""
 
 
 def _preflight(*, candidate, account_state, account_id):
-    if MODE != "DEMO" or LIVE_TRADING_ENABLED:
+    if not _demo_mode_is_enabled() or LIVE_TRADING_ENABLED or not _live_trading_is_disabled():
         raise DemoExecutionError("Live mode is disabled; only DEMO execution is allowed.")
-    if os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
+    if not _live_trading_is_disabled():
         raise DemoExecutionError("Runtime live-trading flag must remain false.")
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
         raise DemoExecutionError("Autonomous DEMO execution is disabled by its safety switch.")
@@ -690,12 +703,133 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         ) from exc
 
 
+def close_demo_position_for_profit_on_session(
+    *, session, account_id, target_position_id, target_volume,
+    keep_position_id=None, expected_stop_loss=None, expected_take_profit=None,
+    intent_state="SENT", timeout=20.0,
+):
+    """Close one DEMO position on the shared socket and verify the retained account state."""
+    if MODE != "DEMO" or LIVE_TRADING_ENABLED or not _live_trading_is_disabled():
+        raise DemoExecutionError("Profit exits are DEMO-only; live trading must remain disabled.")
+    if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
+        raise DemoExecutionError("Autonomous DEMO execution is disabled.")
+    if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0
+           for value in (account_id, target_position_id, target_volume)):
+        raise DemoExecutionError("Profit-exit position identifiers or volume are invalid.")
+    if keep_position_id is not None and (
+        isinstance(keep_position_id, bool) or not isinstance(keep_position_id, int)
+        or keep_position_id <= 0 or keep_position_id == target_position_id
+    ):
+        raise DemoExecutionError("Retained position identifier is invalid.")
+    if intent_state != "SENT":
+        raise DemoExecutionError("Profit-exit intent must be durably marked SENT before submission.")
+
+    request = build_demo_close_position_request(
+        account_id=account_id,
+        position_id=target_position_id,
+        volume=target_volume,
+    )
+    try:
+        pending = session.submit_demo_execution_request(
+            account_id=account_id,
+            request=request,
+            intent_state=intent_state,
+            timeout=timeout,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Persistent DEMO profit close was not sent (%s).",
+            type(exc).__name__,
+        )
+        return {
+            "status": "NOT_SENT",
+            "orders_submitted": False,
+            "retry_allowed": False,
+        }
+    try:
+        event = pending.result(timeout=timeout + 5)
+    except Exception as exc:
+        logger.warning(
+            "Persistent DEMO profit close outcome is ambiguous; account reconciliation required (%s).",
+            type(exc).__name__,
+        )
+        return {
+            "status": "UNKNOWN",
+            "orders_submitted": True,
+            "requires_manual_intervention": True,
+            "retry_allowed": False,
+        }
+
+    try:
+        if int(event.ctidTraderAccountId) != account_id:
+            raise ExecutionVerificationError("Close execution event account mismatch.")
+        fresh = session.account_state_snapshot(account_id=account_id)
+        if (
+            fresh.get("mode") != "DEMO"
+            or fresh.get("account_id") != account_id
+            or not fresh.get("account_classification_confirmed")
+        ):
+            raise ExecutionVerificationError("Fresh DEMO account state could not be verified.")
+        open_positions = fresh.get("open_positions")
+        if not isinstance(open_positions, list):
+            raise ExecutionVerificationError("Fresh open-position list is unavailable.")
+        target_open = any(
+            int(row.get("position_id", 0)) == target_position_id
+            for row in open_positions
+        )
+        keep_rows = [
+            row for row in open_positions
+            if keep_position_id is not None
+            and int(row.get("position_id", 0)) == keep_position_id
+        ]
+        if not target_open and keep_position_id is None and not open_positions:
+            return {
+                "status": "RISK_EXIT_CONFIRMED",
+                "orders_submitted": True,
+                "closed_position_id": target_position_id,
+                "remaining_open_positions": 0,
+                "retry_allowed": False,
+            }
+        if not target_open and keep_position_id is not None and len(keep_rows) == 1 and len(open_positions) == 1:
+            retained = keep_rows[0]
+            if (
+                retained.get("stop_loss") == expected_stop_loss
+                and retained.get("take_profit") == expected_take_profit
+            ):
+                return {
+                    "status": "PROFIT_EXIT_CONFIRMED",
+                    "orders_submitted": True,
+                    "closed_position_id": target_position_id,
+                    "retained_position_id": keep_position_id,
+                    "retained_stop_loss": retained.get("stop_loss"),
+                    "retained_take_profit": retained.get("take_profit"),
+                    "retry_allowed": False,
+                }
+        return {
+            "status": "UNKNOWN",
+            "orders_submitted": True,
+            "requires_manual_intervention": True,
+            "retry_allowed": False,
+        }
+    except Exception as exc:
+        logger.warning(
+            "Persistent DEMO profit close reconciliation failed (%s).",
+            type(exc).__name__,
+        )
+        return {
+            "status": "UNKNOWN",
+            "orders_submitted": True,
+            "requires_manual_intervention": True,
+            "retry_allowed": False,
+        }
+
+
 def close_demo_position_for_profit(*, client_id, client_secret, access_token,
                                    account_id, target_position_id, target_volume,
                                    keep_position_id=None, expected_stop_loss=None,
                                    expected_take_profit=None, timeout=20.0):
     """Close one selected DEMO position and verify the other position's protection."""
-    if MODE != "DEMO" or LIVE_TRADING_ENABLED or os.getenv("LIVE_TRADING_ENABLED", "false").lower() == "true":
+    if MODE != "DEMO" or LIVE_TRADING_ENABLED or not _live_trading_is_disabled():
         raise DemoExecutionError("Profit exits are DEMO-only; live trading must remain disabled.")
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
         raise DemoExecutionError("Autonomous DEMO execution is disabled.")
