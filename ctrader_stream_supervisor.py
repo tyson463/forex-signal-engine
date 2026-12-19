@@ -81,6 +81,7 @@ class CTraderStreamSupervisor:
             self._last_error = str(reason)[:120]
             self._attempt += 1
             attempt = self._attempt
+            self._generation += 1
             current_generation = self._generation
             ceiling = min(self._max, self._base * (2 ** min(attempt - 1, 16)))
             delay = self._rng.uniform(ceiling * 0.5, ceiling)
