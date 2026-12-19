@@ -859,7 +859,10 @@ class CTraderPersistentM1Session:
             continuation(response)
         except Exception as exc:
             self._last_error = type(exc).__name__
-            logger.error("Persistent cTrader M1 session failed at stage=%s error_type=%s", self._stage, type(exc).__name__)
+            logger.error(
+                "Persistent cTrader M1 session failed at stage=%s error_type=%s",
+                self._stage, type(exc).__name__, exc_info=(type(exc), exc, exc.__traceback__),
+            )
             if "transport" in str(exc).lower() or "timed out" in str(exc).lower():
                 self._restart_client()
             else:
