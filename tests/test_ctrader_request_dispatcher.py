@@ -15,8 +15,9 @@ class Deferred:
 
 
 class Message:
-    def __init__(self, payload_type):
+    def __init__(self, payload_type, client_msg_id=None):
         self.payloadType = payload_type
+        self.clientMsgId = client_msg_id
 
 
 class Response:
@@ -361,3 +362,55 @@ def test_dispatcher_poisoned_when_request_specific_order_error_has_wrong_account
     with pytest.raises(CTraderSessionError, match="account"):
         pending.result()
     assert dispatcher.closed is True
+
+
+
+def test_dispatcher_matches_sdk_client_message_ids_and_ignores_unrelated_response():
+    sent = {}
+    dispatcher = CTraderRequestDispatcher(
+        send_with_id=lambda request, message_id: (
+            sent.__setitem__(request, message_id) or Deferred()
+        ),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    pending = dispatcher.submit(
+        "trendbars", expected_payload_type=10, account_id=123
+    )
+    message_id = sent["trendbars"]
+    assert message_id.startswith("fse-")
+
+    assert dispatcher.handle_message(
+        Message(10, client_msg_id="unrelated-message-id"),
+        lambda _message: Response(123),
+    ) is False
+    assert pending.done() is False
+    assert dispatcher.pending_count == 1
+
+    assert dispatcher.handle_message(
+        Message(10, client_msg_id=message_id),
+        lambda _message: Response(123),
+    ) is True
+    assert pending.result().ctidTraderAccountId == 123
+
+
+def test_dispatcher_requires_client_message_id_for_correlated_production_responses():
+    sent = {}
+    dispatcher = CTraderRequestDispatcher(
+        send_with_id=lambda request, message_id: (
+            sent.__setitem__(request, message_id) or Deferred()
+        ),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    pending = dispatcher.submit("account", expected_payload_type=10, account_id=123)
+    assert dispatcher.handle_message(
+        Message(10),
+        lambda _message: Response(123),
+    ) is False
+    assert pending.done() is False
+    assert dispatcher.handle_message(
+        Message(10, client_msg_id=sent["account"]),
+        lambda _message: Response(123),
+    ) is True
+    assert pending.result().ctidTraderAccountId == 123
