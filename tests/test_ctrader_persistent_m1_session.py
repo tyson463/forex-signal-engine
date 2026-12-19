@@ -876,3 +876,41 @@ def test_daily_deals_and_cashflows_are_fetched_on_persistent_demo_socket():
     assert results[0]["cashflows"].ctidTraderAccountId == 123
     assert results[0]["trade_permission_confirmed"] is False
     session.stop()
+
+
+
+def test_contract_snapshot_uses_validated_metadata_cached_from_session(monkeypatch):
+    import ctrader_persistent_m1_session as persistent_module
+
+    monkeypatch.setattr(
+        persistent_module,
+        "parse_symbol_contract",
+        lambda light, full, expected_symbol_id: {
+            "symbol_id": expected_symbol_id,
+            "pip_position": 4,
+            "quote_asset_id": 20,
+        },
+    )
+    session = make_session(FakeClient())
+    session._stage = "streaming"
+    session._account_id = 123
+    session._symbol_ids = {
+        "EURUSD": {"symbol_id": 1, "symbol_name": "EURUSD"}
+    }
+    session._light_symbols = {"EURUSD": object()}
+    session._full_symbols = {1: object()}
+
+    result = session.contract_snapshot(account_id=123, symbol="EURUSD")
+    assert result["source"] == "persistent_demo_session"
+    assert result["contract"]["symbol_id"] == 1
+    assert result["contract"]["quote_asset_id"] == 20
+    assert result["read_only"] is True
+    assert result["orders_submitted"] is False
+
+
+def test_contract_snapshot_rejects_symbol_not_in_persistent_watchlist():
+    session = make_session(FakeClient())
+    session._stage = "streaming"
+    session._account_id = 123
+    with pytest.raises(Exception, match="outside the persistent DEMO watchlist"):
+        session.contract_snapshot(account_id=123, symbol="XAUUSD")
