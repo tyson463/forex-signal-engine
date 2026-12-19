@@ -842,7 +842,12 @@ class CTraderPersistentM1Session:
         )
         if request_kind is None:
             raise CTraderAuthError("Only DEMO market-order, position-close, or order-cancel requests are accepted.")
-        if getattr(request, "ctidTraderAccountId", None) != self._account_id:
+        request_account_id = getattr(request, "ctidTraderAccountId", None)
+        if (
+            isinstance(request_account_id, bool)
+            or not isinstance(request_account_id, int)
+            or request_account_id != self._account_id
+        ):
             raise CTraderAuthError("Execution request account does not match the authenticated DEMO account.")
 
         if request_kind == "new_order":
@@ -856,7 +861,8 @@ class CTraderPersistentM1Session:
             trade_side = getattr(request, "tradeSide", None)
             volume = getattr(request, "volume", None)
             if (
-                isinstance(symbol_id, bool) or symbol_id not in allowed_symbol_ids
+                isinstance(symbol_id, bool) or not isinstance(symbol_id, int)
+                or symbol_id not in allowed_symbol_ids
                 or isinstance(order_type, bool) or order_type != 1
                 or isinstance(trade_side, bool) or trade_side not in (1, 2)
                 or isinstance(volume, bool) or not isinstance(volume, int) or volume <= 0
