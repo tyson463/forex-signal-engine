@@ -98,10 +98,15 @@ class CTraderRequestDispatcher:
     @staticmethod
     def _account_id(response):
         value = getattr(response, "ctidTraderAccountId", None)
+        # Reject booleans and non-positive/malformed identifiers explicitly.
+        # bool is an int subclass in Python, but never a valid broker account ID.
+        if isinstance(value, bool):
+            return None
         try:
-            return int(value)
+            account_id = int(value)
         except (TypeError, ValueError, OverflowError):
             return None
+        return account_id if account_id > 0 else None
 
     def handle_message(self, message, extract):
         """Route a protobuf message; return True when this dispatcher consumed it."""
