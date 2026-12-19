@@ -171,3 +171,72 @@ def test_conversion_quote_endpoint_uses_persistent_demo_session(monkeypatch):
         "source_asset_id": 10,
         "deposit_asset_id": 20,
     }
+
+
+def test_daily_loss_route_uses_persistent_session_for_account_and_history(monkeypatch):
+    import app as app_module
+
+    class PersistentSession:
+        def __init__(self):
+            self.account_calls = 0
+            self.history_calls = 0
+
+        def account_state_snapshot(self, *, account_id):
+            self.account_calls += 1
+            return {
+                "mode": "DEMO",
+                "account_id": account_id,
+                "account_classification_confirmed": True,
+                "balance_version": 7,
+                "balance": 100.0,
+                "equity": 100.0,
+                "net_unrealized_pnl": 0.0,
+                "money_digits": 2,
+                "manager_bonus": 0.0,
+                "ib_bonus": 0.0,
+                "non_withdrawable_bonus": 0.0,
+                "deposit_asset_code": "USD",
+                "source": "persistent_demo_session",
+            }
+
+        def daily_history(self, *, account_id, from_timestamp, to_timestamp):
+            self.history_calls += 1
+            return {
+                "deals": object(),
+                "cashflows": object(),
+                "permission_scope": 1,
+                "trade_permission_confirmed": True,
+                "account_id": account_id,
+            }
+
+    session = PersistentSession()
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", session)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda _value: None)
+    monkeypatch.setattr(
+        app_module, "summarise_daily_loss",
+        lambda **_kwargs: {
+            "daily_loss_pct": 0.0,
+            "daily_pnl": 0.0,
+            "daily_loss_status": "VERIFIED",
+            "risk_ready": True,
+        },
+    )
+    monkeypatch.setattr(
+        app_module, "evaluate_daily_profit_objective",
+        lambda **_kwargs: {"status": "VERIFIED"},
+    )
+    monkeypatch.setattr(
+        app_module, "fetch_demo_daily_history",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("second connection opened")),
+    )
+    monkeypatch.setattr(
+        app_module, "fetch_demo_account_state",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("second connection opened")),
+    )
+
+    result = app_module.ctrader_demo_daily_loss(account_id=123, x_start_key="test")
+    assert session.account_calls == 2
+    assert session.history_calls == 1
+    assert result["mode"] == "DEMO"
+    assert result["daily_loss_status"] == "VERIFIED"
+    assert result["token_trade_permission_confirmed"] is True
