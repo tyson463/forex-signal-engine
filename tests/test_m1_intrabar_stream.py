@@ -146,3 +146,26 @@ def test_stream_persists_completed_bid_and_ask_candle_on_rollover():
     next_candle = stream.snapshot()["EURUSD"]["candle"]
     assert next_candle["timestamp"] == int((start + 60) // 60) * 60
     assert next_candle["ask_open"] == 1.1004
+
+
+
+def test_stream_discards_partial_candle_after_missing_minute_gap():
+    closed = []
+    stream = M1IntrabarStream(
+        pip_sizes={"EURUSD": 0.0001},
+        on_candle_close=closed.append,
+    )
+    start = 1797703205
+    stream.on_spot_event(
+        symbol="EURUSD", received_at=start, event_timestamp=start,
+        bid=1.1, ask=1.1001,
+    )
+    # The next observation skips a full minute; the earlier candle is partial.
+    stream.on_spot_event(
+        symbol="EURUSD", received_at=start + 120, event_timestamp=start + 120,
+        bid=1.1005, ask=1.1006,
+    )
+    assert closed == []
+    current = stream.snapshot()["EURUSD"]["candle"]
+    assert current["timestamp"] == int((start + 120) // 60) * 60
+    assert current["open"] == 1.1005
