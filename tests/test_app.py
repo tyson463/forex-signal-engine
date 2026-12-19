@@ -87,3 +87,29 @@ def test_account_symbol_and_spot_reads_reuse_persistent_demo_session(monkeypatch
     assert accounts["source"] == symbols["source"] == prices["source"] == "persistent"
     assert symbols["account_id"] == prices["account_id"] == 123
     assert prices["symbols"] == ["EURUSD"]
+
+
+
+def test_historical_endpoint_uses_persistent_session_without_opening_second_connection(monkeypatch):
+    class PersistentSession:
+        def historical_candles(self, **kwargs):
+            return {"source": "persistent_demo_session", **kwargs}
+
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", PersistentSession())
+    monkeypatch.setattr(app_module, "_require_start_key", lambda _value: None)
+
+    result = app_module.ctrader_demo_historical_candles(
+        account_id=123,
+        symbol="EURUSD",
+        timeframe="H1",
+        count=200,
+        x_start_key="test",
+    )
+
+    assert result == {
+        "source": "persistent_demo_session",
+        "account_id": 123,
+        "symbol": "EURUSD",
+        "period": "H1",
+        "count": 200,
+    }
