@@ -420,6 +420,8 @@ class CTraderPersistentM1Session:
             bid_received, ask_received = state["bid_received_at"], state["ask_received_at"]
             bid_age = None if bid_received is None else max(0.0, now - bid_received)
             ask_age = None if ask_received is None else max(0.0, now - ask_received)
+            bid_broker_age = None if state["bid_timestamp"] is None else now - state["bid_timestamp"]
+            ask_broker_age = None if state["ask_timestamp"] is None else now - state["ask_timestamp"]
             fresh = (
                 bid is not None and ask is not None and bid <= ask
                 and bid_age is not None and ask_age is not None
@@ -442,6 +444,8 @@ class CTraderPersistentM1Session:
                 "ask_received_at": ask_received,
                 "bid_age_seconds": bid_age,
                 "ask_age_seconds": ask_age,
+                "bid_broker_age_seconds": bid_broker_age,
+                "ask_broker_age_seconds": ask_broker_age,
                 "status": "available" if fresh else "unavailable",
             })
         return {
