@@ -140,3 +140,34 @@ def test_account_state_endpoint_uses_persistent_demo_socket(monkeypatch):
         "source": "persistent_demo_session",
         "account_id": 123,
     }
+
+
+
+def test_conversion_quote_endpoint_uses_persistent_demo_session(monkeypatch):
+    import app as app_module
+
+    class PersistentSession:
+        def account_state_snapshot(self, **kwargs):
+            return {
+                "mode": "DEMO",
+                "account_classification_confirmed": True,
+                "deposit_asset_id": 20,
+                **kwargs,
+            }
+
+        def conversion_quotes(self, **kwargs):
+            return {"source": "persistent_demo_session", **kwargs}
+
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", PersistentSession())
+    monkeypatch.setattr(app_module, "_require_start_key", lambda _value: None)
+    result = app_module.ctrader_demo_conversion_quotes(
+        account_id=123,
+        source_asset_id=10,
+        x_start_key="test",
+    )
+    assert result == {
+        "source": "persistent_demo_session",
+        "account_id": 123,
+        "source_asset_id": 10,
+        "deposit_asset_id": 20,
+    }
