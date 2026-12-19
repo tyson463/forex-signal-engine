@@ -199,6 +199,14 @@ def test_persistent_session_authenticates_demo_discovers_symbols_and_subscribes(
     assert session.health()["tick_count"] == 1
     assert session.health()["last_tick_age_seconds"] is not None
     assert session.health()["execution_enabled"] is False
+    snapshot = session.spot_snapshot(account_id=123, symbols=("EURUSD",))
+    assert snapshot["mode"] == "DEMO"
+    assert snapshot["read_only"] is True
+    assert snapshot["prices"][0]["status"] == "available"
+    assert snapshot["prices"][0]["bid"] == 1.1
+    assert snapshot["prices"][0]["ask"] == 1.1001
+    with pytest.raises(Exception, match="does not match"):
+        session.spot_snapshot(account_id=999)
     session.stop()
 
 
