@@ -1005,6 +1005,10 @@ def test_guarded_demo_market_order_rejects_unprotected_or_unlabelled_requests(mo
     monkeypatch.setenv("MODE", "DEMO")
     monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
     monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
+    import os
+    assert os.getenv("MODE", "").upper() == "DEMO"
+    assert os.getenv("LIVE_TRADING_ENABLED", "").lower() == "false"
+    assert os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "").lower() == "true"
     request = session._request_types["new_order"]()
     request.ctidTraderAccountId = 123
     request.symbolId = 1
