@@ -323,6 +323,10 @@ def record_intrabar_candle(
             DELETE FROM m1_intrabar_outcomes
             WHERE candidate_candle_timestamp < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT
         """)
+        conn.execute("""
+            DELETE FROM m1_intrabar_entry_claims
+            WHERE candle_timestamp < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT
+        """)
     return row is not None
 
 
