@@ -38,6 +38,11 @@ class FakeClient:
         self.requests.append((request, kwargs))
         return FakeDeferred()
 
+    def emit(self, payload_type, payload):
+        self.message_callback(self, type("Message", (), {
+            "payloadType": payload_type, "payload": payload
+        })())
+
 
 class FakeReactor:
     def callFromThread(self, callback, *args):
@@ -123,3 +128,80 @@ def test_persistent_session_refuses_to_start_when_another_owner_has_lease():
         assert session.health()["execution_enabled"] is False
     finally:
         assert release_persistent_stream_lease()
+
+
+
+def test_persistent_session_authenticates_demo_discovers_symbols_and_subscribes():
+    client = FakeClient()
+    session = make_session(client)
+    assert session.start() is True
+
+    class Account:
+        ctidTraderAccountId = 123
+        isLive = False
+
+        @staticmethod
+        def HasField(name):
+            return name == "isLive"
+
+    class AccountList:
+        ctidTraderAccount = [Account()]
+
+    class AccountScoped:
+        ctidTraderAccountId = 123
+
+    class Symbol:
+        def __init__(self, name, symbol_id, digits=None):
+            self.symbolName = name
+            self.symbolId = symbol_id
+            if digits is not None:
+                self.digits = digits
+
+    client.emit(10, object())
+    client.emit(11, AccountList())
+    client.emit(12, AccountScoped())
+    client.emit(13, type("Symbols", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("EURUSD", 1), Symbol("USDJPY", 2)],
+    })())
+    client.emit(14, type("Metadata", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("", 1, 5), Symbol("", 2, 3)],
+    })())
+    client.emit(15, AccountScoped())
+
+    assert session.health()["state"] == "streaming"
+    assert session.health()["subscribed"] is True
+    assert session.health()["symbol_count"] == 2
+    assert len(client.requests) == 6
+
+    class Spot:
+        ctidTraderAccountId = 123
+        symbolId = 1
+        timestamp = 1797703205
+        bid = 110000
+        ask = 110010
+
+        @staticmethod
+        def HasField(name):
+            return name in {"timestamp", "bid", "ask"}
+
+    client.emit(77, Spot())
+    assert session.health()["tick_count"] == 1
+    assert session.health()["last_tick_age_seconds"] is not None
+    assert session.health()["execution_enabled"] is False
+    session.stop()
+
+
+def test_stale_generation_response_is_ignored_after_reconnect():
+    from concurrent.futures import Future
+
+    session = make_session(FakeClient())
+    session._generation = 2
+    session._stage = "streaming"
+    future = Future()
+    future.set_result(object())
+    called = []
+    session._complete_request(future, lambda _response: called.append(True), generation=1)
+    assert called == []
+    assert session.health()["state"] == "streaming"
