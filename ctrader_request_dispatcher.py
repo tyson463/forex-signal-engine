@@ -28,12 +28,13 @@ class CTraderRequestDispatcher:
 
     def __init__(self, *, send=None, send_with_id=None, error_payload_type,
                  spot_event_payload_type, on_spot_event=None,
-                 monotonic=time.monotonic):
+                 message_id_prefix="fse", monotonic=time.monotonic):
         if not callable(send) and not callable(send_with_id):
             raise ValueError("send or send_with_id callback is required")
         self._send = send
         self._send_with_id = send_with_id
         self._require_client_msg_id = callable(send_with_id)
+        self._message_id_prefix = str(message_id_prefix)
         self._message_ids = itertools.count(1)
         self._error_type = error_payload_type
         self._spot_type = spot_event_payload_type
@@ -71,7 +72,7 @@ class CTraderRequestDispatcher:
         future = Future()
         item = {
             "request": request,
-            "client_msg_id": f"fse-{next(self._message_ids)}",
+            "client_msg_id": f"{self._message_id_prefix}-{next(self._message_ids)}",
             "expected": expected_payload_type,
             "account_id": account_id,
             "validate_response": validate_response,
