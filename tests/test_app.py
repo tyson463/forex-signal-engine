@@ -115,3 +115,28 @@ def test_historical_endpoint_uses_persistent_session_without_opening_second_conn
         "period": "H1",
         "count": 200,
     }
+
+
+
+def test_account_state_endpoint_uses_persistent_demo_socket(monkeypatch):
+    import app as app_module
+
+    class PersistentSession:
+        def account_state_snapshot(self, **kwargs):
+            return {
+                "mode": "DEMO",
+                "source": "persistent_demo_session",
+                **kwargs,
+            }
+
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", PersistentSession())
+    monkeypatch.setattr(app_module, "_require_start_key", lambda _value: None)
+    result = app_module.ctrader_demo_account_state(
+        account_id=123,
+        x_start_key="test",
+    )
+    assert result == {
+        "mode": "DEMO",
+        "source": "persistent_demo_session",
+        "account_id": 123,
+    }
