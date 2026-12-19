@@ -41,6 +41,7 @@ from candle_demo_execution import execute_completed_candle
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
+from m1_intrabar_observations import ensure_intrabar_observation_schema
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
@@ -56,6 +57,7 @@ def initialize_database_schema() -> None:
     with _connect() as conn:
         ensure_order_ledger(conn)
         ensure_strategy_observation_schema(conn)
+        ensure_intrabar_observation_schema(conn)
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
 
 
