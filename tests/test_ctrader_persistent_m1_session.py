@@ -997,11 +997,14 @@ def test_guarded_demo_market_order_uses_persistent_socket_and_requires_sent_inte
     session.stop()
 
 
-def test_guarded_demo_market_order_rejects_unprotected_or_unlabelled_requests():
+def test_guarded_demo_market_order_rejects_unprotected_or_unlabelled_requests(monkeypatch):
     session = make_session(FakeClient())
     session._stage = "streaming"
     session._account_id = 123
     session._symbol_ids = {"EURUSD": {"symbol_id": 1}}
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
     request = session._request_types["new_order"]()
     request.ctidTraderAccountId = 123
     request.symbolId = 1
@@ -1013,6 +1016,31 @@ def test_guarded_demo_market_order_rejects_unprotected_or_unlabelled_requests():
     request.label = "unlabelled"
     request.clientOrderId = "bad-order"
     with pytest.raises(Exception, match="configured-symbol, labelled, protected"):
+        session.submit_demo_execution_request(
+            account_id=123, request=request, intent_state="SENT"
+        )
+
+
+
+def test_persistent_execution_transport_refuses_when_demo_safety_switch_is_off(monkeypatch):
+    session = make_session(FakeClient())
+    session._stage = "streaming"
+    session._account_id = 123
+    session._symbol_ids = {"EURUSD": {"symbol_id": 1}}
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false")
+    request = session._request_types["new_order"]()
+    request.ctidTraderAccountId = 123
+    request.symbolId = 1
+    request.orderType = 1
+    request.tradeSide = 1
+    request.volume = 1000
+    request.relativeStopLoss = 100
+    request.relativeTakeProfit = 200
+    request.label = "ForexSignalEngine-DEMO"
+    request.clientOrderId = "safe-order"
+    with pytest.raises(Exception, match="safety switches"):
         session.submit_demo_execution_request(
             account_id=123, request=request, intent_state="SENT"
         )
