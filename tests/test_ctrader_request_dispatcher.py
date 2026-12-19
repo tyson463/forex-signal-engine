@@ -244,3 +244,16 @@ def test_dispatcher_rejects_broker_error_for_wrong_account():
     assert dispatcher.closed is True
     with pytest.raises(CTraderSessionError, match="error account"):
         future.result()
+
+
+def test_dispatcher_rejects_boolean_account_id_even_when_integer_value_matches():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    future = dispatcher.submit("one", expected_payload_type=10, account_id=1)
+    assert dispatcher.handle_message(Message(10), lambda _: Response(True)) is True
+    assert dispatcher.closed is True
+    with pytest.raises(CTraderSessionError, match="account"):
+        future.result()
