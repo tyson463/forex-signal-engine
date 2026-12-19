@@ -333,7 +333,7 @@ def test_dispatcher_routes_request_specific_order_error_without_misrouting_fifo(
     assert dispatcher.handle_message(Message(55), lambda _message: OrderError())
     with pytest.raises(CTraderSessionError, match="ORDER_REJECTED"):
         first.result()
-    with pytest.raises(CTraderSessionError, match="closed"):
+    with pytest.raises(CTraderSessionError, match="reconciliation"):
         second.result()
     assert sent == ["market-order"]
     assert dispatcher.closed is True
