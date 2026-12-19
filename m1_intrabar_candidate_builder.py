@@ -71,12 +71,19 @@ def build_m1_intrabar_demo_candidate(
         not isinstance(contract_response, dict)
         or contract_response.get("mode") != "DEMO"
         or contract_response.get("account_id") != account_id
+        or contract_response.get("account_classification_confirmed") is not True
+        or contract_response.get("execution_enabled") is not False
+        or contract_response.get("orders_submitted") is not False
+        or contract_response.get("live_trading_enabled") is not False
     ):
         raise M1CandidateBuildError("A verified DEMO broker contract is required.")
     if (
         not isinstance(conversion_snapshot, dict)
         or conversion_snapshot.get("mode") != "DEMO"
         or conversion_snapshot.get("account_id") != account_id
+        or conversion_snapshot.get("execution_enabled") is not False
+        or conversion_snapshot.get("orders_submitted") is not False
+        or conversion_snapshot.get("live_trading_enabled") is not False
     ):
         raise M1CandidateBuildError("A matching DEMO conversion snapshot is required.")
     contract = contract_response.get("contract")
@@ -90,6 +97,9 @@ def build_m1_intrabar_demo_candidate(
         not isinstance(quote_snapshot, dict)
         or quote_snapshot.get("mode") != "DEMO"
         or quote_snapshot.get("account_id") != account_id
+        or quote_snapshot.get("execution_enabled") is not False
+        or quote_snapshot.get("orders_submitted") is not False
+        or quote_snapshot.get("live_trading_enabled") is not False
     ):
         raise M1CandidateBuildError("A matching DEMO quote snapshot is required.")
     prices = [
