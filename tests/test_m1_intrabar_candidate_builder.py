@@ -59,6 +59,7 @@ def fixture_inputs(now=1205.0):
             "digits": 5,
             "pip_position": 4,
             "symbol_id": 1,
+            "quote_asset_id": 2,
         },
     }
     conversion = {
@@ -372,4 +373,78 @@ def test_builder_fails_closed_when_demo_risk_engine_rejects_candidate(monkeypatc
             conversion_snapshot=conversion,
             account_state=account,
             now_timestamp=1205.5,
+        )
+
+
+
+def test_session_preview_gathers_quote_contract_conversion_and_completed_atr(monkeypatch):
+    decision, candle, quote, contract, conversion, account = fixture_inputs()
+    contract["contract"]["quote_asset_id"] = 2
+    captured = {}
+
+    class FakeSession:
+        account_id = 123
+
+        def intrabar_candle_snapshot(self, *, symbol):
+            assert symbol == "EURUSD"
+            return candle
+
+        def spot_snapshot(self, **kwargs):
+            assert kwargs["account_id"] == 123
+            assert kwargs["max_quote_age_seconds"] == 3.0
+            return quote
+
+        def contract_snapshot(self, **kwargs):
+            assert kwargs == {"account_id": 123, "symbol": "EURUSD"}
+            return contract
+
+        def conversion_quotes(self, **kwargs):
+            assert kwargs == {
+                "account_id": 123, "source_asset_id": 2, "deposit_asset_id": 3,
+            }
+            return conversion
+
+        def historical_candles(self, **kwargs):
+            assert kwargs == {
+                "account_id": 123, "symbol": "EURUSD", "period": "M1", "count": 200,
+            }
+            return {
+                "candles": [
+                    {
+                        "timestamp": 300 + index * 60,
+                        "high": 1.101,
+                        "low": 1.099,
+                        "close": 1.100,
+                        "complete": True,
+                    }
+                    for index in range(15)
+                ]
+            }
+
+    def fake_build(**kwargs):
+        captured.update(kwargs)
+        return {"preview": True}
+
+    monkeypatch.setattr(builder, "build_m1_intrabar_demo_candidate", fake_build)
+    result = builder.build_m1_intrabar_demo_candidate_from_session(
+        session=FakeSession(),
+        decision=decision,
+        account_state=account,
+        now_timestamp=1205.5,
+    )
+    assert result == {"preview": True}
+    assert captured["atr"] == pytest.approx(0.002)
+    assert captured["current_candle"] == candle
+    assert captured["account_state"] is account
+
+
+def test_session_preview_rejects_account_mismatch_before_any_read():
+    decision, _candle, _quote, _contract, _conversion, account = fixture_inputs()
+
+    class WrongSession:
+        account_id = 999
+
+    with pytest.raises(builder.M1CandidateBuildError, match="IDs do not match"):
+        builder.build_m1_intrabar_demo_candidate_from_session(
+            session=WrongSession(), decision=decision, account_state=account
         )
