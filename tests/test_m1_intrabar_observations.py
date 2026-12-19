@@ -98,3 +98,68 @@ def test_observation_rejects_invalid_account_and_identity_fields():
         with pytest.raises(ValueError):
             record_intrabar_candidate(FakeConnection(), account_id=49889986,
                                       decision=candidate(**changes))
+
+
+
+def test_completed_candle_schema_is_compact_and_idempotent():
+    conn = FakeConnection()
+    ensure_intrabar_candle_schema(conn)
+    query = conn.statements[0][0]
+    assert "CREATE TABLE IF NOT EXISTS m1_intrabar_candles" in query
+    assert "PRIMARY KEY (account_id, symbol, candle_timestamp, strategy_version)" in query
+    assert "candle JSONB" not in query
+
+
+def test_completed_bid_ask_candle_persists_once():
+    candle = {
+        "symbol": "EURUSD",
+        "timestamp": 1797703200,
+        "open": 1.1000,
+        "high": 1.1002,
+        "low": 1.0999,
+        "close": 1.1001,
+        "ask_open": 1.1001,
+        "ask_high": 1.1003,
+        "ask_low": 1.1000,
+        "ask_close": 1.1002,
+        "complete": True,
+    }
+    conn = FakeConnection(row=(49889986,))
+    assert record_intrabar_candle(conn, account_id=49889986, candle=candle)
+    query, params = conn.statements[0]
+    assert "ON CONFLICT (account_id, symbol, candle_timestamp, strategy_version) DO NOTHING" in query
+    assert params[:4] == (
+        49889986, "EURUSD", 1797703200, "m1-intrabar-direction-0.1"
+    )
+    assert params[4:8] == (1.1, 1.1002, 1.0999, 1.1001)
+    assert params[8:] == (1.1001, 1.1003, 1.1, 1.1002)
+
+
+def test_duplicate_completed_candle_is_ignored():
+    conn = FakeConnection(row=None)
+    candle = {
+        "symbol": "EURUSD", "timestamp": 1797703200,
+        "open": 1.1, "high": 1.1, "low": 1.1, "close": 1.1,
+        "ask_open": None, "ask_high": None, "ask_low": None, "ask_close": None,
+        "complete": True,
+    }
+    assert record_intrabar_candle(conn, account_id=49889986, candle=candle) is False
+
+
+def test_completed_candle_rejects_partial_or_invalid_ohlc():
+    base = {
+        "symbol": "EURUSD", "timestamp": 1797703200,
+        "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15,
+        "ask_open": 1.1001, "ask_high": 1.2001, "ask_low": 1.0001,
+        "ask_close": 1.1501, "complete": True,
+    }
+    for changes in (
+        {"complete": False},
+        {"high": 0.9},
+        {"ask_open": None},
+        {"timestamp": True},
+    ):
+        with pytest.raises(ValueError):
+            record_intrabar_candle(
+                FakeConnection(), account_id=49889986, candle={**base, **changes}
+            )
