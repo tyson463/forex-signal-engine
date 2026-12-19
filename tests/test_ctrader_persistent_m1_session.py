@@ -83,11 +83,12 @@ def fake_request_types():
     }
 
 
-def make_session(client):
+def make_session(client, access_token_provider=None):
     return CTraderPersistentM1Session(
         client_id="app-id",
         client_secret="app-secret",
         access_token="access-token",
+        access_token_provider=access_token_provider,
         client_factory=lambda: client,
         protobuf=FakeProtobuf,
         request_types=fake_request_types(),
@@ -252,3 +253,33 @@ def test_persistent_session_rejects_live_account_before_account_authentication()
     # Only application auth and account-list requests were sent.
     assert len(client.requests) == 2
     assert not persistent_stream_lease_active()
+
+
+def test_access_token_provider_runs_on_initial_connect_and_each_reconnect():
+    import threading
+
+    client = FakeClient()
+    called = [threading.Event(), threading.Event()]
+    counter = [0]
+
+    def token_provider():
+        index = counter[0]
+        counter[0] += 1
+        called[index].set()
+        return f"rotated-token-{index + 1}"
+
+    session = make_session(client, access_token_provider=token_provider)
+    assert session.start() is True
+    assert called[0].wait(timeout=2)
+    assert len(client.requests) == 1
+
+    client.emit(10, object())
+    assert client.requests[1][0].accessToken == "rotated-token-1"
+
+    client.disconnect()
+    client.reconnect()
+    assert called[1].wait(timeout=2)
+    assert len(client.requests) == 3
+    client.emit(10, object())
+    assert client.requests[3][0].accessToken == "rotated-token-2"
+    session.stop()
