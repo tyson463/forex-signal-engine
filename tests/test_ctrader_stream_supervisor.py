@@ -54,7 +54,7 @@ def test_supervisor_uses_bounded_exponential_backoff_and_recovers():
     supervisor.disconnected("socket_lost", generation=attempts[-1])
     assert scheduled[-1][0] == 2
     scheduled[-1][1]()
-    assert attempts == [1, 3]
+    assert attempts == [1, 2]
     supervisor.disconnected("socket_lost", generation=attempts[-1])
     assert scheduled[-1][0] == 4
     scheduled[-1][1]()
@@ -79,7 +79,11 @@ def test_supervisor_stop_invalidates_scheduled_reconnect():
     scheduled[0]()
     assert attempts == [1]
     assert supervisor.health()["running"] is False
-    assert supervisor.start() is False
+    # A stopped supervisor may be deliberately restarted; the new generation
+    # must invalidate every callback from the previous run.
+    assert supervisor.start() is True
+    assert attempts[-1] > 1
+    assert supervisor.stop() is True
 
 
 def test_supervisor_health_is_explicitly_demo_and_research_only():
