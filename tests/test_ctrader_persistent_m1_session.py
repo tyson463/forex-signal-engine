@@ -85,6 +85,7 @@ def fake_request_types():
         "reconcile": message_type(21),
         "pnl": message_type(22),
         "assets": message_type(23),
+        "conversion_chain": message_type(24),
     }
 
 
@@ -597,3 +598,111 @@ def test_account_state_reads_are_queued_on_the_persistent_demo_socket(monkeypatc
         "live_trading_enabled": False,
     }]
     session.stop()
+
+
+
+def test_conversion_quotes_use_broker_chain_and_live_cache_on_same_socket():
+    import threading
+    import time
+
+    client = FakeClient()
+    session = make_session(client)
+    assert session.start() is True
+
+    class Account:
+        ctidTraderAccountId = 123
+        isLive = False
+
+        @staticmethod
+        def HasField(name):
+            return name == "isLive"
+
+    class AccountList:
+        ctidTraderAccount = [Account()]
+
+    class AccountScoped:
+        ctidTraderAccountId = 123
+
+    class Symbol:
+        def __init__(self, name, symbol_id, digits=None):
+            self.symbolName = name
+            self.symbolId = symbol_id
+            if digits is not None:
+                self.digits = digits
+
+    client.emit(10, object())
+    client.emit(11, AccountList())
+    client.emit(12, AccountScoped())
+    client.emit(13, type("Symbols", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("EURUSD", 1, 5), Symbol("USDJPY", 2, 3)],
+    })())
+    client.emit(14, type("Metadata", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("", 1, 5), Symbol("", 2, 3)],
+    })())
+    client.emit(15, AccountScoped())
+
+    class Spot:
+        ctidTraderAccountId = 123
+        symbolId = 1
+        timestamp = int(time.time())
+        bid = 110000
+        ask = 110010
+
+        @staticmethod
+        def HasField(name):
+            return name in {"timestamp", "bid", "ask"}
+
+    client.emit(77, Spot())
+    results = []
+    errors = []
+
+    def fetch():
+        try:
+            results.append(session.conversion_quotes(
+                account_id=123,
+                source_asset_id=10,
+                deposit_asset_id=20,
+            ))
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=fetch)
+    worker.start()
+    deadline = time.monotonic() + 2
+    while len(client.requests) < 7 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(client.requests) == 7
+
+    class ConversionSymbol:
+        symbolId = 1
+        symbolName = "EURUSD"
+        baseAssetId = 10
+        quoteAssetId = 20
+
+    client.emit(24, type("ConversionChain", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [ConversionSymbol()],
+    })())
+    worker.join(timeout=2)
+
+    assert not worker.is_alive()
+    assert errors == []
+    assert results[0]["source"] == "persistent_demo_session"
+    assert results[0]["conversion_rate"] == 1.1
+    assert results[0]["quotes"][0]["direction"] == "BASE_TO_QUOTE"
+    session.stop()
+
+
+def test_same_currency_conversion_does_not_send_a_broker_request():
+    client = FakeClient()
+    session = make_session(client)
+    session._stage = "streaming"
+    session._account_id = 123
+    result = session.conversion_quotes(
+        account_id=123, source_asset_id=20, deposit_asset_id=20
+    )
+    assert result["conversion_rate"] == 1.0
+    assert result["same_currency"] is True
+    assert client.requests == []
