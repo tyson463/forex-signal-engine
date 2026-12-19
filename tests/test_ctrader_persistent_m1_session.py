@@ -102,6 +102,7 @@ def make_session(client, access_token_provider=None, symbols=("EURUSD", "USDJPY"
         client_secret="app-secret",
         access_token="access-token",
         access_token_provider=access_token_provider,
+        intent_verifier=intent_verifier,
         client_factory=lambda: client,
         protobuf=FakeProtobuf,
         request_types=fake_request_types(),
@@ -997,8 +998,35 @@ def test_guarded_demo_market_order_uses_persistent_socket_and_requires_sent_inte
     session.stop()
 
 
-def test_guarded_demo_market_order_rejects_unprotected_or_unlabelled_requests(monkeypatch):
+
+def test_persistent_demo_execution_refuses_missing_durable_ledger_verifier(monkeypatch):
     session = make_session(FakeClient())
+    session._stage = "streaming"
+    session._account_id = 123
+    session._symbol_ids = {"EURUSD": {"symbol_id": 1}}
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
+    request = session._request_types["new_order"]()
+    request.ctidTraderAccountId = 123
+    request.symbolId = 1
+    request.orderType = 1
+    request.tradeSide = 1
+    request.volume = 1000
+    request.relativeStopLoss = 100
+    request.relativeTakeProfit = 200
+    request.label = "ForexSignalEngine-DEMO"
+    request.clientOrderId = "no-ledger-verifier"
+    with pytest.raises(Exception, match="durable order-ledger verifier"):
+        session.submit_demo_execution_request(
+            account_id=123, request=request, intent_state="SENT"
+        )
+
+
+def test_guarded_demo_market_order_rejects_unprotected_or_unlabelled_requests(monkeypatch):
+    session = make_session(
+        FakeClient(), intent_verifier=lambda _account_id, _request: True
+    )
     session._stage = "streaming"
     session._account_id = 123
     session._symbol_ids = {"EURUSD": {"symbol_id": 1}}
