@@ -303,3 +303,60 @@ def test_dispatcher_close_fails_inflight_and_queued_requests():
         first.result()
     with pytest.raises(CTraderSessionError, match="shutdown"):
         second.result()
+
+
+
+def test_dispatcher_routes_request_specific_order_error_without_misrouting_fifo():
+    sent = []
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda request: sent.append(request) or Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    first = dispatcher.submit(
+        "market-order",
+        expected_payload_type=10,
+        account_id=123,
+        error_payload_types={55},
+    )
+    second = dispatcher.submit(
+        "account-read",
+        expected_payload_type=11,
+        account_id=123,
+    )
+
+    class OrderError:
+        ctidTraderAccountId = 123
+        errorCode = "ORDER_REJECTED"
+        description = "broker rejected the requested order"
+
+    assert dispatcher.handle_message(Message(55), lambda _message: OrderError())
+    with pytest.raises(CTraderSessionError, match="ORDER_REJECTED"):
+        first.result()
+    assert sent == ["market-order", "account-read"]
+    assert dispatcher.closed is False
+    assert dispatcher.handle_message(Message(11), lambda _message: Response(123))
+    assert second.result().ctidTraderAccountId == 123
+
+
+def test_dispatcher_poisoned_when_request_specific_order_error_has_wrong_account():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _request: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    pending = dispatcher.submit(
+        "market-order",
+        expected_payload_type=10,
+        account_id=123,
+        error_payload_types={55},
+    )
+
+    class WrongAccountOrderError:
+        ctidTraderAccountId = 456
+        errorCode = "ORDER_REJECTED"
+
+    assert dispatcher.handle_message(Message(55), lambda _message: WrongAccountOrderError())
+    with pytest.raises(CTraderSessionError, match="account"):
+        pending.result()
+    assert dispatcher.closed is True
