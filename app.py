@@ -115,11 +115,17 @@ def _verify_persistent_demo_intent(account_id, request) -> bool:
     if isinstance(position_id, int) and not isinstance(position_id, bool) and position_id > 0:
         with _connect() as conn:
             row = conn.execute("""
-                SELECT state FROM profit_exit_intents
+                SELECT state, target_volume FROM profit_exit_intents
                 WHERE account_id=%s AND position_id=%s
                 FOR UPDATE
             """, (account_id, position_id)).fetchone()
-        return bool(row and row[0] == "SENT")
+        try:
+            return bool(
+                row and row[0] == "SENT"
+                and int(row[1]) == int(getattr(request, "volume", 0))
+            )
+        except (TypeError, ValueError, OverflowError):
+            return False
 
     order_id = getattr(request, "orderId", 0)
     if isinstance(order_id, int) and not isinstance(order_id, bool) and order_id > 0:
@@ -1629,21 +1635,24 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                         account_id BIGINT NOT NULL,
                         position_id BIGINT NOT NULL,
                         keep_position_id BIGINT,
+                        target_volume BIGINT,
                         state TEXT NOT NULL,
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         result JSONB,
                         PRIMARY KEY (account_id, position_id)
                     )
                 """)
+                conn.execute("ALTER TABLE profit_exit_intents ADD COLUMN IF NOT EXISTS target_volume BIGINT")
                 conn.execute("ALTER TABLE profit_exit_intents ALTER COLUMN keep_position_id DROP NOT NULL")
                 reserved = conn.execute("""
                     INSERT INTO profit_exit_intents
-                        (account_id, position_id, keep_position_id, state)
-                    VALUES (%s, %s, %s, 'SENT')
+                        (account_id, position_id, keep_position_id, target_volume, state)
+                    VALUES (%s, %s, %s, %s, 'SENT')
                     ON CONFLICT (account_id, position_id) DO NOTHING
                     RETURNING position_id
                 """, (account_id, int(fresh_target["position_id"]),
-                      int(fresh_keeper["position_id"]) if fresh_keeper else None)).fetchone()
+                      int(fresh_keeper["position_id"]) if fresh_keeper else None,
+                      int(fresh_target["volume_protocol_units"]))).fetchone()
             if not reserved:
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_ALREADY_ATTEMPTED",
