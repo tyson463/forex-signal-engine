@@ -257,3 +257,49 @@ def test_dispatcher_rejects_boolean_account_id_even_when_integer_value_matches()
     assert dispatcher.closed is True
     with pytest.raises(CTraderSessionError, match="account"):
         future.result()
+
+
+
+def test_dispatcher_aborts_all_requests_when_send_raises_synchronously():
+    sent = []
+
+    def send(request):
+        sent.append(request)
+        raise OSError("socket write failed")
+
+    dispatcher = CTraderRequestDispatcher(
+        send=send,
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    first = dispatcher.submit("one", expected_payload_type=10, account_id=123)
+    second = dispatcher.submit("two", expected_payload_type=11, account_id=123)
+
+    assert dispatcher.closed is True
+    assert sent == ["one"]
+    assert dispatcher.pending_count == 0
+    with pytest.raises(CTraderSessionError, match="transport"):
+        first.result()
+    with pytest.raises(CTraderSessionError, match="transport"):
+        second.result()
+
+
+def test_dispatcher_close_fails_inflight_and_queued_requests():
+    sent = []
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda request: sent.append(request) or Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    first = dispatcher.submit("one", expected_payload_type=10, account_id=123)
+    second = dispatcher.submit("two", expected_payload_type=11, account_id=123)
+
+    dispatcher.close("application shutdown")
+
+    assert dispatcher.closed is True
+    assert dispatcher.pending_count == 0
+    assert sent == ["one"]
+    with pytest.raises(CTraderSessionError, match="shutdown"):
+        first.result()
+    with pytest.raises(CTraderSessionError, match="shutdown"):
+        second.result()
