@@ -38,9 +38,13 @@ class FakeClient:
         self.requests.append((request, kwargs))
         return FakeDeferred()
 
-    def emit(self, payload_type, payload):
+    def emit(self, payload_type, payload, *, client_msg_id=None):
+        if client_msg_id is None and payload_type != 77 and self.requests:
+            client_msg_id = self.requests[-1][1].get("clientMsgId")
         self.message_callback(self, type("Message", (), {
-            "payloadType": payload_type, "payload": payload
+            "payloadType": payload_type,
+            "payload": payload,
+            "clientMsgId": client_msg_id,
         })())
 
     def disconnect(self, reason=None):
