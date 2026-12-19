@@ -87,6 +87,7 @@ class CTraderPersistentM1Session:
         self._account_id = None
         self._permission_scope = None
         self._symbol_ids = {}
+        self._available_symbol_count = 0
         self._metadata = {}
         self._stage = "stopped"
         self._state_lock = threading.RLock()
@@ -270,6 +271,7 @@ class CTraderPersistentM1Session:
         )
 
     def _on_symbols(self, response):
+        self._available_symbol_count = len(response.symbol)
         wanted = set(self.symbols)
         found = {}
         for item in response.symbol:
@@ -374,7 +376,7 @@ class CTraderPersistentM1Session:
             "read_only": True,
             "orders_submitted": False,
             "market_prices_available": False,
-            "available_symbol_count": len(found),
+            "available_symbol_count": self._available_symbol_count,
             "major_pairs_found": found,
             "major_pairs_found_count": len(found),
             "major_pairs_missing": missing,
