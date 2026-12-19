@@ -91,6 +91,8 @@ def test_account_symbol_and_spot_reads_reuse_persistent_demo_session(monkeypatch
 
 
 def test_historical_endpoint_uses_persistent_session_without_opening_second_connection(monkeypatch):
+    import app as app_module
+
     class PersistentSession:
         def historical_candles(self, **kwargs):
             return {"source": "persistent_demo_session", **kwargs}
