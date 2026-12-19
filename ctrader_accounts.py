@@ -133,19 +133,33 @@ def discover_authorized_accounts(
                 result.set_result(value)
 
         def on_error(failure):
-            failure_type = type(getattr(failure, "value", failure)).__name__
+            failure_value = getattr(failure, "value", failure)
+            failure_type = type(failure_value).__name__
+            failure_detail = str(failure_value)[:240]
             logger.error(
-                "cTrader DEMO account discovery transport failure at stage=%s failure_type=%s",
-                stage["value"], failure_type,
+                "cTrader DEMO account discovery transport failure at stage=%s failure_type=%s detail=%s",
+                stage["value"], failure_type, failure_detail,
             )
             finish(error=CTraderAuthError("cTrader demo account discovery request failed."))
 
         def on_connected(_client):
+            logger.info("cTrader DEMO TCP/TLS connection established; sending application auth request")
             deferred = client.send(build_application_auth_request(client_id, client_secret))
             deferred.addErrback(on_error)
 
+        def on_disconnected(_client, reason):
+            reason_value = getattr(reason, "value", reason)
+            logger.error(
+                "cTrader DEMO connection disconnected at stage=%s reason_type=%s reason=%s",
+                stage["value"], type(reason_value).__name__, str(reason_value)[:240],
+            )
+
         def on_message(_client, message):
             try:
+                logger.info(
+                    "cTrader DEMO response received at stage=%s payload_type=%s",
+                    stage["value"], int(message.payloadType),
+                )
                 if message.payloadType == ProtoOAErrorRes().payloadType:
                     error = Protobuf.extract(message)
                     error_code = str(getattr(error, "errorCode", "") or "UNKNOWN")[:80]
@@ -194,7 +208,9 @@ def discover_authorized_accounts(
                 finish(error=CTraderAuthError("cTrader returned an unreadable account-list response."))
 
         client.setConnectedCallback(on_connected)
+        client.setDisconnectedCallback(on_disconnected)
         client.setMessageReceivedCallback(on_message)
+        logger.info("Starting cTrader DEMO Open API client host=%s port=%s", EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT)
         client.startService()
         reactor.callLater(max(timeout, 45.0), finish, None, CTraderAuthError("cTrader demo account discovery timed out."))
 
