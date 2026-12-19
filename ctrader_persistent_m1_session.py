@@ -44,6 +44,12 @@ from ctrader_contracts import parse_symbol_contract
 logger = logging.getLogger(__name__)
 
 
+def _live_trading_is_disabled():
+    import os
+    value = os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower()
+    return value in {"", "false", "0", "no", "off"}
+
+
 def _normalise_symbol(value):
     return "".join(char for char in str(value).upper() if char.isalpha())
 
@@ -809,7 +815,7 @@ class CTraderPersistentM1Session:
         import os
         if (
             os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
-            or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"
+            or not _live_trading_is_disabled()
             or os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true"
         ):
             raise CTraderAuthError("Persistent DEMO execution is disabled by runtime safety switches.")
