@@ -86,6 +86,8 @@ def fake_request_types():
         "pnl": message_type(22),
         "assets": message_type(23),
         "conversion_chain": message_type(24),
+        "deals": message_type(25),
+        "cashflows": message_type(26),
     }
 
 
@@ -708,3 +710,87 @@ def test_same_currency_conversion_does_not_send_a_broker_request():
     assert result["conversion_rate"] == 1.0
     assert result["same_currency"] is True
     assert client.requests == []
+
+
+def test_daily_deals_and_cashflows_use_the_persistent_demo_request_queue():
+    import threading
+    import time
+
+    client = FakeClient()
+    session = make_session(client)
+    assert session.start() is True
+
+    class Account:
+        ctidTraderAccountId = 123
+        isLive = False
+
+        @staticmethod
+        def HasField(name):
+            return name == "isLive"
+
+    class AccountList:
+        ctidTraderAccount = [Account()]
+
+    class AccountScoped:
+        ctidTraderAccountId = 123
+
+    class Symbol:
+        def __init__(self, name, symbol_id, digits):
+            self.symbolName = name
+            self.symbolId = symbol_id
+            self.digits = digits
+
+    client.emit(10, object())
+    client.emit(11, AccountList())
+    client.emit(12, AccountScoped())
+    client.emit(13, type("Symbols", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("EURUSD", 1, 5), Symbol("USDJPY", 2, 3)],
+    })())
+    client.emit(14, type("Metadata", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("", 1, 5), Symbol("", 2, 3)],
+    })())
+    client.emit(15, AccountScoped())
+
+    now_ms = int(time.time() * 1000)
+    results = []
+    errors = []
+
+    def fetch():
+        try:
+            results.append(session.daily_history(
+                account_id=123,
+                from_timestamp=now_ms - 3_600_000,
+                to_timestamp=now_ms,
+            ))
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=fetch)
+    worker.start()
+    deadline = time.monotonic() + 2
+    while len(client.requests) < 7 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(client.requests) == 7
+
+    client.emit(25, type("Deals", (), {
+        "ctidTraderAccountId": 123, "deal": [], "hasMore": False,
+    })())
+    deadline = time.monotonic() + 2
+    while len(client.requests) < 8 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(client.requests) == 8
+    client.emit(26, type("Cashflows", (), {
+        "ctidTraderAccountId": 123, "depositWithdraw": [],
+    })())
+
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert errors == []
+    assert results[0]["mode"] == "DEMO"
+    assert results[0]["source"] == "persistent_demo_session"
+    assert results[0]["deals"].ctidTraderAccountId == 123
+    assert results[0]["cashflows"].ctidTraderAccountId == 123
+    assert results[0]["orders_submitted"] is False
+    session.stop()
