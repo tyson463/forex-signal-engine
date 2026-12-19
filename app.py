@@ -44,7 +44,10 @@ from candle_demo_execution import execute_completed_candle
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
-from m1_intrabar_observations import ensure_intrabar_observation_schema, record_intrabar_candidate
+from m1_intrabar_observations import (
+    ensure_intrabar_observation_schema, record_intrabar_candidate,
+    ensure_intrabar_candle_schema, record_intrabar_candle,
+)
 from ctrader_persistent_m1_session import CTraderPersistentM1Session
 
 logger = logging.getLogger(__name__)
@@ -63,6 +66,7 @@ def initialize_database_schema() -> None:
         ensure_order_ledger(conn)
         ensure_strategy_observation_schema(conn)
         ensure_intrabar_observation_schema(conn)
+        ensure_intrabar_candle_schema(conn)
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
     _start_persistent_m1_stream_if_enabled()
 
@@ -78,6 +82,11 @@ def stop_persistent_m1_stream() -> None:
 def _persist_m1_intrabar_candidate(decision, account_id):
     with _connect() as conn:
         return record_intrabar_candidate(conn, account_id=account_id, decision=decision)
+
+
+def _persist_m1_intrabar_candle(candle, account_id):
+    with _connect() as conn:
+        return record_intrabar_candle(conn, account_id=account_id, candle=candle)
 
 
 def _verify_persistent_demo_intent(account_id, request) -> bool:
@@ -203,6 +212,7 @@ def _start_persistent_m1_stream_if_enabled() -> None:
             access_token_provider=_get_persistent_ctrader_access_token,
             intent_verifier=_verify_persistent_demo_intent,
             on_candidate=_persist_m1_intrabar_candidate,
+            on_candle=_persist_m1_intrabar_candle,
         )
         if session.start():
             _PERSISTENT_M1_SESSION = session
