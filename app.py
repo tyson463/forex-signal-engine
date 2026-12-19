@@ -301,7 +301,7 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
         def fetch_history(**kwargs):
             if _PERSISTENT_M1_SESSION is not None:
                 return _PERSISTENT_M1_SESSION.historical_candles(
-                    timeout=20, **kwargs,
+                    timeout=120, **kwargs,
                 )
             return fetch_demo_historical_candles(
                 client_id=client_id, client_secret=client_secret,
