@@ -49,7 +49,7 @@ class CTraderRequestDispatcher:
             return self._closed
 
     def submit(self, request, *, expected_payload_type, account_id=None,
-               validate_response=None, timeout=15.0):
+               validate_response=None, error_payload_types=(), timeout=15.0):
         if account_id is not None and (
             isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0
         ):
@@ -58,12 +58,17 @@ class CTraderRequestDispatcher:
             raise ValueError("valid response type and timeout are required")
         if validate_response is not None and not callable(validate_response):
             raise ValueError("validate_response must be callable")
+        if not isinstance(error_payload_types, (tuple, list, set, frozenset)):
+            raise ValueError("error_payload_types must be a collection of payload type IDs")
+        if any(isinstance(value, bool) or not isinstance(value, int) for value in error_payload_types):
+            raise ValueError("error_payload_types must contain integer payload type IDs")
         future = Future()
         item = {
             "request": request,
             "expected": expected_payload_type,
             "account_id": account_id,
             "validate_response": validate_response,
+            "error_payload_types": frozenset(error_payload_types),
             "deadline": self._monotonic() + float(timeout),
             "future": future,
         }
@@ -127,7 +132,7 @@ class CTraderRequestDispatcher:
             item = self._pending
             if item is None:
                 return False
-            if payload_type == self._error_type:
+            if payload_type == self._error_type or payload_type in item["error_payload_types"]:
                 try:
                     broker_error = extract(message)
                 except Exception:
@@ -138,9 +143,12 @@ class CTraderRequestDispatcher:
                 if expected_account is not None and error_account is not None and error_account != expected_account:
                     self._abort_locked("cTrader broker error account did not match the authenticated DEMO account")
                     return True
-                self._finish_locked(item, error=CTraderSessionError(
-                    "cTrader rejected the pending DEMO request"
-                ))
+                code = str(getattr(broker_error, "errorCode", "") or "UNKNOWN")[:80]
+                description = str(getattr(broker_error, "description", "") or "")[:120]
+                detail = f"cTrader rejected the pending DEMO request (code={code})"
+                if description:
+                    detail += f": {description}"
+                self._finish_locked(item, error=CTraderSessionError(detail))
                 return True
             if payload_type != item["expected"]:
                 return False
