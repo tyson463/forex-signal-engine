@@ -505,6 +505,17 @@ def ctrader_demo_spot_prices(
 ):
     """Return bounded read-only DEMO bid/ask snapshots; never place orders."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.spot_snapshot(
+                account_id=account_id,
+                symbols=(symbol.upper(),) if symbol else EXECUTION_SYMBOLS,
+            )
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Persistent DEMO stream cannot serve the requested spot snapshot.",
+            ) from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
