@@ -121,6 +121,32 @@ def build_demo_account_auth_request(accounts, account_id: int, access_token: str
     return request
 
 
+def build_demo_trader_request(account_id: int):
+    """Request account-level trader details for a verified DEMO session."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise CTraderAuthError("A positive DEMO account ID is required.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOATraderReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official cTrader Open API SDK.") from exc
+    request = ProtoOATraderReq()
+    request.ctidTraderAccountId = account_id
+    return request
+
+
+def build_demo_position_unrealized_pnl_request(account_id: int):
+    """Request account-scoped unrealized PnL for open DEMO positions."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise CTraderAuthError("A positive DEMO account ID is required.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAGetPositionUnrealizedPnLReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official cTrader Open API SDK.") from exc
+    request = ProtoOAGetPositionUnrealizedPnLReq()
+    request.ctidTraderAccountId = account_id
+    return request
+
+
 def build_asset_list_request(account_id: int):
     """Request the broker's account asset catalogue for currency identification."""
     if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
