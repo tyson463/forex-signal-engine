@@ -896,6 +896,13 @@ def ctrader_demo_contract(
 ):
     """Return validated read-only broker contract metadata for a DEMO FX major."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.contract_snapshot(
+                account_id=account_id, symbol=symbol
+            )
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream cannot serve this contract yet.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
