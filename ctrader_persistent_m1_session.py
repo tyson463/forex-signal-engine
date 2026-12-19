@@ -374,13 +374,17 @@ class CTraderPersistentM1Session:
             self._restart_client()
 
     def _on_disconnected(self, _client, reason):
+        if not self._stopping:
+            # Invalidate callbacks before closing the dispatcher: close() fails
+            # pending futures synchronously, and their callbacks must recognise
+            # this as an expected disconnect rather than a fatal auth failure.
+            self._generation += 1
+            self._stage = "reconnecting"
+            self._last_error = type(getattr(reason, "value", reason)).__name__
         if self._dispatcher is not None:
             self._dispatcher.close("cTrader transport disconnected")
             self._dispatcher = None
         if not self._stopping:
-            self._generation += 1
-            self._stage = "reconnecting"
-            self._last_error = type(getattr(reason, "value", reason)).__name__
             logger.warning("Persistent cTrader DEMO stream disconnected; SDK ClientService will reconnect.")
 
     def _handle_spot_event(self, event):
