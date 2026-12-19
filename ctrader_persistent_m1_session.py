@@ -459,7 +459,7 @@ class CTraderPersistentM1Session:
             "prices": rows,
         }
 
-    def account_state_snapshot(self, *, account_id, timeout=120.0):
+    def account_state_snapshot(self, *, account_id, timeout=20.0):
         """Fetch balance, equity, open positions and PnL on the persistent socket."""
         from ctrader_auth import CTraderAuthError
         from ctrader_account_state import summarise_account_state
@@ -468,6 +468,8 @@ class CTraderPersistentM1Session:
             raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
         if isinstance(account_id, bool) or account_id != self._account_id:
             raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 20:
+            raise ValueError("Account-state timeout must be between 0 and 20 seconds.")
         requests = (
             ("trader", build_demo_trader_request(self._account_id)),
             ("reconcile", build_demo_reconcile_request(self._account_id)),
@@ -489,12 +491,19 @@ class CTraderPersistentM1Session:
             if getattr(response, "ctidTraderAccountId", None) != self._account_id:
                 raise CTraderAuthError("Account-state response belongs to a different DEMO account.")
             received[key] = response.trader if key == "trader" else response
-        return summarise_account_state(
+        result = summarise_account_state(
             received["trader"],
             received["reconcile"],
             received["pnl"],
             received["assets"].asset,
         )
+        result.update({
+            "source": "persistent_demo_session",
+            "execution_enabled": False,
+            "orders_submitted": False,
+            "live_trading_enabled": False,
+        })
+        return result
 
     def historical_candles(
         self, *, account_id, symbol, period, count=250, timeout=20.0,
@@ -549,56 +558,6 @@ class CTraderPersistentM1Session:
             "candles": candles,
             "source": "persistent_demo_session",
         }
-
-    def account_state(self, *, account_id, timeout=20.0):
-        """Fetch broker-confirmed balance, positions and unrealized PnL on this socket."""
-        from ctrader_account_state import summarise_account_state
-
-        if self._stage != "streaming" or self._dispatcher is None:
-            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
-        if isinstance(account_id, bool) or account_id != self._account_id:
-            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 20:
-            raise ValueError("Account-state timeout must be between 0 and 20 seconds.")
-
-        requests = (
-            ("trader", build_demo_trader_request(self._account_id)),
-            ("reconcile", build_demo_reconcile_request(self._account_id)),
-            ("pnl", build_demo_position_unrealized_pnl_request(self._account_id)),
-            ("assets", build_asset_list_request(self._account_id)),
-        )
-        pending = [
-            (
-                key,
-                self.submit_request(
-                    request,
-                    expected_payload_type=self._request_types[key]().payloadType,
-                    timeout=timeout,
-                    account_id=self._account_id,
-                ),
-            )
-            for key, request in requests
-        ]
-        received = {}
-        for key, future in pending:
-            response = future.result(timeout=timeout + 5)
-            if getattr(response, "ctidTraderAccountId", None) != self._account_id:
-                raise CTraderAuthError("Account-state response belongs to a different DEMO account.")
-            received[key] = response.trader if key == "trader" else response
-
-        result = summarise_account_state(
-            received["trader"],
-            received["reconcile"],
-            received["pnl"],
-            received["assets"].asset,
-        )
-        result.update({
-            "source": "persistent_demo_session",
-            "execution_enabled": False,
-            "orders_submitted": False,
-            "live_trading_enabled": False,
-        })
-        return result
 
     def submit_request(
         self, request, *, expected_payload_type, timeout=20.0,
