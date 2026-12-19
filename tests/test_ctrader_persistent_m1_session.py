@@ -43,6 +43,14 @@ class FakeClient:
             "payloadType": payload_type, "payload": payload
         })())
 
+    def disconnect(self, reason=None):
+        self.isConnected = False
+        self.disconnected_callback(self, reason or RuntimeError("connection lost"))
+
+    def reconnect(self):
+        self.isConnected = True
+        self.connected_callback(self)
+
 
 class FakeReactor:
     def callFromThread(self, callback, *args):
@@ -205,3 +213,42 @@ def test_stale_generation_response_is_ignored_after_reconnect():
     session._complete_request(future, lambda _response: called.append(True), generation=1)
     assert called == []
     assert session.health()["state"] == "streaming"
+
+
+def test_persistent_session_reauthenticates_and_resubscribes_after_disconnect():
+    client = FakeClient()
+    session = make_session(client)
+    assert session.start() is True
+    assert len(client.requests) == 1
+
+    client.disconnect()
+    assert session.health()["state"] == "reconnecting"
+    client.reconnect()
+    assert session.health()["state"] == "application_auth"
+    assert len(client.requests) == 2
+    assert session.health()["execution_enabled"] is False
+    session.stop()
+
+
+def test_persistent_session_rejects_live_account_before_account_authentication():
+    client = FakeClient()
+    session = make_session(client)
+    assert session.start() is True
+
+    class LiveAccount:
+        ctidTraderAccountId = 987
+        isLive = True
+
+        @staticmethod
+        def HasField(name):
+            return name == "isLive"
+
+    client.emit(10, object())
+    client.emit(11, type("AccountList", (), {
+        "ctidTraderAccount": [LiveAccount()]
+    })())
+
+    assert session.health()["state"] == "failed"
+    # Only application auth and account-list requests were sent.
+    assert len(client.requests) == 2
+    assert not persistent_stream_lease_active()
