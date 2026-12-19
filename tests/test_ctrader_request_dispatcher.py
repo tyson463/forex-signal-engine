@@ -444,3 +444,23 @@ def test_dispatcher_treats_empty_protobuf_client_msg_id_as_uncorrelated_order_er
     with pytest.raises(CTraderSessionError, match="reconciliation"):
         pending.result()
     assert dispatcher.closed is True
+
+
+
+def test_dispatcher_poisoned_when_correlated_response_has_wrong_payload_type():
+    sent = {}
+    dispatcher = CTraderRequestDispatcher(
+        send_with_id=lambda request, message_id: (
+            sent.__setitem__(request, message_id) or Deferred()
+        ),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    pending = dispatcher.submit("account", expected_payload_type=10, account_id=123)
+    assert dispatcher.handle_message(
+        Message(11, client_msg_id=sent["account"]),
+        lambda _message: Response(123),
+    ) is True
+    with pytest.raises(CTraderSessionError, match="payload type"):
+        pending.result()
+    assert dispatcher.closed is True
