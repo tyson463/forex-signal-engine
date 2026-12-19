@@ -408,3 +408,58 @@ def build_m1_intrabar_order_request(candidate):
         raise M1CandidateBuildError(
             "Protected M1 DEMO order request could not be built."
         ) from exc
+
+
+
+def build_m1_intrabar_demo_candidate_from_session(
+    *, session, decision, account_state, now_timestamp=None, risk_pct=0.5,
+):
+    """Gather read-only context on the persistent socket and build a sizing preview."""
+    if session is None or not hasattr(session, "account_id"):
+        raise M1CandidateBuildError("An authenticated persistent DEMO session is required.")
+    account_id = account_state.get("account_id") if isinstance(account_state, dict) else None
+    if (
+        isinstance(account_id, bool) or not isinstance(account_id, int)
+        or account_id <= 0 or session.account_id != account_id
+    ):
+        raise M1CandidateBuildError("Persistent session and verified account IDs do not match.")
+    if not isinstance(decision, dict):
+        raise M1CandidateBuildError("An M1 research decision is required.")
+    symbol = "".join(ch for ch in str(decision.get("symbol") or "").upper() if ch.isalpha())
+    try:
+        current_candle = session.intrabar_candle_snapshot(symbol=symbol)
+        quote_snapshot = session.spot_snapshot(
+            account_id=account_id,
+            symbols=(symbol,),
+            max_quote_age_seconds=3.0,
+        )
+        contract_response = session.contract_snapshot(
+            account_id=account_id, symbol=symbol
+        )
+        contract = contract_response["contract"]
+        conversion_snapshot = session.conversion_quotes(
+            account_id=account_id,
+            source_asset_id=int(contract["quote_asset_id"]),
+            deposit_asset_id=int(account_state["deposit_asset_id"]),
+        )
+        history = session.historical_candles(
+            account_id=account_id, symbol=symbol, period="M1", count=200
+        )
+        atr = calculate_completed_m1_atr(history["candles"], period=14)
+    except M1CandidateBuildError:
+        raise
+    except Exception as exc:
+        raise M1CandidateBuildError(
+            "Persistent DEMO market, contract, conversion or ATR context is unavailable."
+        ) from exc
+    return build_m1_intrabar_demo_candidate(
+        decision=decision,
+        current_candle=current_candle,
+        atr=atr,
+        quote_snapshot=quote_snapshot,
+        contract_response=contract_response,
+        conversion_snapshot=conversion_snapshot,
+        account_state=account_state,
+        now_timestamp=now_timestamp,
+        risk_pct=risk_pct,
+    )
