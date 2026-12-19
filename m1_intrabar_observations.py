@@ -79,7 +79,6 @@ def ensure_intrabar_candle_schema(conn):
             ask_low DOUBLE PRECISION,
             ask_close DOUBLE PRECISION,
             completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            candle JSONB NOT NULL,
             PRIMARY KEY (account_id, symbol, candle_timestamp, strategy_version),
             CHECK (bid_high >= bid_low),
             CHECK (bid_open > 0 AND bid_high > 0 AND bid_low > 0 AND bid_close > 0)
@@ -144,15 +143,24 @@ def record_intrabar_candle(
         INSERT INTO m1_intrabar_candles (
             account_id, symbol, candle_timestamp, strategy_version,
             bid_open, bid_high, bid_low, bid_close,
-            ask_open, ask_high, ask_low, ask_close, candle
+            ask_open, ask_high, ask_low, ask_close
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (account_id, symbol, candle_timestamp, strategy_version) DO NOTHING
         RETURNING account_id
     """, (
         account_id, symbol, stamp, version,
         bid_open, bid_high, bid_low, bid_close,
         ask_open, ask_high, ask_low, ask_close,
-        json.dumps(candle, sort_keys=True, separators=(",", ":")),
     )).fetchone()
+    if stamp % 86400 == 0:
+        # Keep the free-tier database bounded without a separate cleanup worker.
+        conn.execute("""
+            DELETE FROM m1_intrabar_candles
+            WHERE candle_timestamp < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT
+        """)
+        conn.execute("""
+            DELETE FROM m1_intrabar_observations
+            WHERE candle_timestamp < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT
+        """)
     return row is not None
