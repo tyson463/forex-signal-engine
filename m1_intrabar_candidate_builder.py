@@ -60,9 +60,10 @@ def build_m1_intrabar_demo_candidate(
     account_id = account_state.get("account_id")
     if (
         isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0
-        or not account_state.get("account_classification_confirmed")
-        or not account_state.get("trading_permission_confirmed")
-        or not account_state.get("token_trade_permission_confirmed")
+        or account_state.get("account_classification_confirmed") is not True
+        or account_state.get("trading_permission_confirmed") is not True
+        or account_state.get("token_trade_permission_confirmed") is not True
+        or account_state.get("live_trading_enabled") is not False
     ):
         raise M1CandidateBuildError("DEMO account identity and trade permissions must be confirmed.")
 
