@@ -21,6 +21,8 @@ def calculate_completed_m1_atr(candles, *, period=14):
         raise M1CandidateBuildError("ATR period must be between 2 and 100.")
     if not isinstance(candles, (list, tuple)) or len(candles) < period + 1:
         raise M1CandidateBuildError("Not enough completed M1 candles for ATR.")
+    if any(not isinstance(row, dict) for row in candles):
+        raise M1CandidateBuildError("Completed M1 candle rows must be objects.")
     ordered = sorted(candles, key=lambda row: row.get("timestamp", 0))
     selected = ordered[-(period + 1):]
     previous_timestamp = None
