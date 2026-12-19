@@ -831,26 +831,36 @@ class CTraderPersistentM1Session:
             allowed_symbol_ids = {
                 item["symbol_id"] for item in self._symbol_ids.values()
             }
+            stop_distance = getattr(request, "relativeStopLoss", 0)
+            target_distance = getattr(request, "relativeTakeProfit", 0)
+            order_type = getattr(request, "orderType", None)
+            trade_side = getattr(request, "tradeSide", None)
+            volume = getattr(request, "volume", None)
             if (
-                symbol_id not in allowed_symbol_ids
-                or getattr(request, "orderType", None) != 1
-                or getattr(request, "tradeSide", None) not in (1, 2)
-                or not isinstance(getattr(request, "volume", None), int)
-                or request.volume <= 0
-                or getattr(request, "relativeStopLoss", 0) <= 0
-                or getattr(request, "relativeTakeProfit", 0) <= 0
+                isinstance(symbol_id, bool) or symbol_id not in allowed_symbol_ids
+                or isinstance(order_type, bool) or order_type != 1
+                or isinstance(trade_side, bool) or trade_side not in (1, 2)
+                or isinstance(volume, bool) or not isinstance(volume, int) or volume <= 0
+                or isinstance(stop_distance, bool) or not isinstance(stop_distance, int) or stop_distance <= 0
+                or isinstance(target_distance, bool) or not isinstance(target_distance, int)
+                or target_distance < stop_distance * 2
+                or getattr(request, "ctidTraderAccountId", None) != self._account_id
                 or getattr(request, "label", "") != "ForexSignalEngine-DEMO"
-                or not getattr(request, "clientOrderId", "")
+                or not isinstance(getattr(request, "clientOrderId", None), str)
+                or not getattr(request, "clientOrderId", "").strip()
             ):
                 raise CTraderAuthError("DEMO market order must be a configured-symbol, labelled, protected order.")
         elif request_kind == "close_position":
+            position_id = getattr(request, "positionId", 0)
+            volume = getattr(request, "volume", 0)
             if (
-                getattr(request, "positionId", 0) <= 0
-                or getattr(request, "volume", 0) <= 0
+                isinstance(position_id, bool) or not isinstance(position_id, int) or position_id <= 0
+                or isinstance(volume, bool) or not isinstance(volume, int) or volume <= 0
             ):
                 raise CTraderAuthError("DEMO position close requires a positive position ID and volume.")
         elif request_kind == "cancel_order":
-            if getattr(request, "orderId", 0) <= 0:
+            order_id = getattr(request, "orderId", 0)
+            if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
                 raise CTraderAuthError("DEMO order cancellation requires a positive order ID.")
 
         return self.submit_request(
