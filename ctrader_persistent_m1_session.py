@@ -325,6 +325,53 @@ class CTraderPersistentM1Session:
             len(self.symbols),
         )
 
+    def accounts_snapshot(self):
+        """Return the single broker-confirmed DEMO account for protected reads."""
+        if self._stage != "streaming" or self._account_id is None:
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        return {
+            "mode": "DEMO",
+            "accounts": [{
+                "ctidTraderAccountId": self._account_id,
+                "isLive": False,
+                "classification_confirmed": True,
+            }],
+            "account_count": 1,
+            "permission_scope": None,
+            "trade_permission_confirmed": None,
+            "live_trading_enabled": False,
+            "orders_submitted": False,
+            "source": "persistent_demo_session",
+        }
+
+    def symbols_snapshot(self, *, account_id):
+        """Return broker symbol IDs already discovered on the persistent socket."""
+        if self._stage != "streaming" or self._account_id is None:
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if isinstance(account_id, bool) or account_id != self._account_id:
+            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        found = [
+            {
+                "symbol_id": self._symbol_ids[symbol]["symbol_id"],
+                "symbol_name": self._symbol_ids[symbol]["symbol_name"],
+            }
+            for symbol in self.symbols
+        ]
+        found_names = {_normalise_symbol(item["symbol_name"]) for item in found}
+        missing = [symbol for symbol in WATCH_SYMBOLS if symbol not in found_names]
+        return {
+            "mode": "DEMO",
+            "account_id": self._account_id,
+            "account_classification_confirmed": True,
+            "read_only": True,
+            "orders_submitted": False,
+            "market_prices_available": False,
+            "available_symbol_count": len(found),
+            "major_pairs_found": found,
+            "major_pairs_found_count": len(found),
+            "major_pairs_missing": missing,
+        }
+
     def spot_snapshot(self, *, account_id, symbols=None, max_quote_age_seconds=10.0):
         """Return the current read-only spot cache without opening another socket."""
         if self._stage != "streaming" or self._adapter is None:
