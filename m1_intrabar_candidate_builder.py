@@ -129,12 +129,22 @@ def build_m1_intrabar_demo_candidate(
             raise ValueError("invalid contract precision")
         digits = raw_digits
         pip_position = raw_pip_position
-        pip_size = float(decision["pip_size"])
-        candle_timestamp = int(decision["candle_timestamp"])
+        raw_pip_size = decision["pip_size"]
+        raw_candle_timestamp = decision["candle_timestamp"]
+        if (
+            isinstance(raw_pip_size, bool)
+            or not isinstance(raw_pip_size, (int, float))
+            or isinstance(raw_candle_timestamp, bool)
+            or not isinstance(raw_candle_timestamp, int)
+        ):
+            raise ValueError("invalid M1 pip size or candle timestamp")
+        pip_size = float(raw_pip_size)
+        candle_timestamp = raw_candle_timestamp
         if (
             not isinstance(current_candle, dict)
             or current_candle.get("symbol") != symbol
             or isinstance(current_candle.get("timestamp"), bool)
+            or not isinstance(current_candle.get("timestamp"), int)
             or current_candle.get("timestamp") != candle_timestamp
             or current_candle.get("complete") is not False
         ):
