@@ -110,6 +110,7 @@ def test_supervisor_ignores_callbacks_from_old_connection_generation():
     supervisor.disconnected("lost", generation=old_generation)
     scheduled[-1]()
     new_generation = generations[-1]
-    assert new_generation == old_generation
-    assert supervisor.stop() is True
+    assert new_generation != old_generation
     assert supervisor.connected(generation=old_generation) is False
+    assert supervisor.connected(generation=new_generation) is True
+    assert supervisor.stop() is True
