@@ -345,6 +345,11 @@ def test_atr_rejects_missing_or_incomplete_m1_bars():
     with pytest.raises(builder.M1CandidateBuildError, match="missing M1"):
         calculate_completed_m1_atr(candles, period=3)
 
-    candles[-1] = {**candles[-1], "complete": False}
+    contiguous = [
+        {"timestamp": 1000, "high": 1.101, "low": 1.099, "close": 1.100, "complete": True},
+        {"timestamp": 1060, "high": 1.102, "low": 1.099, "close": 1.101, "complete": True},
+        {"timestamp": 1120, "high": 1.103, "low": 1.100, "close": 1.102, "complete": True},
+        {"timestamp": 1180, "high": 1.104, "low": 1.101, "close": 1.103, "complete": False},
+    ]
     with pytest.raises(builder.M1CandidateBuildError, match="completed"):
-        calculate_completed_m1_atr(candles, period=3)
+        calculate_completed_m1_atr(contiguous, period=3)
