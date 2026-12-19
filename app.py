@@ -47,6 +47,7 @@ from daily_profit_objective import evaluate_daily_profit_objective
 from m1_intrabar_observations import (
     ensure_intrabar_observation_schema, record_intrabar_candidate,
     ensure_intrabar_candle_schema, record_intrabar_candle,
+    measure_intrabar_outcomes_for_candle,
 )
 from ctrader_persistent_m1_session import CTraderPersistentM1Session
 
@@ -86,7 +87,25 @@ def _persist_m1_intrabar_candidate(decision, account_id):
 
 def _persist_m1_intrabar_candle(candle, account_id):
     with _connect() as conn:
-        return record_intrabar_candle(conn, account_id=account_id, candle=candle)
+        inserted = record_intrabar_candle(
+            conn, account_id=account_id, candle=candle
+        )
+    # Outcome analytics run after the bar commit so a measurement problem
+    # cannot roll back the raw market observation.
+    try:
+        with _connect() as conn:
+            measure_intrabar_outcomes_for_candle(
+                conn,
+                account_id=account_id,
+                symbol=candle["symbol"],
+                candle_timestamp=candle["timestamp"],
+            )
+    except Exception as exc:
+        logger.warning(
+            "M1 outcome measurement deferred; error_type=%s",
+            type(exc).__name__,
+        )
+    return inserted
 
 
 def _verify_persistent_demo_intent(account_id, request) -> bool:
