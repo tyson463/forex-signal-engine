@@ -86,16 +86,14 @@ class CTraderRequestDispatcher:
             if callable(add_errback):
                 add_errback(lambda failure: self._send_failed(item, failure))
         except Exception as exc:
-            self._finish_locked(item, error=CTraderSessionError(
+            self._abort_locked(
                 "cTrader request transport failed: " + type(exc).__name__
-            ))
+            )
 
     def _send_failed(self, item, _failure):
         with self._lock:
             if self._pending is item:
-                self._finish_locked(item, error=CTraderSessionError(
-                    "cTrader request transport failed"
-                ))
+                self._abort_locked("cTrader request transport failed")
 
     @staticmethod
     def _account_id(response):
@@ -149,9 +147,10 @@ class CTraderRequestDispatcher:
         now = self._monotonic()
         with self._lock:
             if self._pending is not None and now >= self._pending["deadline"]:
-                self._finish_locked(self._pending, error=CTraderSessionError(
-                    "cTrader request timed out"
-                ))
+                # Responses have no dispatcher request ID. A late response
+                # must not be mistaken for the next FIFO request.
+                self._abort_locked("cTrader request timed out; session must reconnect")
+                return
             while self._queue and now >= self._queue[0]["deadline"]:
                 item = self._queue.popleft()
                 if not item["future"].done():
@@ -173,6 +172,20 @@ class CTraderRequestDispatcher:
             for item in items:
                 if not item["future"].done():
                     item["future"].set_exception(CTraderSessionError(reason))
+
+    def _abort_locked(self, reason):
+        """Poison the dispatcher when transport ordering can no longer be trusted."""
+        self._closed = True
+        items = list(self._queue)
+        self._queue.clear()
+        if self._pending is not None:
+            items.insert(0, self._pending)
+            self._pending = None
+        error = CTraderSessionError(reason)
+        for item in items:
+            future = item["future"]
+            if not future.done():
+                future.set_exception(error)
 
     def _finish_locked(self, item, *, value=None, error=None):
         if self._pending is not item:
