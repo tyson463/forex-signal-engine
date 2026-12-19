@@ -31,6 +31,7 @@ from ctrader_session import (
     build_symbols_list_request,
 )
 from m1_intrabar_stream import M1IntrabarStream
+from ctrader_trendbars import build_trendbars_request, decode_trendbars
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +140,7 @@ class CTraderPersistentM1Session:
             ProtoOASubscribeSpotsRes,
             ProtoOASymbolByIdRes,
             ProtoOASymbolsListRes,
+            ProtoOAGetTrendbarsRes,
         )
         self._client_factory = self._client_factory or (
             lambda: Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
@@ -152,6 +154,7 @@ class CTraderPersistentM1Session:
             "subscribe": ProtoOASubscribeSpotsRes,
             "error": ProtoOAErrorRes,
             "spot": ProtoOASpotEvent,
+            "trendbars": ProtoOAGetTrendbarsRes,
         }
         self._protobuf = Protobuf
         self._request_types = types
@@ -434,6 +437,58 @@ class CTraderPersistentM1Session:
             "market_prices_available": any(row["status"] == "available" for row in rows),
             "complete": all(row["status"] == "available" for row in rows),
             "prices": rows,
+        }
+
+    def historical_candles(
+        self, *, account_id, symbol, period, count=250, timeout=20.0,
+    ):
+        """Fetch completed candles through the already-authenticated stream socket."""
+        from ctrader_auth import CTraderAuthError
+
+        if self._stage != "streaming" or self._adapter is None:
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if isinstance(account_id, bool) or account_id != self._account_id:
+            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        selected = str(symbol or "").strip().upper()
+        if selected not in self.symbols:
+            raise CTraderAuthError("Historical symbol is outside the persistent DEMO watchlist.")
+        if period not in {"M1", "M5", "M15", "H1", "H4"}:
+            raise CTraderAuthError("Unsupported cTrader candle period.")
+        if isinstance(count, bool) or not isinstance(count, int) or not 200 <= count <= 500:
+            raise CTraderAuthError("Candle count must be between 200 and 500.")
+        request = build_trendbars_request(
+            self._account_id, self._symbol_ids[selected]["symbol_id"],
+            period, count=count,
+        )
+        response_future = self.submit_request(
+            request,
+            expected_payload_type=self._request_types["trendbars"]().payloadType,
+            timeout=timeout,
+            account_id=self._account_id,
+        )
+        response = response_future.result(timeout=timeout + 5)
+        if getattr(response, "ctidTraderAccountId", None) != self._account_id:
+            raise CTraderAuthError("Historical response belongs to a different DEMO account.")
+        if getattr(response, "period", None) != request.period:
+            raise CTraderAuthError("Historical response timeframe did not match the request.")
+        symbol_id = self._symbol_ids[selected]["symbol_id"]
+        digits = self._metadata[symbol_id]["digits"]
+        candles = decode_trendbars(response, digits=digits, period=period)
+        return {
+            "mode": "DEMO",
+            "account_id": self._account_id,
+            "account_classification_confirmed": True,
+            "read_only": True,
+            "orders_submitted": False,
+            "symbol": selected,
+            "symbol_id": symbol_id,
+            "digits": digits,
+            "timeframe": period,
+            "requested_count": count,
+            "returned_count": len(candles),
+            "has_more": bool(getattr(response, "hasMore", False)),
+            "candles": candles,
+            "source": "persistent_demo_session",
         }
 
     def submit_request(
