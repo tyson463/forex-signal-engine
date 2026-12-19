@@ -30,6 +30,7 @@ from ctrader_session import (
     build_demo_reconcile_request,
     build_demo_trader_request,
     build_asset_list_request,
+    build_conversion_symbols_request,
     build_subscribe_spots_request,
     build_symbols_by_id_request,
     build_symbols_list_request,
@@ -149,6 +150,7 @@ class CTraderPersistentM1Session:
             ProtoOAReconcileRes,
             ProtoOAGetPositionUnrealizedPnLRes,
             ProtoOAAssetListRes,
+            ProtoOASymbolsForConversionRes,
         )
         self._client_factory = self._client_factory or (
             lambda: Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
@@ -165,6 +167,7 @@ class CTraderPersistentM1Session:
             "reconcile": ProtoOAReconcileRes,
             "pnl": ProtoOAGetPositionUnrealizedPnLRes,
             "assets": ProtoOAAssetListRes,
+            "conversion_chain": ProtoOASymbolsForConversionRes,
             "error": ProtoOAErrorRes,
             "spot": ProtoOASpotEvent,
         }
@@ -463,7 +466,111 @@ class CTraderPersistentM1Session:
             "prices": rows,
         }
 
-    def account_state_snapshot(self, *, account_id, timeout=20.0):
+    def conversion_quotes(
+        self, *, account_id, source_asset_id, deposit_asset_id, timeout=120.0,
+    ):
+        """Resolve and price a broker conversion chain using the live spot cache."""
+        from ctrader_auth import CTraderAuthError
+        from conversion_chain import validate_conversion_chain
+        from currency_conversion import ConversionQuote, conversion_rate
+
+        if self._stage != "streaming":
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if isinstance(account_id, bool) or account_id != self._account_id:
+            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        for value in (source_asset_id, deposit_asset_id):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise CTraderAuthError("Conversion asset IDs must be positive integers.")
+        if source_asset_id == deposit_asset_id:
+            return {
+                "mode": "DEMO", "account_id": self._account_id,
+                "source_asset_id": source_asset_id,
+                "deposit_asset_id": deposit_asset_id,
+                "conversion_rate": 1.0, "quotes": [], "same_currency": True,
+                "source": "persistent_demo_session",
+            }
+        future = self.submit_request(
+            build_conversion_symbols_request(
+                self._account_id, source_asset_id, deposit_asset_id
+            ),
+            expected_payload_type=self._request_types["conversion_chain"]().payloadType,
+            timeout=timeout,
+            account_id=self._account_id,
+        )
+        response = future.result(timeout=timeout + 5)
+        chain = validate_conversion_chain(
+            response.symbol,
+            first_asset_id=source_asset_id,
+            last_asset_id=deposit_asset_id,
+        )
+        symbol_by_id = {
+            item["symbol_id"]: symbol for symbol, item in self._symbol_ids.items()
+        }
+        if any(item["symbol_id"] not in symbol_by_id for item in chain):
+            raise CTraderAuthError(
+                "Broker conversion chain requires a symbol outside the persistent DEMO watchlist."
+            )
+        symbols = tuple(symbol_by_id[item["symbol_id"]] for item in chain)
+        snapshot = self.spot_snapshot(
+            account_id=self._account_id,
+            symbols=symbols,
+            max_quote_age_seconds=10.0,
+        )
+        quotes_by_symbol = {item["symbol"]: item for item in snapshot["prices"]}
+        rows = []
+        rate_quotes = []
+        for item, symbol in zip(chain, symbols):
+            quote = quotes_by_symbol[symbol]
+            if quote["status"] != "available":
+                raise CTraderAuthError("A conversion-chain quote is unavailable or locally stale.")
+            bid_age = quote["bid_broker_age_seconds"]
+            ask_age = quote["ask_broker_age_seconds"]
+            if (
+                bid_age is None or ask_age is None
+                or bid_age < 0 or ask_age < 0
+                or bid_age > 30 or ask_age > 30
+            ):
+                raise CTraderAuthError("A conversion-chain broker quote is stale or future-dated.")
+            age = max(bid_age, ask_age)
+            rows.append({
+                **item,
+                "symbol": symbol,
+                "digits": quote["digits"],
+                "bid": quote["bid"],
+                "ask": quote["ask"],
+                "bid_timestamp": quote["bid_timestamp"],
+                "ask_timestamp": quote["ask_timestamp"],
+                "bid_age_seconds": bid_age,
+                "ask_age_seconds": ask_age,
+                "age_seconds": age,
+            })
+            rate_quotes.append(ConversionQuote(
+                symbol_id=item["symbol_id"],
+                base_asset_id=item["base_asset_id"],
+                quote_asset_id=item["quote_asset_id"],
+                bid=quote["bid"],
+                ask=quote["ask"],
+                age_seconds=age,
+            ))
+        rate = conversion_rate(
+            source_asset_id=source_asset_id,
+            target_asset_id=deposit_asset_id,
+            quotes=rate_quotes,
+            max_quote_age_seconds=30.0,
+        )
+        return {
+            "mode": "DEMO",
+            "account_id": self._account_id,
+            "source_asset_id": source_asset_id,
+            "deposit_asset_id": deposit_asset_id,
+            "conversion_rate": rate,
+            "retrieved_at": datetime.now(timezone.utc).isoformat(),
+            "same_currency": False,
+            "quotes": rows,
+            "source": "persistent_demo_session",
+        }
+
+    def account_state_snapshot(self, *, account_id, timeout=120.0):
         """Fetch balance, equity, open positions and PnL on the persistent socket."""
         from ctrader_auth import CTraderAuthError
         from ctrader_account_state import summarise_account_state
