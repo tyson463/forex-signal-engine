@@ -185,3 +185,33 @@ def test_dispatcher_timeout_poison_session_to_prevent_late_response_misrouting()
     assert sent == ["one"]
     # A delayed response from request one is not allowed to complete request two.
     assert dispatcher.handle_message(Message(10), lambda _: Response(123)) is False
+
+
+def test_dispatcher_poisoned_when_spot_consumer_raises():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+        on_spot_event=lambda _event: (_ for _ in ()).throw(RuntimeError("consumer failed")),
+    )
+    pending = dispatcher.submit("one", expected_payload_type=10, account_id=123)
+    assert dispatcher.handle_message(Message(77), lambda _: "tick") is True
+    assert dispatcher.closed is True
+    with pytest.raises(CTraderSessionError, match="consumer failed"):
+        pending.result()
+
+
+def test_dispatcher_requires_validator_to_return_exact_true():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    future = dispatcher.submit(
+        "application-auth",
+        expected_payload_type=10,
+        validate_response=lambda _response: None,
+    )
+    assert dispatcher.handle_message(Message(10), lambda _: object()) is True
+    with pytest.raises(CTraderSessionError, match="validation"):
+        future.result()
