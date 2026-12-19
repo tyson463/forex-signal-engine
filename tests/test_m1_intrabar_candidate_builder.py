@@ -32,6 +32,9 @@ def fixture_inputs(now=1205.0):
     quote = {
         "mode": "DEMO",
         "account_id": 123,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "live_trading_enabled": False,
         "prices": [{
             "symbol": "EURUSD",
             "status": "available",
@@ -45,6 +48,10 @@ def fixture_inputs(now=1205.0):
     contract = {
         "mode": "DEMO",
         "account_id": 123,
+        "account_classification_confirmed": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "live_trading_enabled": False,
         "contract": {
             "symbol_name": "EURUSD",
             "digits": 5,
@@ -55,6 +62,9 @@ def fixture_inputs(now=1205.0):
     conversion = {
         "mode": "DEMO",
         "account_id": 123,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "live_trading_enabled": False,
         "source_asset_id": 2,
         "deposit_asset_id": 3,
         "conversion_rate": 1.0,
