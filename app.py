@@ -249,45 +249,47 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
     if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
         raise HTTPException(status_code=403, detail="M1 scanner refuses non-DEMO or live-enabled configuration.")
     try:
-        with _connect() as conn:
-            row = conn.execute("""
-                SELECT access_token_enc, refresh_token_enc, expires_at
-                FROM ctrader_credentials WHERE id = 1
-            """).fetchone()
-        if not row:
-            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
-        access_enc, refresh_enc, expires_at = row
-        cipher = _cipher()
-        access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
-        refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
-        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-        if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
-            tokens = refresh_access_token(
-                client_id=_required("CTRADER_CLIENT_ID"),
-                client_secret=_required("CTRADER_CLIENT_SECRET"),
-                refresh_token=refresh_token,
-            )
-            access_token, refresh_token = tokens.access_token, tokens.refresh_token
-            expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+        if _PERSISTENT_M1_SESSION is not None:
+            # The persistent session owns OAuth refresh and the only DEMO socket.
+            # Do not rotate the refresh token a second time from a scan request.
+            account_result = _PERSISTENT_M1_SESSION.accounts_snapshot()
+            client_id = client_secret = access_token = None
+        else:
             with _connect() as conn:
-                conn.execute("""
-                    UPDATE ctrader_credentials
-                    SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
-                        expires_at=%s, updated_at=NOW()
-                    WHERE id=1
-                """, (cipher.encrypt(access_token.encode()).decode(),
-                      cipher.encrypt(refresh_token.encode()).decode(),
-                      tokens.token_type, expiry))
-        client_id = _required("CTRADER_CLIENT_ID")
-        client_secret = _required("CTRADER_CLIENT_SECRET")
-        account_result = (
-            _PERSISTENT_M1_SESSION.accounts_snapshot()
-            if _PERSISTENT_M1_SESSION is not None
-            else discover_authorized_accounts(
+                row = conn.execute("""
+                    SELECT access_token_enc, refresh_token_enc, expires_at
+                    FROM ctrader_credentials WHERE id = 1
+                """).fetchone()
+            if not row:
+                raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+            access_enc, refresh_enc, expires_at = row
+            cipher = _cipher()
+            access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
+            refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
+            expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
+                tokens = refresh_access_token(
+                    client_id=_required("CTRADER_CLIENT_ID"),
+                    client_secret=_required("CTRADER_CLIENT_SECRET"),
+                    refresh_token=refresh_token,
+                )
+                access_token = tokens.access_token
+                expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+                with _connect() as conn:
+                    conn.execute("""
+                        UPDATE ctrader_credentials
+                        SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
+                            expires_at=%s, updated_at=NOW()
+                        WHERE id=1
+                    """, (cipher.encrypt(tokens.access_token.encode()).decode(),
+                          cipher.encrypt(tokens.refresh_token.encode()).decode(),
+                          tokens.token_type, expiry))
+            client_id = _required("CTRADER_CLIENT_ID")
+            client_secret = _required("CTRADER_CLIENT_SECRET")
+            account_result = discover_authorized_accounts(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, timeout=25,
             )
-        )
         accounts = account_result.get("accounts", [])
         demo = [a for a in accounts if a.get("isLive") is False
                 and a.get("classification_confirmed") is True
