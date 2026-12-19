@@ -1,0 +1,169 @@
+"""Single-flight cTrader request dispatcher for a persistent DEMO connection.
+
+Spot events are delivered immediately while ordinary request/response work is
+serialized. The transport owns socket lifecycle and calls handle_message from
+its protobuf callback. This module never creates a client or submits orders.
+"""
+from __future__ import annotations
+
+from collections import deque
+from concurrent.futures import Future
+import threading
+import time
+
+
+class CTraderSessionError(RuntimeError):
+    """A persistent cTrader session could not safely complete a request."""
+
+
+class CTraderRequestDispatcher:
+    """Multiplex unsolicited spot events with FIFO, single-flight API requests.
+
+    cTrader responses are matched by expected payload type and account ID.
+    Only one ordinary request is in flight because the Open API response
+    messages do not provide a universally reliable request correlation key.
+    """
+
+    def __init__(self, *, send, error_payload_type, spot_event_payload_type,
+                 on_spot_event=None, monotonic=time.monotonic):
+        if not callable(send):
+            raise ValueError("send callback is required")
+        self._send = send
+        self._error_type = error_payload_type
+        self._spot_type = spot_event_payload_type
+        self._on_spot_event = on_spot_event
+        self._monotonic = monotonic
+        self._lock = threading.RLock()
+        self._queue = deque()
+        self._pending = None
+        self._closed = False
+
+    @property
+    def pending_count(self):
+        with self._lock:
+            return len(self._queue) + (1 if self._pending else 0)
+
+    @property
+    def closed(self):
+        with self._lock:
+            return self._closed
+
+    def submit(self, request, *, expected_payload_type, account_id, timeout=15.0):
+        if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+            raise ValueError("a positive authenticated DEMO account ID is required")
+        if expected_payload_type is None or timeout <= 0 or timeout > 120:
+            raise ValueError("valid response type and timeout are required")
+        future = Future()
+        item = {
+            "request": request,
+            "expected": expected_payload_type,
+            "account_id": account_id,
+            "deadline": self._monotonic() + float(timeout),
+            "future": future,
+        }
+        with self._lock:
+            if self._closed:
+                future.set_exception(CTraderSessionError("cTrader session is closed"))
+                return future
+            self._queue.append(item)
+            self._pump_locked()
+        return future
+
+    def _pump_locked(self):
+        if self._closed or self._pending is not None or not self._queue:
+            return
+        item = self._queue.popleft()
+        self._pending = item
+        try:
+            deferred = self._send(item["request"])
+            add_errback = getattr(deferred, "addErrback", None)
+            if callable(add_errback):
+                add_errback(lambda failure: self._send_failed(item, failure))
+        except Exception as exc:
+            self._finish_locked(item, error=CTraderSessionError(
+                "cTrader request transport failed: " + type(exc).__name__
+            ))
+
+    def _send_failed(self, item, _failure):
+        with self._lock:
+            if self._pending is item:
+                self._finish_locked(item, error=CTraderSessionError(
+                    "cTrader request transport failed"
+                ))
+
+    @staticmethod
+    def _account_id(response):
+        value = getattr(response, "ctidTraderAccountId", None)
+        try:
+            return int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def handle_message(self, message, extract):
+        """Route a protobuf message; return True when this dispatcher consumed it."""
+        payload_type = getattr(message, "payloadType", None)
+        if payload_type == self._spot_type:
+            if self._on_spot_event is not None:
+                self._on_spot_event(extract(message))
+            return True
+        with self._lock:
+            item = self._pending
+            if item is None:
+                return False
+            if payload_type == self._error_type:
+                self._finish_locked(item, error=CTraderSessionError(
+                    "cTrader rejected the pending DEMO request"
+                ))
+                return True
+            if payload_type != item["expected"]:
+                return False
+            response = extract(message)
+            if self._account_id(response) != item["account_id"]:
+                self._finish_locked(item, error=CTraderSessionError(
+                    "cTrader response account did not match the authenticated DEMO account"
+                ))
+                return True
+            self._finish_locked(item, value=response)
+            return True
+
+    def expire(self):
+        """Fail expired requests and advance the FIFO queue; call periodically."""
+        now = self._monotonic()
+        with self._lock:
+            if self._pending is not None and now >= self._pending["deadline"]:
+                self._finish_locked(self._pending, error=CTraderSessionError(
+                    "cTrader request timed out"
+                ))
+            while self._queue and now >= self._queue[0]["deadline"]:
+                item = self._queue.popleft()
+                if not item["future"].done():
+                    item["future"].set_exception(CTraderSessionError(
+                        "cTrader queued request timed out"
+                    ))
+            self._pump_locked()
+
+    def close(self, reason="cTrader session closed"):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            items = list(self._queue)
+            self._queue.clear()
+            if self._pending is not None:
+                items.append(self._pending)
+                self._pending = None
+            for item in items:
+                if not item["future"].done():
+                    item["future"].set_exception(CTraderSessionError(reason))
+
+    def _finish_locked(self, item, *, value=None, error=None):
+        if self._pending is not item:
+            return
+        self._pending = None
+        future = item["future"]
+        if not future.done():
+            if error is not None:
+                future.set_exception(error)
+            else:
+                future.set_result(value)
+        self._pump_locked()
