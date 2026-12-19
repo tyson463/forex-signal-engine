@@ -119,6 +119,7 @@ class CTraderPersistentM1Session:
         self._last_tick_at = None
         self._tick_count = 0
         self._candidate_count = 0
+        self._candle_count = 0
         self._last_error = None
         self._candidate_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="m1-candidate-store"
@@ -368,7 +369,10 @@ class CTraderPersistentM1Session:
             }
             for symbol in self.symbols
         }
-        stream = M1IntrabarStream(pip_sizes=self.pip_sizes)
+        stream = M1IntrabarStream(
+            pip_sizes=self.pip_sizes,
+            on_candle_close=self._record_candle,
+        )
         self._adapter = CTraderIntrabarAdapter(
             account_id=self._account_id,
             symbols=adapter_symbols,
@@ -1030,6 +1034,22 @@ class CTraderPersistentM1Session:
         self._tick_count += 1
         self._adapter.handle_event(event, received_at=self._last_tick_at)
 
+    def _record_candle(self, candle):
+        if self._stopping:
+            return
+        self._candle_count += 1
+        if self.on_candle is not None:
+            self._candidate_executor.submit(self._store_candle, dict(candle))
+
+    def _store_candle(self, candle):
+        try:
+            self.on_candle(candle, self._account_id)
+        except Exception as exc:
+            logger.error(
+                "M1 DEMO candle persistence failed; error_type=%s",
+                type(exc).__name__,
+            )
+
     def _record_candidate(self, decision):
         self._candidate_count += 1
         if self.on_candidate is not None:
@@ -1124,6 +1144,7 @@ class CTraderPersistentM1Session:
             "last_tick_age_seconds": age,
             "tick_count": self._tick_count,
             "candidate_count": self._candidate_count,
+            "completed_candle_count": self._candle_count,
             "pending_request_count": (
                 self._dispatcher.pending_count if self._dispatcher is not None else 0
             ),
