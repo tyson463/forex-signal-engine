@@ -144,7 +144,7 @@ class CTraderRequestDispatcher:
                 return False
             message_id = getattr(message, "clientMsgId", None)
             if self._require_client_msg_id:
-                if message_id is None:
+                if not message_id:
                     if payload_type == self._error_type or payload_type in item["error_payload_types"]:
                         self._abort_locked(
                             "uncorrelated cTrader error event; execution outcome requires reconciliation"
