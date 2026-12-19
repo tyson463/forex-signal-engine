@@ -80,6 +80,56 @@ def _persist_m1_intrabar_candidate(decision, account_id):
         return record_intrabar_candidate(conn, account_id=account_id, decision=decision)
 
 
+def _verify_persistent_demo_intent(account_id, request) -> bool:
+    """Fail-closed verification that the exact order/close intent is durably SENT."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        return False
+    client_order_id = getattr(request, "clientOrderId", "")
+    if isinstance(client_order_id, str) and client_order_id.strip():
+        side_value = getattr(request, "tradeSide", None)
+        side = "BUY" if side_value == 1 else "SELL" if side_value == 2 else None
+        if side is None:
+            return False
+        try:
+            fingerprint = order_fingerprint(
+                account_id=account_id,
+                symbol_id=int(request.symbolId),
+                side=side,
+                volume=int(request.volume),
+                relative_stop_loss=int(request.relativeStopLoss),
+                relative_take_profit=int(request.relativeTakeProfit),
+                client_order_id=client_order_id,
+            )
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return False
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT state, request_fingerprint
+                FROM demo_order_intents
+                WHERE account_id=%s AND client_order_id=%s
+            """, (account_id, client_order_id)).fetchone()
+        return bool(row and row[0] == "SENT" and row[1] == fingerprint)
+
+    position_id = getattr(request, "positionId", 0)
+    if isinstance(position_id, int) and not isinstance(position_id, bool) and position_id > 0:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT state FROM profit_exit_intents
+                WHERE account_id=%s AND position_id=%s
+            """, (account_id, position_id)).fetchone()
+        return bool(row and row[0] == "SENT")
+
+    order_id = getattr(request, "orderId", 0)
+    if isinstance(order_id, int) and not isinstance(order_id, bool) and order_id > 0:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT state FROM demo_order_intents
+                WHERE account_id=%s AND order_id=%s
+            """, (account_id, order_id)).fetchone()
+        return bool(row and row[0] in {"SENT", "ACCEPTED", "PARTIAL"})
+    return False
+
+
 def _get_persistent_ctrader_access_token() -> str:
     """Load and refresh the encrypted OAuth token for each stream connection."""
     with _connect() as conn:
@@ -137,6 +187,7 @@ def _start_persistent_m1_stream_if_enabled() -> None:
             client_secret=_required("CTRADER_CLIENT_SECRET"),
             access_token="",
             access_token_provider=_get_persistent_ctrader_access_token,
+            intent_verifier=_verify_persistent_demo_intent,
             on_candidate=_persist_m1_intrabar_candidate,
         )
         if session.start():
