@@ -392,7 +392,7 @@ class CTraderPersistentM1Session:
         from concurrent.futures import Future
 
         result = Future()
-        if timeout <= 0 or timeout > 120 or expected_payload_type is None:
+        if timeout <= 0 or timeout > 20 or expected_payload_type is None:
             result.set_exception(ValueError("valid response type and timeout are required"))
             return result
 
