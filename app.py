@@ -930,26 +930,68 @@ def ctrader_demo_candidate(
     """Run a read-only DEMO data/risk pipeline and return a sized candidate, never an order."""
     _require_start_key(x_start_key)
     try:
-        with _connect() as conn:
-            row = conn.execute("""
-                SELECT access_token_enc, expires_at
-                FROM ctrader_credentials
-                WHERE id = 1
-            """).fetchone()
-        if not row:
-            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
-        access_enc, expires_at = row
-        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-        if expiry <= datetime.now(timezone.utc):
-            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
-        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
-        common = {
-            "client_id": _required("CTRADER_CLIENT_ID"),
-            "client_secret": _required("CTRADER_CLIENT_SECRET"),
-            "access_token": access_token,
-            "account_id": account_id,
-        }
-        account_before = fetch_demo_account_state(**common)
+        if _PERSISTENT_M1_SESSION is not None:
+            # All reads use the authenticated socket/cache; do not rotate OAuth here.
+            account_provider = lambda: _PERSISTENT_M1_SESSION.account_state_snapshot(
+                account_id=account_id
+            )
+            history_provider = lambda start_ms, end_ms: _PERSISTENT_M1_SESSION.daily_history(
+                account_id=account_id,
+                from_timestamp=start_ms,
+                to_timestamp=end_ms,
+            )
+            contract_provider = lambda: _PERSISTENT_M1_SESSION.contract_snapshot(
+                account_id=account_id, symbol=symbol
+            )
+            candle_provider = lambda timeframe: _PERSISTENT_M1_SESSION.historical_candles(
+                account_id=account_id, symbol=symbol,
+                period=timeframe, count=250, timeout=120,
+            )
+            spot_provider = lambda: _PERSISTENT_M1_SESSION.spot_snapshot(
+                account_id=account_id, symbols=(symbol,)
+            )
+            conversion_provider = lambda source_id, deposit_id: _PERSISTENT_M1_SESSION.conversion_quotes(
+                account_id=account_id,
+                source_asset_id=source_id,
+                deposit_asset_id=deposit_id,
+            )
+        else:
+            with _connect() as conn:
+                row = conn.execute("""
+                    SELECT access_token_enc, expires_at
+                    FROM ctrader_credentials
+                    WHERE id = 1
+                """).fetchone()
+            if not row:
+                raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+            access_enc, expires_at = row
+            expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+            access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+            common = {
+                "client_id": _required("CTRADER_CLIENT_ID"),
+                "client_secret": _required("CTRADER_CLIENT_SECRET"),
+                "access_token": access_token,
+                "account_id": account_id,
+            }
+            account_provider = lambda: fetch_demo_account_state(**common)
+            history_provider = lambda start_ms, end_ms: fetch_demo_daily_history(
+                **common, from_timestamp=start_ms, to_timestamp=end_ms,
+            )
+            contract_provider = lambda: fetch_demo_symbol_contract(
+                **common, symbol=symbol,
+            )
+            candle_provider = lambda timeframe: fetch_demo_historical_candles(
+                **common, symbol=symbol, period=timeframe, count=250,
+            )
+            spot_provider = lambda: fetch_demo_spot_prices(
+                **common, symbols=(symbol,),
+            )
+            conversion_provider = lambda source_id, deposit_id: fetch_demo_conversion_quotes(
+                **common, source_asset_id=source_id, deposit_asset_id=deposit_id,
+            )
+        account_before = account_provider()
         if account_before.get("mode") != "DEMO" or not account_before.get("account_classification_confirmed"):
             raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
         if account_before.get("balance_version") is None:
@@ -958,10 +1000,8 @@ def ctrader_demo_candidate(
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         from_ms = int(day_start.timestamp() * 1000)
         to_ms = int(now.timestamp() * 1000)
-        history = fetch_demo_daily_history(
-            **common, from_timestamp=from_ms, to_timestamp=to_ms,
-        )
-        account_after = fetch_demo_account_state(**common)
+        history = history_provider(from_ms, to_ms)
+        account_after = account_provider()
         if (
             account_after.get("balance_version") != account_before.get("balance_version")
             or account_after.get("balance") != account_before.get("balance")
@@ -991,25 +1031,20 @@ def ctrader_demo_candidate(
             "token_trade_permission_confirmed": history.get("trade_permission_confirmed"),
             "token_permission_scope": history.get("permission_scope"),
         }
-        contract_response = fetch_demo_symbol_contract(
-            **common, symbol=symbol,
-        )
+        contract_response = contract_provider()
         feature_sets = {}
         for timeframe in ("H4", "H1", "M15"):
-            history_response = fetch_demo_historical_candles(
-                **common, symbol=symbol, period=timeframe, count=250,
-            )
+            history_response = candle_provider(timeframe)
             feature_sets[timeframe] = calculate_features(history_response["candles"])
         # Fetch executable and conversion quotes only after the slower candle
         # requests. If either quote chain is stale, retry the read-only market
         # data once; never relax the timestamp limits or reuse stale prices.
         for quote_attempt in range(2):
             try:
-                spot_snapshot = fetch_demo_spot_prices(**common, symbols=(symbol,))
-                conversion = fetch_demo_conversion_quotes(
-                    **common,
-                    source_asset_id=contract_response["contract"]["quote_asset_id"],
-                    deposit_asset_id=account_after["deposit_asset_id"],
+                spot_snapshot = spot_provider()
+                conversion = conversion_provider(
+                    contract_response["contract"]["quote_asset_id"],
+                    account_after["deposit_asset_id"],
                 )
                 candidate_now = datetime.now(timezone.utc)
                 candidate = build_demo_candidate(
