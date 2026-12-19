@@ -697,6 +697,11 @@ def ctrader_demo_account_state(
 ):
     """Return a read-only DEMO balance, equity and open-position snapshot."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.account_state_snapshot(account_id=account_id)
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream cannot serve account state yet.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
