@@ -280,10 +280,15 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
                       tokens.token_type, expiry))
         client_id = _required("CTRADER_CLIENT_ID")
         client_secret = _required("CTRADER_CLIENT_SECRET")
-        accounts = discover_authorized_accounts(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, timeout=25,
-        ).get("accounts", [])
+        account_result = (
+            _PERSISTENT_M1_SESSION.accounts_snapshot()
+            if _PERSISTENT_M1_SESSION is not None
+            else discover_authorized_accounts(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, timeout=25,
+            )
+        )
+        accounts = account_result.get("accounts", [])
         demo = [a for a in accounts if a.get("isLive") is False
                 and a.get("classification_confirmed") is True
                 and isinstance(a.get("ctidTraderAccountId"), int)]
@@ -292,12 +297,20 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
         account_id = int(demo[0]["ctidTraderAccountId"])
 
         def fetch_history(**kwargs):
+            if _PERSISTENT_M1_SESSION is not None:
+                return _PERSISTENT_M1_SESSION.historical_candles(
+                    account_id=account_id, timeout=20, **kwargs,
+                )
             return fetch_demo_historical_candles(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, timeout=25, **kwargs,
             )
 
         def fetch_quotes(**kwargs):
+            if _PERSISTENT_M1_SESSION is not None:
+                return _PERSISTENT_M1_SESSION.spot_snapshot(
+                    account_id=account_id, **kwargs,
+                )
             return fetch_demo_spot_prices(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, timeout=25, **kwargs,
@@ -308,6 +321,7 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
             and os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() != "true"
             and os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
             and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
+            and _PERSISTENT_M1_SESSION is None
             and candle_period == "M1"
             and (datetime.now(timezone.utc) + timedelta(hours=3)).weekday() < 5
             and not force_research_only
@@ -563,6 +577,16 @@ def ctrader_demo_historical_candles(
 ):
     """Return completed read-only historical candles from the verified DEMO account."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.historical_candles(
+                account_id=account_id,
+                symbol=symbol,
+                period=timeframe,
+                count=count,
+            )
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream cannot serve historical candles yet.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
