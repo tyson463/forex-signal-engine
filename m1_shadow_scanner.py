@@ -20,6 +20,17 @@ PIP_SIZES = {
 }
 
 
+def _timestamp_seconds(value):
+    """Normalise broker epoch timestamps to UTC seconds."""
+    if value is None:
+        return None
+    try:
+        timestamp = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return timestamp / 1000.0 if timestamp > 10_000_000_000 else timestamp
+
+
 def ensure_m1_shadow_schema(conn):
     conn.execute("""
         CREATE TABLE IF NOT EXISTS candle_shadow_decisions (
@@ -100,15 +111,56 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                     "reason": str(exc)[:180],
                 })
 
-    # Fetch the live quote after historical bars so the bid/ask snapshot is as fresh as possible.
+    # Refresh stale histories BEFORE requesting live quotes. A history refresh can
+    # take tens of seconds; doing it after the quote snapshot makes later symbols'
+    # otherwise-fresh quotes fail the 10-second execution freshness gate.
+    history_check_now = float(
+        now_timestamp if now_timestamp is not None
+        else datetime.now(timezone.utc).timestamp()
+    )
+    for symbol in selected:
+        history_result = histories.get(symbol)
+        if not history_result:
+            continue
+        candles = history_result.get("candles", [])
+        if len(candles) < 15 or candles[-1].get("complete") is not True:
+            continue
+        candle_stamp = _timestamp_seconds(candles[-1].get("timestamp"))
+        max_age = period_seconds * 1.5
+        if candle_stamp is None or history_check_now - candle_stamp <= max_age:
+            continue
+        try:
+            refreshed = fetch_history(
+                account_id=account_id, symbol=symbol,
+                period=candle_period, count=200,
+            )
+            refreshed_candles = refreshed.get("candles", [])
+            if len(refreshed_candles) >= 15 and refreshed_candles[-1].get("complete") is True:
+                histories[symbol] = refreshed
+            else:
+                errors.append({
+                    "symbol": symbol,
+                    "error": "stale_history_refresh_incomplete",
+                })
+        except Exception as exc:
+            errors.append({
+                "symbol": symbol,
+                "error": "stale_history_refresh_failed",
+                "reason": str(exc)[:180],
+            })
+
+    # All potentially slow history work is now complete. Take one fresh quote
+    # snapshot and one reference clock, then evaluate every symbol against that
+    # same snapshot time rather than letting the clock drift through the loop.
     quotes_result = fetch_quotes(account_id=account_id, symbols=selected)
     quote_by_symbol = {
         row.get("symbol"): row for row in quotes_result.get("prices", [])
         if row.get("status") == "available"
     }
-    # Compare broker quote timestamps with a clock sampled after quote retrieval.
-    # This prevents network/history latency from making fresh quotes look future-dated.
-    now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
+    snapshot_now = float(
+        now_timestamp if now_timestamp is not None
+        else datetime.now(timezone.utc).timestamp()
+    )
 
     evaluator = CandleShadowEvaluator(atr_period=14)
     decisions = []
@@ -132,30 +184,14 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         if candle.get("complete") is not True:
             errors.append({"symbol": symbol, "error": "latest_bar_not_completed"})
             continue
-        def seconds(value):
-            if value is None:
-                return None
-            value = float(value)
-            return value / 1000.0 if value > 10_000_000_000 else value
-
-        candle_stamp = seconds(candle.get("timestamp"))
-        max_age = period_seconds * 1.5
-        if candle_stamp is not None and now - candle_stamp > max_age:
-            try:
-                refreshed = fetch_history(account_id=account_id, symbol=symbol, period=candle_period, count=200)
-                refreshed_candles = refreshed.get("candles", [])
-                if len(refreshed_candles) >= 15 and refreshed_candles[-1].get("complete") is True:
-                    history_result, candles, candle = refreshed, refreshed_candles, refreshed_candles[-1]
-            except Exception as exc:
-                errors.append({"symbol": symbol, "error": "stale_history_refresh_failed", "reason": str(exc)[:180]})
         q = {
             "bid": quote.get("bid"), "ask": quote.get("ask"),
-            "bid_timestamp": seconds(quote.get("bid_received_at") or quote.get("bid_timestamp")),
-            "ask_timestamp": seconds(quote.get("ask_received_at") or quote.get("ask_timestamp")),
-            "broker_bid_timestamp": seconds(quote.get("bid_timestamp")),
-            "broker_ask_timestamp": seconds(quote.get("ask_timestamp")),
+            "bid_timestamp": _timestamp_seconds(quote.get("bid_received_at") or quote.get("bid_timestamp")),
+            "ask_timestamp": _timestamp_seconds(quote.get("ask_received_at") or quote.get("ask_timestamp")),
+            "broker_bid_timestamp": _timestamp_seconds(quote.get("bid_timestamp")),
+            "broker_ask_timestamp": _timestamp_seconds(quote.get("ask_timestamp")),
         }
-        evaluation_now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
+        evaluation_now = snapshot_now
         try:
             decision = evaluator.process(
                 symbol=symbol, candle=candle, history=candles, quote=q,
@@ -266,5 +302,5 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         "execution_attempts": len(execution_results),
         "orders_submitted": orders_submitted,
         "live_trading_enabled": False,
-        "scanned_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+        "scanned_at": datetime.fromtimestamp(snapshot_now, timezone.utc).isoformat(),
     }
