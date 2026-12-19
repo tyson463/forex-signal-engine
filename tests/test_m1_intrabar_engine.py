@@ -138,6 +138,11 @@ def test_entry_claim_conflict_key_ignores_strategy_version():
         "signal": "BUY",
         "symbol": "EURUSD",
         "candle_timestamp": 1200,
+        "mode": "DEMO",
+        "research_only": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "live_trading_enabled": False,
     }
     first = ClaimConnection(row=(123,))
     assert reserve_one_entry_for_candle(first, account_id=123, decision=decision)
