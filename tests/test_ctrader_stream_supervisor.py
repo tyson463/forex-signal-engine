@@ -20,7 +20,7 @@ def test_supervisor_connects_and_requires_fresh_tick_for_healthy_feed():
     attempts, states = [], []
     scheduled = []
     supervisor = CTraderStreamSupervisor(
-        connect=lambda: attempts.append("connect"),
+        connect=lambda generation: attempts.append(generation),
         schedule=lambda delay, callback: scheduled.append((delay, callback)),
         on_state=states.append,
         clock=clock,
@@ -84,7 +84,7 @@ def test_supervisor_stop_invalidates_scheduled_reconnect():
 
 def test_supervisor_health_is_explicitly_demo_and_research_only():
     supervisor = CTraderStreamSupervisor(
-        connect=lambda: None,
+        connect=lambda generation: None,
         schedule=lambda *_: None,
         clock=Clock(),
     )
@@ -96,3 +96,20 @@ def test_supervisor_health_is_explicitly_demo_and_research_only():
     assert health["research_only"] is True
     assert health["orders_submitted"] is False
     assert health["live_trading_enabled"] is False
+
+def test_supervisor_ignores_callbacks_from_old_connection_generation():
+    generations, scheduled = [], []
+    supervisor = CTraderStreamSupervisor(
+        connect=lambda generation: generations.append(generation),
+        schedule=lambda delay, callback: scheduled.append(callback),
+        clock=Clock(),
+        rng=RNG(),
+    )
+    supervisor.start()
+    old_generation = generations[-1]
+    supervisor.disconnected("lost", generation=old_generation)
+    scheduled[-1]()
+    new_generation = generations[-1]
+    assert new_generation == old_generation
+    assert supervisor.stop() is True
+    assert supervisor.connected(generation=old_generation) is False
