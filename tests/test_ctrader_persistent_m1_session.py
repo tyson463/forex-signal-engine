@@ -80,6 +80,7 @@ def fake_request_types():
         "subscribe": message_type(15),
         "error": message_type(99),
         "spot": message_type(77),
+        "trendbars": message_type(88),
     }
 
 
@@ -398,4 +399,87 @@ def test_persistent_session_rejects_queued_read_until_stream_is_authenticated():
     with pytest.raises(Exception, match="not authenticated and streaming"):
         pending.result(timeout=1)
     assert len(client.requests) == 1
+    session.stop()
+
+
+
+def test_historical_candles_are_requested_through_the_persistent_socket():
+    import threading
+    import time
+
+    client = FakeClient()
+    session = make_session(client, symbols=("EURUSD",))
+    assert session.start() is True
+
+    class Account:
+        ctidTraderAccountId = 123
+        isLive = False
+
+        @staticmethod
+        def HasField(name):
+            return name == "isLive"
+
+    class AccountList:
+        ctidTraderAccount = [Account()]
+
+    class AccountScoped:
+        ctidTraderAccountId = 123
+
+    class Symbol:
+        symbolName = "EURUSD"
+        symbolId = 1
+        digits = 5
+
+    client.emit(10, object())
+    client.emit(11, AccountList())
+    client.emit(12, AccountScoped())
+    client.emit(13, type("Symbols", (), {
+        "ctidTraderAccountId": 123, "symbol": [Symbol()]
+    })())
+    client.emit(14, type("Metadata", (), {
+        "ctidTraderAccountId": 123, "symbol": [Symbol()]
+    })())
+    client.emit(15, AccountScoped())
+
+    result = []
+    errors = []
+
+    def fetch():
+        try:
+            result.append(session.historical_candles(
+                account_id=123, symbol="EURUSD", period="M1", count=200
+            ))
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=fetch)
+    worker.start()
+    deadline = time.monotonic() + 2
+    while len(client.requests) < 7 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(client.requests) == 7
+    request = client.requests[-1][0]
+    bar = type("Trendbar", (), {
+        "utcTimestampInMinutes": int(time.time() // 60) - 2,
+        "low": 110000,
+        "deltaOpen": 0,
+        "deltaClose": 10,
+        "deltaHigh": 20,
+        "volume": 12,
+    })()
+    response = type("Trendbars", (), {
+        "ctidTraderAccountId": 123,
+        "period": request.period,
+        "trendbar": [bar],
+        "hasMore": False,
+    })()
+    client.emit(88, response)
+    worker.join(timeout=2)
+
+    assert not worker.is_alive()
+    assert errors == []
+    assert result[0]["source"] == "persistent_demo_session"
+    assert result[0]["returned_count"] == 1
+    assert result[0]["candles"][0]["close"] == 1.1001
+    assert session.health()["execution_enabled"] is False
     session.stop()
