@@ -85,40 +85,12 @@ def _start_persistent_m1_stream_if_enabled() -> None:
         logger.error("Persistent M1 stream refused unsafe mode configuration.")
         return
     try:
-        with _connect() as conn:
-            row = conn.execute("""
-                SELECT access_token_enc, refresh_token_enc, expires_at
-                FROM ctrader_credentials WHERE id = 1
-            """).fetchone()
-        if not row:
-            logger.warning("Persistent M1 stream not started: cTrader credentials are not connected.")
-            return
-        access_enc, refresh_enc, expires_at = row
-        cipher = _cipher()
-        access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
-        refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
-        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-        if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
-            tokens = refresh_access_token(
-                client_id=_required("CTRADER_CLIENT_ID"),
-                client_secret=_required("CTRADER_CLIENT_SECRET"),
-                refresh_token=refresh_token,
-            )
-            access_token, refresh_token = tokens.access_token, tokens.refresh_token
-            expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
-            with _connect() as conn:
-                conn.execute("""
-                    UPDATE ctrader_credentials
-                    SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
-                        expires_at=%s, updated_at=NOW()
-                    WHERE id=1
-                """, (cipher.encrypt(access_token.encode()).decode(),
-                      cipher.encrypt(refresh_token.encode()).decode(),
-                      tokens.token_type, expiry))
+        access_token = _get_current_ctrader_access_token()
         session = CTraderPersistentM1Session(
             client_id=_required("CTRADER_CLIENT_ID"),
             client_secret=_required("CTRADER_CLIENT_SECRET"),
             access_token=access_token,
+            access_token_provider=_get_current_ctrader_access_token,
             on_candidate=_persist_m1_intrabar_candidate,
         )
         if session.start():
@@ -146,6 +118,40 @@ def _cipher() -> Fernet:
         return Fernet(_required("TOKEN_ENCRYPTION_KEY").encode("ascii"))
     except (ValueError, TypeError) as exc:
         raise RuntimeError("TOKEN_ENCRYPTION_KEY must be a valid Fernet key.") from exc
+
+
+def _get_current_ctrader_access_token() -> str:
+    """Load encrypted DEMO credentials and rotate OAuth tokens before expiry."""
+    with _connect() as conn:
+        row = conn.execute("""
+            SELECT access_token_enc, refresh_token_enc, expires_at
+            FROM ctrader_credentials WHERE id = 1
+        """).fetchone()
+    if not row:
+        raise CTraderAuthError("cTrader authorization is not connected.")
+    access_enc, refresh_enc, expires_at = row
+    cipher = _cipher()
+    access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
+    refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
+    expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+    if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
+        tokens = refresh_access_token(
+            client_id=_required("CTRADER_CLIENT_ID"),
+            client_secret=_required("CTRADER_CLIENT_SECRET"),
+            refresh_token=refresh_token,
+        )
+        access_token = tokens.access_token
+        expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+        with _connect() as conn:
+            conn.execute("""
+                UPDATE ctrader_credentials
+                SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
+                    expires_at=%s, updated_at=NOW()
+                WHERE id=1
+            """, (cipher.encrypt(tokens.access_token.encode()).decode(),
+                  cipher.encrypt(tokens.refresh_token.encode()).decode(),
+                  tokens.token_type, expiry))
+    return access_token
 
 
 def _state_hash(value: str) -> str:
