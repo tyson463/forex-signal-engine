@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+from math import isfinite
+
+from m1_intrabar_engine import STRATEGY_VERSION
 
 
 def ensure_intrabar_observation_schema(conn):
@@ -54,5 +57,102 @@ def record_intrabar_candidate(conn, *, account_id, decision):
     """, (
         account_id, symbol, stamp, version, decision["signal"],
         json.dumps(decision, sort_keys=True, separators=(",", ":")),
+    )).fetchone()
+    return row is not None
+
+
+
+def ensure_intrabar_candle_schema(conn):
+    """Create append-only completed M1 candle storage for later outcome analysis."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS m1_intrabar_candles (
+            account_id BIGINT NOT NULL CHECK (account_id > 0),
+            symbol TEXT NOT NULL,
+            candle_timestamp BIGINT NOT NULL,
+            strategy_version TEXT NOT NULL,
+            bid_open DOUBLE PRECISION NOT NULL,
+            bid_high DOUBLE PRECISION NOT NULL,
+            bid_low DOUBLE PRECISION NOT NULL,
+            bid_close DOUBLE PRECISION NOT NULL,
+            ask_open DOUBLE PRECISION,
+            ask_high DOUBLE PRECISION,
+            ask_low DOUBLE PRECISION,
+            ask_close DOUBLE PRECISION,
+            completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            candle JSONB NOT NULL,
+            PRIMARY KEY (account_id, symbol, candle_timestamp, strategy_version),
+            CHECK (bid_high >= bid_low),
+            CHECK (bid_open > 0 AND bid_high > 0 AND bid_low > 0 AND bid_close > 0)
+        )
+    """)
+
+
+def record_intrabar_candle(
+    conn, *, account_id, candle, strategy_version=STRATEGY_VERSION,
+):
+    """Persist one completed bid/ask M1 bar; duplicates are harmless."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise ValueError("a verified positive DEMO account ID is required")
+    if not isinstance(candle, dict) or candle.get("complete") is not True:
+        return False
+    symbol = str(candle.get("symbol") or "").strip().upper()
+    stamp = candle.get("timestamp")
+    version = str(strategy_version or "").strip()
+    if (
+        not symbol
+        or isinstance(stamp, bool)
+        or not isinstance(stamp, int)
+        or stamp <= 0
+        or not version
+    ):
+        raise ValueError("completed candle identity is invalid")
+
+    def positive(value, field, optional=False):
+        if value is None and optional:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{field} must be numeric")
+        number = float(value)
+        if not isfinite(number) or number <= 0:
+            raise ValueError(f"{field} must be finite and positive")
+        return number
+
+    bid_open = positive(candle.get("open"), "bid_open")
+    bid_high = positive(candle.get("high"), "bid_high")
+    bid_low = positive(candle.get("low"), "bid_low")
+    bid_close = positive(candle.get("close"), "bid_close")
+    if bid_high < bid_low or not bid_low <= bid_open <= bid_high or not bid_low <= bid_close <= bid_high:
+        raise ValueError("completed bid candle OHLC values are inconsistent")
+    ask_values = [
+        positive(candle.get(key), key, optional=True)
+        for key in ("ask_open", "ask_high", "ask_low", "ask_close")
+    ]
+    if any(value is None for value in ask_values) and not all(value is None for value in ask_values):
+        raise ValueError("ask OHLC values must be all present or all absent")
+    if all(value is not None for value in ask_values):
+        ask_open, ask_high, ask_low, ask_close = ask_values
+        if (
+            ask_high < ask_low
+            or not ask_low <= ask_open <= ask_high
+            or not ask_low <= ask_close <= ask_high
+        ):
+            raise ValueError("completed ask candle OHLC values are inconsistent")
+    else:
+        ask_open = ask_high = ask_low = ask_close = None
+
+    row = conn.execute("""
+        INSERT INTO m1_intrabar_candles (
+            account_id, symbol, candle_timestamp, strategy_version,
+            bid_open, bid_high, bid_low, bid_close,
+            ask_open, ask_high, ask_low, ask_close, candle
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+        ON CONFLICT (account_id, symbol, candle_timestamp, strategy_version) DO NOTHING
+        RETURNING account_id
+    """, (
+        account_id, symbol, stamp, version,
+        bid_open, bid_high, bid_low, bid_close,
+        ask_open, ask_high, ask_low, ask_close,
+        json.dumps(candle, sort_keys=True, separators=(",", ":")),
     )).fetchone()
     return row is not None
