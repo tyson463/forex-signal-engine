@@ -47,7 +47,7 @@ from daily_profit_objective import evaluate_daily_profit_objective
 from m1_intrabar_observations import (
     ensure_intrabar_observation_schema, record_intrabar_candidate,
     ensure_intrabar_candle_schema, record_intrabar_candle,
-    measure_intrabar_outcomes_for_candle,
+    measure_intrabar_outcomes_for_candle, summarize_intrabar_outcomes,
 )
 from ctrader_persistent_m1_session import CTraderPersistentM1Session
 
@@ -321,6 +321,48 @@ def _init_schema() -> None:
 def _require_start_key(value: str | None) -> None:
     if not value or not hmac.compare_digest(value, _required("OAUTH_START_KEY")):
         raise HTTPException(status_code=401, detail="Authorization required")
+
+
+@app.get("/m1/shadow-performance")
+def m1_shadow_performance(
+    days: int = 30,
+    x_start_key: str = Header(default=""),
+):
+    """Return DEMO-only research MFE/MAE statistics for the last 1-30 days."""
+    _require_start_key(x_start_key)
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
+        raise HTTPException(status_code=422, detail="days must be between 1 and 30")
+    session = _PERSISTENT_M1_SESSION
+    if session is None or session.account_id is None:
+        return {
+            "state": "stream_disabled",
+            "days": days,
+            "samples": [],
+            "research_only": True,
+            "execution_enabled": False,
+            "orders_submitted": False,
+            "live_trading_enabled": False,
+        }
+    if session.health().get("mode") != "DEMO":
+        raise HTTPException(status_code=403, detail="Research performance is DEMO-only.")
+    try:
+        with _connect() as conn:
+            samples = summarize_intrabar_outcomes(
+                conn, account_id=session.account_id, days=days
+            )
+    except Exception as exc:
+        logger.exception("M1 shadow performance query failed; error_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="M1 research performance is temporarily unavailable.") from exc
+    return {
+        "state": session.health()["state"],
+        "mode": "DEMO",
+        "days": days,
+        "samples": samples,
+        "research_only": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "live_trading_enabled": False,
+    }
 
 
 @app.get("/health")
