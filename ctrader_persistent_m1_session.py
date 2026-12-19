@@ -314,6 +314,7 @@ class CTraderPersistentM1Session:
             key = _normalise_symbol(name)
             if key in wanted and symbol_id:
                 found[key] = {"symbol_id": int(symbol_id), "symbol_name": name}
+                self._light_symbol_metadata[key] = item
                 light_symbols[key] = item
         missing = sorted(wanted - set(found))
         if missing:
@@ -338,6 +339,7 @@ class CTraderPersistentM1Session:
             digits = getattr(item, "digits", None)
             if symbol_id in wanted_ids and isinstance(digits, int) and not isinstance(digits, bool) and 0 <= digits <= 10:
                 metadata[symbol_id] = {"digits": digits}
+                self._full_symbol_metadata[symbol_id] = item
                 full_symbols[symbol_id] = item
         if set(metadata) != wanted_ids:
             raise CTraderAuthError("Broker returned incomplete price precision metadata for M1 symbols.")
@@ -422,6 +424,35 @@ class CTraderPersistentM1Session:
             "major_pairs_found": found,
             "major_pairs_found_count": len(found),
             "major_pairs_missing": missing,
+        }
+
+    def symbol_contract(self, *, account_id, symbol):
+        """Return validated contract details from metadata already loaded on this socket."""
+        from ctrader_auth import CTraderAuthError
+        from ctrader_contracts import parse_symbol_contract
+
+        if self._stage != "streaming":
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if isinstance(account_id, bool) or account_id != self._account_id:
+            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        key = _normalise_symbol(symbol)
+        if key not in self.symbols:
+            raise CTraderAuthError("Contract symbol is outside the persistent DEMO watchlist.")
+        symbol_id = self._symbol_ids[key]["symbol_id"]
+        light = self._light_symbol_metadata.get(key)
+        full = self._full_symbol_metadata.get(symbol_id)
+        if light is None or full is None:
+            raise CTraderAuthError("Broker contract metadata is incomplete.")
+        contract = parse_symbol_contract(light, full, expected_symbol_id=symbol_id)
+        return {
+            "mode": "DEMO",
+            "account_id": self._account_id,
+            "account_classification_confirmed": True,
+            "read_only": True,
+            "orders_submitted": False,
+            "execution_enabled": False,
+            "contract": contract,
+            "source": "persistent_demo_session",
         }
 
     def spot_snapshot(self, *, account_id, symbols=None, max_quote_age_seconds=10.0):
