@@ -49,7 +49,7 @@ def test_dispatcher_serializes_requests_and_routes_spot_events():
     assert dispatcher.pending_count == 0
 
 
-def test_dispatcher_fails_closed_on_wrong_account_and_advances_queue():
+def test_dispatcher_poisoned_on_wrong_account_response_to_prevent_late_response_misrouting():
     sent = []
     dispatcher = CTraderRequestDispatcher(
         send=lambda request: sent.append(request) or Deferred(),
@@ -61,9 +61,12 @@ def test_dispatcher_fails_closed_on_wrong_account_and_advances_queue():
     assert dispatcher.handle_message(Message(10), lambda _: Response(456))
     with pytest.raises(CTraderSessionError, match="account"):
         first.result()
-    assert sent == ["one", "two"]
-    dispatcher.handle_message(Message(11), lambda _: Response(123))
-    assert second.result().ctidTraderAccountId == 123
+    with pytest.raises(CTraderSessionError, match="account"):
+        second.result()
+    assert dispatcher.closed is True
+    assert sent == ["one"]
+    # The genuine response for request one must not be mistaken for request two.
+    assert dispatcher.handle_message(Message(10), lambda _: Response(123)) is False
 
 
 def test_dispatcher_handles_broker_error_and_transport_failure():
