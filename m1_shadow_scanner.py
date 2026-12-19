@@ -114,156 +114,127 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
     decisions = []
     hybrid_decisions = []
     inserted = 0
+    # Keep database transactions short: evaluate candles and perform broker
+    # callbacks outside transactions, persisting each decision atomically.
     with connect() as conn:
         ensure_m1_shadow_schema(conn)
-        for symbol in selected:
-            history_result = histories.get(symbol)
-            quote = quote_by_symbol.get(symbol)
-            if not history_result or not quote:
-                continue
-            candles = history_result.get("candles", [])
-            if len(candles) < 15:
-                errors.append({"symbol": symbol, "error": f"insufficient_completed_{candle_period.lower()}_history"})
-                continue
-            candle = candles[-1]
-            # Broker decoder marks closed bars only; never infer a forming candle.
-            if candle.get("complete") is not True:
-                errors.append({"symbol": symbol, "error": "latest_bar_not_completed"})
-                continue
-            def seconds(value):
-                if value is None:
-                    return None
-                value = float(value)
-                return value / 1000.0 if value > 10_000_000_000 else value
 
-            # cTrader can occasionally return an old final bar even though the
-            # request succeeded. Refresh that symbol once; keep the same strict
-            # age limit and never fall back to accepting the stale candle.
-            candle_stamp = seconds(candle.get("timestamp"))
-            max_age = period_seconds * 1.5
-            if candle_stamp is not None and now - candle_stamp > max_age:
-                try:
-                    refreshed = fetch_history(
-                        account_id=account_id, symbol=symbol,
-                        period=candle_period, count=200,
-                    )
-                    refreshed_candles = refreshed.get("candles", [])
-                    if len(refreshed_candles) >= 15 and refreshed_candles[-1].get("complete") is True:
-                        history_result = refreshed
-                        candles = refreshed_candles
-                        candle = candles[-1]
-                except Exception as exc:
-                    errors.append({
-                        "symbol": symbol,
-                        "error": "stale_history_refresh_failed",
-                        "reason": str(exc)[:180],
-                    })
-            q = {
-                "bid": quote.get("bid"), "ask": quote.get("ask"),
-                # Use the authenticated subscription receipt time for freshness.
-                # Preserve the broker last-change times separately for audit.
-                "bid_timestamp": seconds(quote.get("bid_received_at") or quote.get("bid_timestamp")),
-                "ask_timestamp": seconds(quote.get("ask_received_at") or quote.get("ask_timestamp")),
-                "broker_bid_timestamp": seconds(quote.get("bid_timestamp")),
-                "broker_ask_timestamp": seconds(quote.get("ask_timestamp")),
-            }
-            # Re-sample production time after any history refresh so network
-            # latency cannot make an aging candle appear fresher than it is.
-            evaluation_now = float(
-                now_timestamp if now_timestamp is not None
-                else datetime.now(timezone.utc).timestamp()
-            )
+    for symbol in selected:
+        history_result = histories.get(symbol)
+        quote = quote_by_symbol.get(symbol)
+        if not history_result or not quote:
+            continue
+        candles = history_result.get("candles", [])
+        if len(candles) < 15:
+            errors.append({"symbol": symbol, "error": f"insufficient_completed_{candle_period.lower()}_history"})
+            continue
+        candle = candles[-1]
+        if candle.get("complete") is not True:
+            errors.append({"symbol": symbol, "error": "latest_bar_not_completed"})
+            continue
+        def seconds(value):
+            if value is None:
+                return None
+            value = float(value)
+            return value / 1000.0 if value > 10_000_000_000 else value
+
+        candle_stamp = seconds(candle.get("timestamp"))
+        max_age = period_seconds * 1.5
+        if candle_stamp is not None and now - candle_stamp > max_age:
             try:
-                decision = evaluator.process(
-                    symbol=symbol, candle=candle, history=candles, quote=q,
-                    now_timestamp=evaluation_now, pip_size=PIP_SIZES[symbol],
-                    candle_period_seconds=period_seconds,
-                    max_candle_age_seconds=period_seconds * 1.5,
-                    strategy_version=strategy_version,
-                )
-                decision["mode"] = "DEMO"
-                decision["account_id"] = account_id
-                decision["broker_bid_timestamp"] = q["broker_bid_timestamp"]
-                decision["broker_ask_timestamp"] = q["broker_ask_timestamp"]
-                decision["bid_received_at"] = q["bid_timestamp"]
-                decision["ask_received_at"] = q["ask_timestamp"]
-                decision["execution_path_armed"] = execute_signal is not None
-                execution_result = None
-                if not decision.get("duplicate"):
+                refreshed = fetch_history(account_id=account_id, symbol=symbol, period=candle_period, count=200)
+                refreshed_candles = refreshed.get("candles", [])
+                if len(refreshed_candles) >= 15 and refreshed_candles[-1].get("complete") is True:
+                    history_result, candles, candle = refreshed, refreshed_candles, refreshed_candles[-1]
+            except Exception as exc:
+                errors.append({"symbol": symbol, "error": "stale_history_refresh_failed", "reason": str(exc)[:180]})
+        q = {
+            "bid": quote.get("bid"), "ask": quote.get("ask"),
+            "bid_timestamp": seconds(quote.get("bid_received_at") or quote.get("bid_timestamp")),
+            "ask_timestamp": seconds(quote.get("ask_received_at") or quote.get("ask_timestamp")),
+            "broker_bid_timestamp": seconds(quote.get("bid_timestamp")),
+            "broker_ask_timestamp": seconds(quote.get("ask_timestamp")),
+        }
+        evaluation_now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
+        try:
+            decision = evaluator.process(
+                symbol=symbol, candle=candle, history=candles, quote=q,
+                now_timestamp=evaluation_now, pip_size=PIP_SIZES[symbol],
+                candle_period_seconds=period_seconds,
+                max_candle_age_seconds=period_seconds * 1.5,
+                strategy_version=strategy_version,
+            )
+            decision.update({
+                "mode": "DEMO", "account_id": account_id,
+                "broker_bid_timestamp": q["broker_bid_timestamp"],
+                "broker_ask_timestamp": q["broker_ask_timestamp"],
+                "bid_received_at": q["bid_timestamp"],
+                "ask_received_at": q["ask_timestamp"],
+                "execution_path_armed": execute_signal is not None,
+            })
+            execution_result = None
+            if not decision.get("duplicate"):
+                with connect() as conn:
                     saved = _persist_decision(conn, decision)
-                    inserted += int(saved)
-                    if not saved:
-                        decision["duplicate"] = True
-                        decision["signal"] = "SKIP"
-                        decision["reason"] = "This symbol and completed candle were already recorded."
-                    elif execute_signal is not None and decision.get("signal") in {"BUY", "SELL"}:
-                        # Only the first persisted evaluation of a completed candle
-                        # reaches the order pipeline; its ledger adds a second
-                        # idempotency barrier before any broker request.
-                        try:
-                            execution_result = execute_signal(decision)
-                        except Exception as exc:
-                            execution_result = {
-                                "status": "EXECUTION_ERROR",
-                                "error_type": type(exc).__name__,
-                                "orders_submitted": None,
-                                "submission_state": "UNKNOWN",
-                                "retry_allowed": False,
-                            }
-                decision.pop("_completed_candle", None)
-                decision.pop("_atr", None)
-                if execution_result is not None:
-                    decision["execution"] = execution_result
-                decisions.append(decision)
-
-                # Side-by-side M1 research only: use the exact same completed
-                # bars and bid/ask snapshot, persist under a separate version,
-                # and never pass this hybrid result to the execution callback.
-                if candle_period == "M1" and len(candles) >= 40:
+                inserted += int(saved)
+                if not saved:
+                    decision.update({
+                        "duplicate": True, "signal": "SKIP",
+                        "reason": "This symbol and completed candle were already recorded.",
+                    })
+                elif execute_signal is not None and decision.get("signal") in {"BUY", "SELL"}:
+                    # Broker/network operations must never run inside a DB transaction.
                     try:
-                        hybrid = evaluate_candle_with_structure(
-                            candles=candles, bid=q["bid"], ask=q["ask"],
-                            bid_timestamp=q["bid_timestamp"],
-                            ask_timestamp=q["ask_timestamp"],
-                            now_timestamp=evaluation_now,
-                            pip_size=PIP_SIZES[symbol],
-                            candle_period_seconds=period_seconds,
-                            max_candle_age_seconds=period_seconds * 1.5,
-                        )
-                        hybrid.update({
-                            "symbol": symbol,
-                            "candle_timestamp": int(candle["timestamp"]),
-                            "mode": "DEMO",
-                            "account_id": account_id,
-                            "broker_bid_timestamp": q["broker_bid_timestamp"],
-                            "broker_ask_timestamp": q["broker_ask_timestamp"],
-                            "bid_received_at": q["bid_timestamp"],
-                            "ask_received_at": q["ask_timestamp"],
-                            "duplicate": False,
-                            "research_only": True,
-                            "execution_enabled": False,
-                            "execution_path_armed": False,
-                            "orders_submitted": False,
-                        })
-                        hybrid_saved = _persist_decision(conn, hybrid)
-                        inserted += int(hybrid_saved)
-                        if not hybrid_saved:
-                            hybrid["duplicate"] = True
-                            hybrid["signal"] = "SKIP"
-                            hybrid["reason"] = "Hybrid decision already recorded for this candle."
-                        hybrid_decisions.append(hybrid)
-                    except (ValueError, TypeError, KeyError) as exc:
-                        errors.append({
-                            "symbol": symbol,
-                            "error": "hybrid_evaluation_" + type(exc).__name__,
-                        })
-            except (ValueError, TypeError, KeyError) as exc:
-                errors.append({"symbol": symbol, "error": type(exc).__name__})
+                        execution_result = execute_signal(decision)
+                    except Exception as exc:
+                        execution_result = {
+                            "status": "EXECUTION_ERROR", "error_type": type(exc).__name__,
+                            "orders_submitted": None, "submission_state": "UNKNOWN",
+                            "retry_allowed": False,
+                        }
+            decision.pop("_completed_candle", None)
+            decision.pop("_atr", None)
+            if execution_result is not None:
+                decision["execution"] = execution_result
+            decisions.append(decision)
 
-        signal_count = sum(1 for d in decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"})
+            if candle_period == "M1" and len(candles) >= 40:
+                try:
+                    hybrid = evaluate_candle_with_structure(
+                        candles=candles, bid=q["bid"], ask=q["ask"],
+                        bid_timestamp=q["bid_timestamp"], ask_timestamp=q["ask_timestamp"],
+                        now_timestamp=evaluation_now, pip_size=PIP_SIZES[symbol],
+                        candle_period_seconds=period_seconds,
+                        max_candle_age_seconds=period_seconds * 1.5,
+                    )
+                    hybrid.update({
+                        "symbol": symbol, "candle_timestamp": int(candle["timestamp"]),
+                        "mode": "DEMO", "account_id": account_id,
+                        "broker_bid_timestamp": q["broker_bid_timestamp"],
+                        "broker_ask_timestamp": q["broker_ask_timestamp"],
+                        "bid_received_at": q["bid_timestamp"], "ask_received_at": q["ask_timestamp"],
+                        "duplicate": False, "research_only": True,
+                        "execution_enabled": False, "execution_path_armed": False,
+                        "orders_submitted": False,
+                    })
+                    with connect() as conn:
+                        hybrid_saved = _persist_decision(conn, hybrid)
+                    inserted += int(hybrid_saved)
+                    if not hybrid_saved:
+                        hybrid.update({
+                            "duplicate": True, "signal": "SKIP",
+                            "reason": "Hybrid decision already recorded for this candle.",
+                        })
+                    hybrid_decisions.append(hybrid)
+                except (ValueError, TypeError, KeyError) as exc:
+                    errors.append({"symbol": symbol, "error": "hybrid_evaluation_" + type(exc).__name__})
+        except (ValueError, TypeError, KeyError) as exc:
+            errors.append({"symbol": symbol, "error": type(exc).__name__})
+
+    signal_count = sum(1 for d in decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"})
+    with connect() as conn:
         conn.execute("""
-            INSERT INTO m1_scan_runs
-                (mode, scanned_symbols, evaluated_symbols, signals, errors)
+            INSERT INTO m1_scan_runs (mode, scanned_symbols, evaluated_symbols, signals, errors)
             VALUES ('DEMO', %s, %s, %s, %s::jsonb)
         """, (len(selected), len(decisions), signal_count, json.dumps(errors)))
 
