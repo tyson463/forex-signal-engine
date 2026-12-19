@@ -175,6 +175,11 @@ def test_persistent_session_authenticates_demo_discovers_symbols_and_subscribes(
 
     class AccountList:
         ctidTraderAccount = [Account()]
+        permissionScope = 1
+
+        @staticmethod
+        def HasField(name):
+            return name == "permissionScope"
 
     class AccountScoped:
         ctidTraderAccountId = 123
@@ -610,6 +615,8 @@ def test_account_state_reads_are_queued_on_the_persistent_demo_socket(monkeypatc
         "orders_submitted": False, "open_positions_count": 0,
         "assets_received": 0,
         "source": "persistent_demo_session",
+        "permission_scope": 1,
+        "token_trade_permission_confirmed": True,
         "execution_enabled": False,
         "live_trading_enabled": False,
     }]
