@@ -798,26 +798,41 @@ def ctrader_demo_daily_loss(
     """Reconstruct UTC-day drawdown from broker deals, cashflows and current equity."""
     _require_start_key(x_start_key)
     try:
-        with _connect() as conn:
-            row = conn.execute("""
-                SELECT access_token_enc, expires_at
-                FROM ctrader_credentials
-                WHERE id = 1
-            """).fetchone()
-        if not row:
-            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
-        access_enc, expires_at = row
-        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-        if expiry <= datetime.now(timezone.utc):
-            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
-        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
-        common = {
-            "client_id": _required("CTRADER_CLIENT_ID"),
-            "client_secret": _required("CTRADER_CLIENT_SECRET"),
-            "access_token": access_token,
-            "account_id": account_id,
-        }
-        account_before = fetch_demo_account_state(**common)
+        if _PERSISTENT_M1_SESSION is not None:
+            account_provider = lambda: _PERSISTENT_M1_SESSION.account_state_snapshot(
+                account_id=account_id
+            )
+            history_provider = lambda start_ms, end_ms: _PERSISTENT_M1_SESSION.daily_history(
+                account_id=account_id,
+                from_timestamp=start_ms,
+                to_timestamp=end_ms,
+            )
+        else:
+            with _connect() as conn:
+                row = conn.execute("""
+                    SELECT access_token_enc, expires_at
+                    FROM ctrader_credentials
+                    WHERE id = 1
+                """).fetchone()
+            if not row:
+                raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+            access_enc, expires_at = row
+            expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+            access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+            common = {
+                "client_id": _required("CTRADER_CLIENT_ID"),
+                "client_secret": _required("CTRADER_CLIENT_SECRET"),
+                "access_token": access_token,
+                "account_id": account_id,
+            }
+            account_provider = lambda: fetch_demo_account_state(**common)
+            history_provider = lambda start_ms, end_ms: fetch_demo_daily_history(
+                **common, from_timestamp=start_ms, to_timestamp=end_ms,
+            )
+
+        account_before = account_provider()
         if account_before.get("mode") != "DEMO" or not account_before.get("account_classification_confirmed"):
             raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
         if account_before.get("balance_version") is None:
@@ -826,10 +841,8 @@ def ctrader_demo_daily_loss(
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         from_ms = int(day_start.timestamp() * 1000)
         to_ms = int(now.timestamp() * 1000)
-        history = fetch_demo_daily_history(
-            **common, from_timestamp=from_ms, to_timestamp=to_ms,
-        )
-        account_after = fetch_demo_account_state(**common)
+        history = history_provider(from_ms, to_ms)
+        account_after = account_provider()
         if (
             account_after.get("balance_version") != account_before.get("balance_version")
             or account_after.get("balance") != account_before.get("balance")
@@ -864,7 +877,11 @@ def ctrader_demo_daily_loss(
         )
         daily["deposit_currency_source"] = objective_currency_source
         daily["as_of_utc"] = datetime.now(timezone.utc).isoformat()
-        return {"mode": "DEMO", "account_id": account_id, **account_after, **daily, "token_trade_permission_confirmed": history.get("trade_permission_confirmed"), "token_permission_scope": history.get("permission_scope")}
+        return {
+            "mode": "DEMO", "account_id": account_id, **account_after, **daily,
+            "token_trade_permission_confirmed": history.get("trade_permission_confirmed"),
+            "token_permission_scope": history.get("permission_scope"),
+        }
     except HTTPException:
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
