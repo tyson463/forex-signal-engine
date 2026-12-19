@@ -2,6 +2,7 @@ import pytest
 
 import m1_intrabar_candidate_builder as builder
 from m1_intrabar_engine import STRATEGY_VERSION
+from order_ledger import make_client_order_id, make_signal_key
 
 
 def fixture_inputs(now=1205.0):
@@ -256,8 +257,16 @@ def test_order_request_builder_creates_protected_request_without_sending(monkeyp
         "entry_price": 1.1006,
         "stop_loss": 1.0999,
         "take_profit": 1.1020,
-        "client_order_id": "FSE-test-id",
+        "client_order_id": "",
     }
+    candidate["signal_key"] = make_signal_key(
+        account_id=123, symbol="EURUSD", side="BUY",
+        strategy_version=STRATEGY_VERSION,
+        h4_timestamp=1200, h1_timestamp=1200, m15_timestamp=1200,
+    )
+    candidate["client_order_id"] = make_client_order_id(
+        account_id=123, signal_key=candidate["signal_key"]
+    )
     assert builder.build_m1_intrabar_order_request(candidate) == "BUILT_REQUEST"
     assert captured == {
         "account_id": 123,
@@ -292,8 +301,16 @@ def test_order_request_builder_rejects_any_non_demo_or_executable_preview():
         "entry_price": 1.1006,
         "stop_loss": 1.0999,
         "take_profit": 1.1020,
-        "client_order_id": "FSE-test-id",
+        "client_order_id": "",
     }
+    candidate["signal_key"] = make_signal_key(
+        account_id=123, symbol="EURUSD", side="BUY",
+        strategy_version=STRATEGY_VERSION,
+        h4_timestamp=1200, h1_timestamp=1200, m15_timestamp=1200,
+    )
+    candidate["client_order_id"] = make_client_order_id(
+        account_id=123, signal_key=candidate["signal_key"]
+    )
     for changes in (
         {"mode": "LIVE"},
         {"execution_enabled": True},
