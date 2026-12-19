@@ -40,7 +40,6 @@ from ctrader_session import (
 from m1_intrabar_stream import M1IntrabarStream
 from ctrader_trendbars import build_trendbars_request, decode_trendbars
 from ctrader_contracts import parse_symbol_contract
-from ctrader_contracts import parse_symbol_contract
 
 logger = logging.getLogger(__name__)
 
