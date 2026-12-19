@@ -52,12 +52,16 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 
 - Uses the official cTrader Open API OAuth flow and the dedicated demo endpoint; the account owner must approve the application and grant trading scope.
 - OAuth tokens must be provided and stored only in deployment secrets; never commit tokens or client secrets.
-- The adapter must verify the returned account is demo (`isLive == false`) before account authorisation or any order request. Account selection requires one explicit account ID and an explicitly present `isLive` field; missing or ambiguous identity fails closed.
+- The adapter must verify the returned account is demo (`isLive == false`) before account authorisation or any order request. Account selection requires an explicitly present `isLive` field; missing or ambiguous identity fails closed.
+- A persistent read-only M1 cTrader session is implemented behind `CTRADER_M1_STREAM_ENABLED=false` (disabled by default). If explicitly enabled, startup refreshes stored OAuth credentials when needed, authenticates the application, verifies exactly one DEMO account unless a specific account is configured in code, discovers the configured FX watchlist, loads broker price precision, and subscribes to spot events.
+- The session uses the official SDK's reconnecting ClientService and re-authenticates/resubscribes after reconnects. An exclusive process-level connection lease prevents the existing short-lived cTrader workflows from opening competing connections while the stream owns the socket.
+- Developing-candle BUY/SELL candidates are stored in `m1_intrabar_observations` with a durable account/symbol/candle/strategy uniqueness key. This observation table is separate from execution claims: recording a candidate does not reserve an order or submit one.
+- The public `/health` response reports whether the M1 stream is disabled, connecting, streaming, or unhealthy. It never exposes credentials or the account ID.
 - The cTrader foundation includes OAuth helpers, official-SDK request builders, granted-account listing, and a protected read-only `/ctrader/symbols?account_id=<DEMO_ACCOUNT_ID>` endpoint. That endpoint re-verifies the selected account is explicitly DEMO, authenticates the account, and returns broker symbol IDs for the configured major FX pairs, research crosses, and a separately identified Gold symbol. It does not submit orders. Gold remains in DEMO evaluation only and is rejected if its broker contract metadata is incomplete. Demo order execution remains disabled until price-data freshness, symbol metadata, position reconciliation, and risk checks are implemented and tested.
 
 ## Not yet implemented or validated
 
-There is no verified broker session, live market-data adapter, demo order execution, persistent trade journal, independent strategy challenger, or verified profitability. The current backtest is an approximation, not a tick-level MT5 simulation. Strategy performance must be assessed on time-ordered unseen data with realistic execution costs before any deployment decision.
+There is not yet a verified broker session or a real-broker validation of the persistent M1 stream. The stream's lifecycle and authentication sequence are covered by fake-client tests only. Demo order execution, a persistent trade journal, an independent strategy challenger, and verified profitability are not yet complete. The current backtest is an approximation, not a tick-level MT5 simulation. Strategy performance must be assessed on time-ordered unseen data with realistic execution costs before any deployment decision.
 
 ## Development
 
