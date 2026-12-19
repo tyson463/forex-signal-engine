@@ -87,6 +87,7 @@ class CTraderPersistentM1Session:
         self._state_lock = threading.RLock()
         self._lease = False
         self._stopping = False
+        self._restart_pending = False
         self._generation = 0
         self._last_tick_at = None
         self._tick_count = 0
@@ -361,8 +362,9 @@ class CTraderPersistentM1Session:
             logger.error("M1 DEMO observation persistence failed; error_type=%s", type(exc).__name__)
 
     def _restart_client(self):
-        if self._stopping or self._client is None:
+        if self._stopping or self._client is None or self._restart_pending:
             return
+        self._restart_pending = True
         client = self._client
         try:
             from twisted.application.internet import ClientService
@@ -376,6 +378,7 @@ class CTraderPersistentM1Session:
             self._fail(type(exc).__name__)
 
     def _restart_service(self):
+        self._restart_pending = False
         if self._stopping or self._client is None:
             return
         try:
@@ -393,6 +396,13 @@ class CTraderPersistentM1Session:
             if self._stopping:
                 return False
             self._stopping = True
+        def finish_stop(_result=None):
+            self._stage = final_state
+            if self._lease:
+                release_persistent_stream_lease()
+                self._lease = False
+            self._candidate_executor.shutdown(wait=False, cancel_futures=True)
+
         def stop_on_reactor():
             if self._dispatcher is not None:
                 self._dispatcher.close("persistent cTrader M1 session stopped")
@@ -400,14 +410,13 @@ class CTraderPersistentM1Session:
             if self._client is not None:
                 try:
                     from twisted.application.internet import ClientService
-                    ClientService.stopService(self._client)
+                    stopped = ClientService.stopService(self._client)
+                    if hasattr(stopped, "addBoth"):
+                        stopped.addBoth(finish_stop)
+                        return
                 except Exception:
                     pass
-            self._stage = final_state
-            if self._lease:
-                release_persistent_stream_lease()
-                self._lease = False
-            self._candidate_executor.shutdown(wait=False, cancel_futures=True)
+            finish_stop()
         if self._reactor is not None:
             self._reactor.callFromThread(stop_on_reactor)
         else:
