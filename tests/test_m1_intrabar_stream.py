@@ -101,3 +101,48 @@ def test_unknown_symbol_is_rejected():
         assert "universe" in str(exc)
     else:
         raise AssertionError("unknown symbols must be rejected")
+
+
+
+def test_stream_persists_completed_bid_and_ask_candle_on_rollover():
+    closed = []
+    stream = M1IntrabarStream(
+        pip_sizes={"EURUSD": 0.0001},
+        on_candle_close=closed.append,
+    )
+    start = 1797703205
+    stream.on_spot_event(
+        symbol="EURUSD", received_at=start, event_timestamp=start,
+        bid=1.1000, ask=1.1001,
+    )
+    stream.on_spot_event(
+        symbol="EURUSD", received_at=start + 10, event_timestamp=start + 10,
+        bid=1.1002, ask=1.1003,
+    )
+    # An ask-only update at the next minute must still close the previous bar.
+    stream.on_spot_event(
+        symbol="EURUSD", received_at=start + 60, event_timestamp=start + 60,
+        ask=1.1004,
+    )
+
+    assert len(closed) == 1
+    candle = closed[0]
+    assert candle["symbol"] == "EURUSD"
+    assert candle["timestamp"] == int(start // 60) * 60
+    assert candle["complete"] is True
+    assert candle["open"] == 1.1000
+    assert candle["high"] == 1.1002
+    assert candle["low"] == 1.1000
+    assert candle["close"] == 1.1002
+    assert candle["ask_open"] == 1.1001
+    assert candle["ask_high"] == 1.1003
+    assert candle["ask_low"] == 1.1001
+    assert candle["ask_close"] == 1.1003
+
+    stream.on_spot_event(
+        symbol="EURUSD", received_at=start + 61, event_timestamp=start + 61,
+        bid=1.1005,
+    )
+    next_candle = stream.snapshot()["EURUSD"]["candle"]
+    assert next_candle["timestamp"] == int((start + 60) // 60) * 60
+    assert next_candle["ask_open"] == 1.1004
