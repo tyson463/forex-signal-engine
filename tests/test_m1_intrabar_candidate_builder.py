@@ -353,3 +353,23 @@ def test_atr_rejects_missing_or_incomplete_m1_bars():
     ]
     with pytest.raises(builder.M1CandidateBuildError, match="completed"):
         calculate_completed_m1_atr(contiguous, period=3)
+
+
+
+def test_builder_fails_closed_when_demo_risk_engine_rejects_candidate(monkeypatch):
+    def reject(**_kwargs):
+        raise builder.DemoRiskError("daily loss limit reached")
+
+    monkeypatch.setattr(builder, "size_verified_demo_trade", reject)
+    decision, candle, quote, contract, conversion, account = fixture_inputs()
+    with pytest.raises(builder.M1CandidateBuildError, match="daily loss limit"):
+        builder.build_m1_intrabar_demo_candidate(
+            decision=decision,
+            current_candle=candle,
+            atr=0.0005,
+            quote_snapshot=quote,
+            contract_response=contract,
+            conversion_snapshot=conversion,
+            account_state=account,
+            now_timestamp=1205.5,
+        )
