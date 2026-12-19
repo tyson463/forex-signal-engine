@@ -10,7 +10,7 @@ A research, signal-validation, and autonomous **demo-trading** system. It is not
 - No credentials, API tokens, account numbers, or broker secrets belong in source control.
 - A missing stop-loss, stale quote, excessive spread, breached daily-loss limit, invalid price geometry, or excessive risk rejects a trade.
 - Rejected trades must never be retried by silently weakening controls.
-- The cTrader OAuth foundation is implemented: consent URL construction, authorization-code exchange, refresh-token rotation handling, and a fail-closed demo-account guard. Broker connectivity and order execution are not yet enabled.
+- The cTrader OAuth foundation is implemented: consent URL construction, authorization-code exchange, refresh-token rotation handling, and a fail-closed demo-account guard. The persistent DEMO M1 market-data session and same-socket read paths are implemented but remain disabled by default pending real-broker validation. A low-level DEMO order/close/cancel transport is guarded by `DEMO_AUTONOMOUS_TRADING_ENABLED=false` and requires a durably recorded `SENT` intent plus protected order fields; it is not connected to intrabar candidates, and autonomous execution remains disabled.
 
 ## Architecture roadmap
 
