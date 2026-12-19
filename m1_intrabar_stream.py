@@ -129,6 +129,7 @@ class M1IntrabarStream:
             bid_received_at=state.bid_received_at,
             ask_received_at=state.ask_received_at,
             now_timestamp=received,
+            candle_now_timestamp=event_time,
             pip_size=self.pip_sizes[key],
             **self.evaluator_options,
         )
