@@ -63,6 +63,7 @@ def fixture_inputs(now=1205.0):
         "account_id": 123,
         "account_classification_confirmed": True,
         "trading_permission_confirmed": True,
+        "live_trading_enabled": False,
         "token_trade_permission_confirmed": True,
         "daily_loss_status": "VERIFIED",
         "risk_ready": True,
