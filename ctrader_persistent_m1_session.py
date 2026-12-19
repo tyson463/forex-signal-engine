@@ -802,6 +802,13 @@ class CTraderPersistentM1Session:
             raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
         if intent_state != "SENT":
             raise CTraderAuthError("Execution intent must be durably marked SENT before broker submission.")
+        import os
+        if (
+            os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
+            or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"
+            or os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true"
+        ):
+            raise CTraderAuthError("Persistent DEMO execution is disabled by runtime safety switches.")
         if timeout <= 0 or timeout > 20:
             raise CTraderAuthError("DEMO execution response timeout must be between 0 and 20 seconds.")
 
