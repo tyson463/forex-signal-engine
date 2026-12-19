@@ -210,6 +210,12 @@ def test_persistent_session_authenticates_demo_discovers_symbols_and_subscribes(
     assert snapshot["prices"][0]["status"] == "available"
     assert snapshot["prices"][0]["bid"] == 1.1
     assert snapshot["prices"][0]["ask"] == 1.1001
+    state = session._adapter.stream._states["EURUSD"]
+    state.bid_received_at -= 20
+    state.ask_received_at -= 20
+    stale = session.spot_snapshot(account_id=123, symbols=("EURUSD",))
+    assert stale["prices"][0]["status"] == "unavailable"
+    assert stale["prices"][0]["bid"] is None
     with pytest.raises(Exception, match="does not match"):
         session.spot_snapshot(account_id=999)
     session.stop()
