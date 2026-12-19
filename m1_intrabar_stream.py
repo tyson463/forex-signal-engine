@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from math import isfinite
+from typing import Callable
 
 from m1_intrabar_engine import evaluate_intrabar_opportunity
 
@@ -46,6 +47,7 @@ class M1IntrabarStream:
     """
     pip_sizes: dict[str, float]
     evaluator_options: dict = field(default_factory=dict)
+    on_candle_close: Callable[[dict], None] | None = None
     _states: dict[str, _SymbolState] = field(default_factory=dict, init=False)
 
     def __post_init__(self):
@@ -96,8 +98,18 @@ class M1IntrabarStream:
             return None
         state.last_event_timestamp = event_time
 
+        # Finalise the previous minute on the first event from a newer minute.
+        # This includes ask-only events; the next bid opens the new candle.
+        if state.candle is not None and minute > state.candle["timestamp"]:
+            completed = dict(state.candle)
+            completed["complete"] = True
+            if self.on_candle_close is not None:
+                self.on_candle_close({"symbol": key, **completed})
+            state.candle = None
+            state.emitted_candle = None
+
         # A candle starts only once a new bid is observed in its minute.
-        if state.candle is None or minute > state.candle["timestamp"]:
+        if state.candle is None:
             if bid is None:
                 return None
             state.candle = {
@@ -106,17 +118,41 @@ class M1IntrabarStream:
                 "high": state.bid,
                 "low": state.bid,
                 "close": state.bid,
+                "ask_open": None,
+                "ask_high": None,
+                "ask_low": None,
+                "ask_close": None,
                 "complete": False,
             }
-            state.emitted_candle = None
+            if (
+                state.ask is not None
+                and state.ask_event_timestamp is not None
+                and int(state.ask_event_timestamp // 60) * 60 == minute
+            ):
+                state.candle.update({
+                    "ask_open": state.ask,
+                    "ask_high": state.ask,
+                    "ask_low": state.ask,
+                    "ask_close": state.ask,
+                })
         elif minute < state.candle["timestamp"]:
             return None
 
+        candle = state.candle
         if bid is not None:
-            candle = state.candle
             candle["high"] = max(candle["high"], state.bid)
             candle["low"] = min(candle["low"], state.bid)
             candle["close"] = state.bid
+        if ask is not None:
+            if candle["ask_open"] is None:
+                candle["ask_open"] = state.ask
+                candle["ask_high"] = state.ask
+                candle["ask_low"] = state.ask
+                candle["ask_close"] = state.ask
+            else:
+                candle["ask_high"] = max(candle["ask_high"], state.ask)
+                candle["ask_low"] = min(candle["ask_low"], state.ask)
+                candle["ask_close"] = state.ask
 
         if state.emitted_candle == minute:
             return None
