@@ -70,13 +70,13 @@ def build_m1_intrabar_demo_candidate(
     if (
         not isinstance(contract_response, dict)
         or contract_response.get("mode") != "DEMO"
-        or contract_response.get("account_id") not in (None, account_id)
+        or contract_response.get("account_id") != account_id
     ):
         raise M1CandidateBuildError("A verified DEMO broker contract is required.")
     if (
         not isinstance(conversion_snapshot, dict)
         or conversion_snapshot.get("mode") != "DEMO"
-        or conversion_snapshot.get("account_id") not in (None, account_id)
+        or conversion_snapshot.get("account_id") != account_id
     ):
         raise M1CandidateBuildError("A matching DEMO conversion snapshot is required.")
     contract = contract_response.get("contract")
