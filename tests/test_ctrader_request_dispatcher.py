@@ -82,7 +82,7 @@ def test_dispatcher_handles_broker_error_and_transport_failure():
     with pytest.raises(CTraderSessionError, match="rejected"):
         first.result()
     deferreds[-1].errback(RuntimeError("socket down"))
-    with pytest.raises(CTraderSessionError, match="transport"):
+    with pytest.raises(CTraderSessionError, match="closed"):
         second.result()
 
 
