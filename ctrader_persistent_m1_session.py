@@ -182,6 +182,8 @@ class CTraderPersistentM1Session:
             "deals": ProtoOADealListRes,
             "cashflows": ProtoOACashFlowHistoryListRes,
             "error": ProtoOAErrorRes,
+            "order_error": ProtoOAOrderErrorEvent,
+            "execution": ProtoOAExecutionEvent,
             "spot": ProtoOASpotEvent,
         }
         self._protobuf = Protobuf
@@ -787,7 +789,7 @@ class CTraderPersistentM1Session:
 
     def submit_request(
         self, request, *, expected_payload_type, timeout=20.0,
-        account_id=None, validate_response=None,
+        account_id=None, validate_response=None, error_payload_types=(),
     ):
         """Queue an already-authenticated request on this same persistent socket.
 
@@ -815,6 +817,7 @@ class CTraderPersistentM1Session:
                     expected_payload_type=expected_payload_type,
                     account_id=scoped_account,
                     validate_response=validate_response,
+                    error_payload_types=error_payload_types,
                     timeout=timeout,
                 )
             except Exception as exc:
