@@ -1,6 +1,7 @@
 import pytest
 
 import m1_intrabar_candidate_builder as builder
+from m1_intrabar_candidate_builder import calculate_completed_m1_atr
 from m1_intrabar_engine import STRATEGY_VERSION
 from order_ledger import make_client_order_id, make_signal_key
 
@@ -321,3 +322,29 @@ def test_order_request_builder_rejects_any_non_demo_or_executable_preview():
     ):
         with pytest.raises(builder.M1CandidateBuildError):
             builder.build_m1_intrabar_order_request({**candidate, **changes})
+
+
+
+def test_atr_uses_only_consecutive_completed_m1_bars():
+    candles = [
+        {"timestamp": 1000, "open": 1.099, "high": 1.101, "low": 1.099, "close": 1.100, "complete": True},
+        {"timestamp": 1060, "open": 1.100, "high": 1.102, "low": 1.099, "close": 1.101, "complete": True},
+        {"timestamp": 1120, "open": 1.101, "high": 1.103, "low": 1.100, "close": 1.102, "complete": True},
+        {"timestamp": 1180, "open": 1.102, "high": 1.104, "low": 1.101, "close": 1.103, "complete": True},
+    ]
+    assert calculate_completed_m1_atr(candles, period=3) == pytest.approx(0.003)
+
+
+def test_atr_rejects_missing_or_incomplete_m1_bars():
+    candles = [
+        {"timestamp": 1000, "high": 1.101, "low": 1.099, "close": 1.100, "complete": True},
+        {"timestamp": 1060, "high": 1.102, "low": 1.099, "close": 1.101, "complete": True},
+        {"timestamp": 1180, "high": 1.104, "low": 1.101, "close": 1.103, "complete": True},
+        {"timestamp": 1240, "high": 1.105, "low": 1.102, "close": 1.104, "complete": True},
+    ]
+    with pytest.raises(builder.M1CandidateBuildError, match="missing M1"):
+        calculate_completed_m1_atr(candles, period=3)
+
+    candles[-1] = {**candles[-1], "complete": False}
+    with pytest.raises(builder.M1CandidateBuildError, match="completed"):
+        calculate_completed_m1_atr(candles, period=3)
