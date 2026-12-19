@@ -232,3 +232,50 @@ def test_outcome_waits_for_full_consecutive_horizon_bars():
     ]
     assert calculate_intrabar_outcome(decision, bars, horizon_minutes=3) is None
     assert calculate_intrabar_outcome(decision, bars, horizon_minutes=1) is not None
+
+
+
+def test_completed_candle_measures_ready_candidate_horizon_in_database():
+    import json
+
+    decision = {
+        "signal": "BUY",
+        "candle_timestamp": 1000,
+        "entry_reference": 1.1002,
+        "pip_size": 0.0001,
+    }
+    calls = []
+
+    class Cursor:
+        def __init__(self, row=None, rows=None):
+            self.row = row
+            self.rows = rows or []
+
+        def fetchone(self):
+            return self.row
+
+        def fetchall(self):
+            return self.rows
+
+    class OutcomeConnection:
+        def execute(self, query, params=None):
+            calls.append((query, params))
+            if "SELECT candle_timestamp, decision" in query:
+                return Cursor(rows=[(1000, decision)])
+            if "SELECT candle_timestamp, bid_high" in query:
+                return Cursor(rows=[(1060, 1.1008, 1.0999, 1.1005, 1.1009, 1.1000, 1.1006)])
+            if "INSERT INTO m1_intrabar_outcomes" in query:
+                return Cursor(row=(123,))
+            raise AssertionError("unexpected SQL in outcome measurement")
+
+    conn = OutcomeConnection()
+    inserted = measure_intrabar_outcomes_for_candle(
+        conn, account_id=123, symbol="EURUSD", candle_timestamp=1060
+    )
+    assert inserted == 1
+    insert_call = next(call for call in calls if "INSERT INTO m1_intrabar_outcomes" in call[0])
+    assert insert_call[1][0:5] == (
+        123, "EURUSD", 1000, "m1-intrabar-direction-0.1", "BUY"
+    )
+    assert insert_call[1][5] == 1
+    assert insert_call[1][6:9] == (6.0, 3.0, 3.0)
