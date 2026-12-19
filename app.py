@@ -438,6 +438,11 @@ def ctrader_credentials_status(x_start_key: str | None = Header(default=None)):
 def ctrader_demo_accounts(x_start_key: str | None = Header(default=None)):
     """Discover authorised accounts through cTrader DEMO endpoint; never trade."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.accounts_snapshot()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream is not ready.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
@@ -471,6 +476,11 @@ def ctrader_demo_symbols(
 ):
     """Return broker symbol IDs after re-verifying the selected account is DEMO."""
     _require_start_key(x_start_key)
+    if _PERSISTENT_M1_SESSION is not None:
+        try:
+            return _PERSISTENT_M1_SESSION.symbols_snapshot(account_id=account_id)
+        except (CTraderAuthError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Persistent DEMO stream cannot serve the requested symbol list.") from exc
     try:
         with _connect() as conn:
             row = conn.execute("""
