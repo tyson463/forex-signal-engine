@@ -64,10 +64,11 @@ def test_execution_gate_requires_fresh_verified_daily_risk(monkeypatch):
 
 def test_execution_gate_rejects_live_flag_and_duplicate_positions(monkeypatch):
     monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
-    monkeypatch.setenv("LIVE_TRADING_ENABLED", "true")
     candidate, account = fixtures()
-    with pytest.raises(DemoExecutionError, match="live-trading"):
-        _preflight(candidate=candidate, account_state=account, account_id=99)
+    for live_value in ("true", "1", "yes", "on", "enabled"):
+        monkeypatch.setenv("LIVE_TRADING_ENABLED", live_value)
+        with pytest.raises(DemoExecutionError, match="live-trading"):
+            _preflight(candidate=candidate, account_state=account, account_id=99)
     monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
     candidate, account = fixtures()
     account["open_positions"] = [{"symbol_id": 1}]
