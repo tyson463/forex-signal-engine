@@ -193,7 +193,9 @@ class CTraderPersistentM1Session:
                     if not isinstance(token, str) or not token.strip():
                         raise CTraderAuthError("OAuth token provider returned an empty access token.")
                 except Exception as exc:
-                    self._reactor.callFromThread(self._fail, type(exc).__name__)
+                    self._reactor.callFromThread(
+                        self._fail_generation, type(exc).__name__, generation
+                    )
                     return
                 self._reactor.callFromThread(
                     self._begin_application_auth, token, generation
@@ -434,6 +436,10 @@ class CTraderPersistentM1Session:
             self._client.startService()
         except Exception as exc:
             self._fail(type(exc).__name__)
+
+    def _fail_generation(self, reason, generation):
+        if not self._stopping and generation == self._generation:
+            self._fail(reason)
 
     def _fail(self, reason):
         self._last_error = str(reason)[:120]
