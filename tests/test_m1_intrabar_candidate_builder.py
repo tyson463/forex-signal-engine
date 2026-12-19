@@ -179,3 +179,37 @@ def test_builder_requires_fresh_quotes_and_verified_account_permissions():
             conversion_snapshot=conversion, account_state=account,
             now_timestamp=1205.5,
         )
+
+
+
+def test_builder_derives_outward_rounded_sell_protection_from_ask_exit_side(monkeypatch):
+    monkeypatch.setattr(
+        builder, "size_verified_demo_trade",
+        lambda **_kwargs: {"approved_for_sizing": True, "volume_protocol_units": 1000},
+    )
+    decision, candle, quote, contract, conversion, account = fixture_inputs()
+    decision["signal"] = "SELL"
+    decision["entry_reference"] = 1.0995
+    candle.update({
+        "open": 1.1000,
+        "high": 1.1006,
+        "low": 1.0994,
+        "close": 1.0995,
+    })
+    quote["prices"][0]["bid"] = 1.0995
+    quote["prices"][0]["ask"] = 1.0996
+    result = builder.build_m1_intrabar_demo_candidate(
+        decision=decision,
+        current_candle=candle,
+        atr=0.0005,
+        quote_snapshot=quote,
+        contract_response=contract,
+        conversion_snapshot=conversion,
+        account_state=account,
+        now_timestamp=1205.5,
+    )
+    assert result["signal"] == "SELL"
+    assert result["entry_price"] == 1.0995
+    assert result["stop_loss"] == 1.10065
+    assert result["take_profit"] == 1.0972
+    assert result["orders_submitted"] is False
