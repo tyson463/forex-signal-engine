@@ -188,10 +188,10 @@ def test_buy_outcome_measures_bid_favorable_and_adverse_excursion():
             "bid_high": 1.1008, "bid_low": 1.0999, "bid_close": 1.1005,
         }
     ]
-    result = calculate_intrabar_outcome(decision, bars, horizon_minutes=1)
+    result = calculate_intrabar_outcome(decision, bars, horizon_bars=1)
     assert result == {
         "signal": "BUY",
-        "horizon_minutes": 1,
+        "horizon_bars": 1,
         "favorable_excursion_pips": 6.0,
         "adverse_excursion_pips": 3.0,
         "final_move_pips": 3.0,
@@ -212,10 +212,10 @@ def test_sell_outcome_measures_ask_favorable_and_adverse_excursion():
             "ask_high": 1.1004, "ask_low": 1.0992, "ask_close": 1.0995,
         }
     ]
-    result = calculate_intrabar_outcome(decision, bars, horizon_minutes=1)
+    result = calculate_intrabar_outcome(decision, bars, horizon_bars=1)
     assert result == {
         "signal": "SELL",
-        "horizon_minutes": 1,
+        "horizon_bars": 1,
         "favorable_excursion_pips": 8.0,
         "adverse_excursion_pips": 4.0,
         "final_move_pips": 5.0,
@@ -232,8 +232,8 @@ def test_outcome_waits_for_full_consecutive_horizon_bars():
         {"candle_timestamp": 1060, "bid_high": 1.1002, "bid_low": 1.1, "bid_close": 1.1001},
         {"candle_timestamp": 1180, "bid_high": 1.1003, "bid_low": 1.1, "bid_close": 1.1002},
     ]
-    assert calculate_intrabar_outcome(decision, bars, horizon_minutes=3) is None
-    assert calculate_intrabar_outcome(decision, bars, horizon_minutes=1) is not None
+    assert calculate_intrabar_outcome(decision, bars, horizon_bars=3) is None
+    assert calculate_intrabar_outcome(decision, bars, horizon_bars=1) is not None
 
 
 
@@ -298,7 +298,7 @@ def test_shadow_outcome_summary_labels_positive_move_rate_not_trade_win_rate():
     )
     assert rows == [{
         "signal": "BUY",
-        "horizon_minutes": 1,
+        "horizon_bars": 1,
         "sample_count": 10,
         "average_favorable_excursion_pips": 6.5,
         "average_adverse_excursion_pips": 2.1,
