@@ -337,3 +337,43 @@ def test_persistent_demo_intent_verifier_rejects_missing_or_wrong_state(monkeypa
     request = SimpleNamespace(positionId=7001, volume=10000)
     assert app_module._verify_persistent_demo_intent(123, request) is False
     assert app_module._verify_persistent_demo_intent(True, request) is False
+
+
+
+def test_persistent_demo_intent_verifier_checks_exact_order_fingerprint(monkeypatch):
+    import app as app_module
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        clientOrderId="FSE-test-order",
+        tradeSide=1,
+        symbolId=1,
+        volume=1000,
+        relativeStopLoss=100,
+        relativeTakeProfit=200,
+    )
+    fingerprint = app_module.order_fingerprint(
+        account_id=123,
+        symbol_id=1,
+        side="BUY",
+        volume=1000,
+        relative_stop_loss=100,
+        relative_take_profit=200,
+        client_order_id="FSE-test-order",
+    )
+
+    class Cursor:
+        def fetchone(self):
+            return ("SENT", fingerprint)
+
+    class Connection:
+        def execute(self, query, params):
+            assert "demo_order_intents" in query
+            assert params == (123, "FSE-test-order")
+            return Cursor()
+
+    monkeypatch.setattr(app_module, "_connect", lambda: nullcontext(Connection()))
+    assert app_module._verify_persistent_demo_intent(123, request) is True
+    request.volume = 2000
+    assert app_module._verify_persistent_demo_intent(123, request) is False
