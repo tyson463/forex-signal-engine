@@ -27,7 +27,10 @@ from multi_timeframe import score_multi_timeframe_setup
 from candidate_engine import CandidateError, build_demo_candidate
 from ctrader_historical_data import fetch_demo_historical_candles
 from oauth_security import generate_oauth_state, validate_redirect_uri
-from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
+from demo_execution import (
+    DemoExecutionError, _preflight, execute_reserved_demo_market_order,
+    close_demo_position_for_profit, close_demo_position_for_profit_on_session,
+)
 from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
     transition_order_intent, order_fingerprint,
@@ -1390,43 +1393,56 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             "orders_submitted": False, "live_trading_enabled": False,
         }
     try:
-        with _connect() as conn:
-            row = conn.execute("""
-                SELECT access_token_enc, expires_at
-                FROM ctrader_credentials
-                WHERE id = 1
-            """).fetchone()
-        if not row:
-            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
-        access_enc, expires_at = row
-        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-        if expiry <= datetime.now(timezone.utc):
-            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
-        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
-        client_id = _required("CTRADER_CLIENT_ID")
-        client_secret = _required("CTRADER_CLIENT_SECRET")
-        authorised = discover_authorized_accounts(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token,
-        )
-        if not authorised.get("trade_permission_confirmed"):
-            raise HTTPException(status_code=403, detail="cTrader token trade scope is not confirmed.")
-        demos = [
-            item for item in authorised.get("accounts", [])
-            if item.get("classification_confirmed") and item.get("isLive") is False
-        ]
-        if len(demos) != 1:
-            raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
-        account_id = int(demos[0]["ctidTraderAccountId"])
-        select_demo_account(authorised["accounts"], account_id)
-
-        # Profit manager runs before scanning for new entries. It can protect
-        # an individually profitable position on a confirmed negative PnL trend,
-        # or rotate the weaker position once combined profit reaches $7+.
-        account_snapshot = fetch_demo_account_state(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, account_id=account_id,
-        )
+        if _PERSISTENT_M1_SESSION is not None:
+            authorised = _PERSISTENT_M1_SESSION.accounts_snapshot()
+            if not authorised.get("trade_permission_confirmed"):
+                raise HTTPException(status_code=403, detail="cTrader token trade scope is not confirmed.")
+            demos = [
+                item for item in authorised.get("accounts", [])
+                if item.get("classification_confirmed") and item.get("isLive") is False
+            ]
+            if len(demos) != 1:
+                raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
+            account_id = int(demos[0]["ctidTraderAccountId"])
+            account_snapshot = _PERSISTENT_M1_SESSION.account_state_snapshot(
+                account_id=account_id
+            )
+            account_snapshot["token_trade_permission_confirmed"] = True
+            client_id = client_secret = access_token = None
+        else:
+            with _connect() as conn:
+                row = conn.execute("""
+                    SELECT access_token_enc, expires_at
+                    FROM ctrader_credentials
+                    WHERE id = 1
+                """).fetchone()
+            if not row:
+                raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+            access_enc, expires_at = row
+            expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+            access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+            client_id = _required("CTRADER_CLIENT_ID")
+            client_secret = _required("CTRADER_CLIENT_SECRET")
+            authorised = discover_authorized_accounts(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token,
+            )
+            if not authorised.get("trade_permission_confirmed"):
+                raise HTTPException(status_code=403, detail="cTrader token trade scope is not confirmed.")
+            demos = [
+                item for item in authorised.get("accounts", [])
+                if item.get("classification_confirmed") and item.get("isLive") is False
+            ]
+            if len(demos) != 1:
+                raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
+            account_id = int(demos[0]["ctidTraderAccountId"])
+            select_demo_account(authorised["accounts"], account_id)
+            account_snapshot = fetch_demo_account_state(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+            )
         if (account_snapshot.get("mode") != "DEMO"
                 or not account_snapshot.get("account_classification_confirmed")
                 or account_snapshot.get("account_id") != account_id
@@ -1512,9 +1528,13 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     "decision": decision, "orders_submitted": False,
                     "live_trading_enabled": False,
                 }
-            fresh = fetch_demo_account_state(
-                client_id=client_id, client_secret=client_secret,
-                access_token=access_token, account_id=account_id,
+            fresh = (
+                _PERSISTENT_M1_SESSION.account_state_snapshot(account_id=account_id)
+                if _PERSISTENT_M1_SESSION is not None
+                else fetch_demo_account_state(
+                    client_id=client_id, client_secret=client_secret,
+                    access_token=access_token, account_id=account_id,
+                )
             )
             fresh_by_id = {int(p["position_id"]): p for p in fresh.get("open_positions", [])}
             fresh_target = fresh_by_id.get(int(decision["position_id"]))
@@ -1582,15 +1602,26 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 int(fresh_target["position_id"]), decision.get("exit_trigger"),
                 fresh_target_pnl,
             )
-            exit_result = close_demo_position_for_profit(
-                client_id=client_id, client_secret=client_secret,
-                access_token=access_token, account_id=account_id,
-                target_position_id=int(fresh_target["position_id"]),
-                target_volume=int(fresh_target["volume_protocol_units"]),
-                keep_position_id=int(fresh_keeper["position_id"]) if fresh_keeper else None,
-                expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
-                expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
-            )
+            if _PERSISTENT_M1_SESSION is not None:
+                exit_result = close_demo_position_for_profit_on_session(
+                    session=_PERSISTENT_M1_SESSION,
+                    account_id=account_id,
+                    target_position_id=int(fresh_target["position_id"]),
+                    target_volume=int(fresh_target["volume_protocol_units"]),
+                    keep_position_id=int(fresh_keeper["position_id"]) if fresh_keeper else None,
+                    expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
+                    expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
+                )
+            else:
+                exit_result = close_demo_position_for_profit(
+                    client_id=client_id, client_secret=client_secret,
+                    access_token=access_token, account_id=account_id,
+                    target_position_id=int(fresh_target["position_id"]),
+                    target_volume=int(fresh_target["volume_protocol_units"]),
+                    keep_position_id=int(fresh_keeper["position_id"]) if fresh_keeper else None,
+                    expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
+                    expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
+                )
             with _connect() as conn:
                 conn.execute("""
                     UPDATE profit_exit_intents
@@ -1623,7 +1654,10 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
         # callback is armed, even if the standalone M1 route is configured for
         # guarded DEMO execution. The hybrid candle+structure decision is also
         # persisted separately by the scanner and can never reach execution.
-        if os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true":
+        if (
+            _PERSISTENT_M1_SESSION is not None
+            or os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
+        ):
             m1_scan = _run_ctrader_candle_shadow_scan(
                 x_start_key, "M1", force_research_only=True,
             )
