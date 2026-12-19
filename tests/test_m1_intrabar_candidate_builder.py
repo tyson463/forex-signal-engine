@@ -317,6 +317,7 @@ def test_order_request_builder_rejects_any_non_demo_or_executable_preview():
         {"live_trading_enabled": True},
         {"orders_submitted": True},
         {"strategy_execution_enabled": True},
+        {"client_order_id": "FSE-other-candle"},
     ):
         with pytest.raises(builder.M1CandidateBuildError):
             builder.build_m1_intrabar_order_request({**candidate, **changes})
