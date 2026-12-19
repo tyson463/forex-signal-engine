@@ -118,6 +118,10 @@ class M1IntrabarStream:
             return None
         if state.bid is None or state.ask is None:
             return None
+        # Partial bid/ask updates can briefly produce a crossed cached quote.
+        # Wait for the opposite side to refresh instead of killing the stream.
+        if state.bid > state.ask:
+            return None
         if state.bid_received_at is None or state.ask_received_at is None:
             return None
 
