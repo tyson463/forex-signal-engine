@@ -1,0 +1,178 @@
+import pytest
+
+import m1_intrabar_candidate_builder as builder
+from m1_intrabar_engine import STRATEGY_VERSION
+
+
+def fixture_inputs(now=1205.0):
+    decision = {
+        "mode": "DEMO",
+        "research_only": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "live_trading_enabled": False,
+        "strategy_version": STRATEGY_VERSION,
+        "signal": "BUY",
+        "symbol": "EURUSD",
+        "pip_size": 0.0001,
+        "candle_timestamp": 1200,
+        "candle_complete": False,
+        "entry_reference": 1.1006,
+        "observed_at_timestamp": 1205.0,
+    }
+    candle = {
+        "symbol": "EURUSD",
+        "timestamp": 1200,
+        "open": 1.1000,
+        "high": 1.1006,
+        "low": 1.1000,
+        "close": 1.1005,
+        "complete": False,
+    }
+    quote = {
+        "mode": "DEMO",
+        "account_id": 123,
+        "prices": [{
+            "symbol": "EURUSD",
+            "status": "available",
+            "bid": 1.1005,
+            "ask": 1.1006,
+            "bid_received_at": now - 0.5,
+            "ask_received_at": now - 0.5,
+            "event_timestamp": 1205.0,
+        }],
+    }
+    contract = {
+        "mode": "DEMO",
+        "contract": {
+            "symbol_name": "EURUSD",
+            "digits": 5,
+            "pip_position": 4,
+            "symbol_id": 1,
+        },
+    }
+    conversion = {
+        "mode": "DEMO",
+        "source_asset_id": 2,
+        "deposit_asset_id": 3,
+        "conversion_rate": 1.0,
+        "quotes": [],
+    }
+    account = {
+        "mode": "DEMO",
+        "account_id": 123,
+        "account_classification_confirmed": True,
+        "trading_permission_confirmed": True,
+        "token_trade_permission_confirmed": True,
+        "daily_loss_status": "VERIFIED",
+        "risk_ready": True,
+        "equity": 10000,
+        "balance": 10000,
+        "daily_loss_pct": 0,
+        "open_positions_count": 0,
+        "deposit_asset_id": 3,
+    }
+    return decision, candle, quote, contract, conversion, account
+
+
+def test_builder_revalidates_live_signal_and_returns_protected_research_preview(monkeypatch):
+    captured = {}
+
+    def fake_size(**kwargs):
+        captured.update(kwargs)
+        return {
+            "approved_for_sizing": True,
+            "volume_protocol_units": 1000,
+            "risk_budget": 50.0,
+            "estimated_stop_loss": 49.0,
+            "reward_risk_ratio": 2.0,
+        }
+
+    monkeypatch.setattr(builder, "size_verified_demo_trade", fake_size)
+    decision, candle, quote, contract, conversion, account = fixture_inputs()
+    result = builder.build_m1_intrabar_demo_candidate(
+        decision=decision,
+        current_candle=candle,
+        atr=0.0005,
+        quote_snapshot=quote,
+        contract_response=contract,
+        conversion_snapshot=conversion,
+        account_state=account,
+        now_timestamp=1205.5,
+    )
+
+    assert result["candidate"] is True
+    assert result["signal"] == "BUY"
+    assert result["entry_price"] == 1.1006
+    assert result["stop_loss"] == 1.0999
+    assert result["take_profit"] == 1.1020
+    assert result["volume_protocol_units"] == 1000
+    assert result["orders_submitted"] is False
+    assert result["execution_enabled"] is False
+    assert result["research_only"] is True
+    assert result["live_trading_enabled"] is False
+    assert result["client_order_id"].startswith("FSE-")
+    assert captured["risk_pct"] == 0.5
+    assert captured["spread_pips"] == pytest.approx(1.0)
+
+
+def test_builder_rejects_signal_when_current_quote_reverses(monkeypatch):
+    decision, candle, quote, contract, conversion, account = fixture_inputs()
+    quote["prices"][0]["bid"] = 1.0998
+    quote["prices"][0]["ask"] = 1.0999
+    with pytest.raises(builder.M1CandidateBuildError, match="no longer passes"):
+        builder.build_m1_intrabar_demo_candidate(
+            decision=decision,
+            current_candle=candle,
+            atr=0.0005,
+            quote_snapshot=quote,
+            contract_response=contract,
+            conversion_snapshot=conversion,
+            account_state=account,
+            now_timestamp=1205.5,
+        )
+
+
+def test_builder_rejects_stale_or_mismatched_candle_and_live_flags():
+    decision, candle, quote, contract, conversion, account = fixture_inputs()
+    candle["timestamp"] = 1260
+    with pytest.raises(builder.M1CandidateBuildError, match="does not match"):
+        builder.build_m1_intrabar_demo_candidate(
+            decision=decision, current_candle=candle, atr=0.0005,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1205.5,
+        )
+
+    decision, candle, quote, contract, conversion, account = fixture_inputs()
+    decision["live_trading_enabled"] = True
+    with pytest.raises(builder.M1CandidateBuildError, match="non-live"):
+        builder.build_m1_intrabar_demo_candidate(
+            decision=decision, current_candle=candle, atr=0.0005,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1205.5,
+        )
+
+
+def test_builder_requires_fresh_quotes_and_verified_account_permissions():
+    decision, candle, quote, contract, conversion, account = fixture_inputs()
+    quote["prices"][0]["bid_received_at"] = 1200.0
+    quote["prices"][0]["ask_received_at"] = 1200.0
+    with pytest.raises(builder.M1CandidateBuildError, match="freshness"):
+        builder.build_m1_intrabar_demo_candidate(
+            decision=decision, current_candle=candle, atr=0.0005,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1205.5,
+        )
+
+    decision, candle, quote, contract, conversion, account = fixture_inputs()
+    account["token_trade_permission_confirmed"] = False
+    with pytest.raises(builder.M1CandidateBuildError, match="permissions"):
+        builder.build_m1_intrabar_demo_candidate(
+            decision=decision, current_candle=candle, atr=0.0005,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1205.5,
+        )
