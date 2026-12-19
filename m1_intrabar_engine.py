@@ -161,6 +161,14 @@ def reserve_one_entry_for_candle(conn, *, account_id, decision):
         raise ValueError("a verified positive DEMO account ID is required")
     if not isinstance(decision, dict) or decision.get("signal") not in {"BUY", "SELL"}:
         return False
+    if (
+        decision.get("mode") != "DEMO"
+        or decision.get("research_only") is not True
+        or decision.get("execution_enabled") is not False
+        or decision.get("orders_submitted") is not False
+        or decision.get("live_trading_enabled") is not False
+    ):
+        raise ValueError("only explicit non-live DEMO research candidates may reserve an entry claim")
     symbol = str(decision.get("symbol") or "").strip().upper()
     stamp = decision.get("candle_timestamp")
     version = str(decision.get("strategy_version") or STRATEGY_VERSION)
