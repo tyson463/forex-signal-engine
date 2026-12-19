@@ -357,7 +357,7 @@ class CTraderPersistentM1Session:
 
     def _store_candidate(self, decision):
         try:
-            self.on_candidate(decision)
+            self.on_candidate(decision, self._account_id)
         except Exception as exc:
             logger.error("M1 DEMO observation persistence failed; error_type=%s", type(exc).__name__)
 
