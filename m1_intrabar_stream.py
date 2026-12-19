@@ -152,6 +152,7 @@ class M1IntrabarStream:
                 "bid_received_at": state.bid_received_at,
                 "ask_received_at": state.ask_received_at,
                 "candle": dict(state.candle) if state.candle else None,
+                "event_timestamp": state.last_event_timestamp,
                 "candidate_emitted": state.emitted_candle is not None,
             }
         return result
