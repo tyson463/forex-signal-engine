@@ -1135,3 +1135,88 @@ def test_persistent_execution_transport_refuses_when_demo_safety_switch_is_off(m
         session.submit_demo_execution_request(
             account_id=123, request=request, intent_state="SENT"
         )
+
+
+
+def test_persistent_session_forwards_completed_candles_to_observation_sink():
+    import threading
+    import time
+
+    client = FakeClient()
+    received = []
+    done = threading.Event()
+
+    def save_candle(candle, account_id):
+        received.append((candle, account_id))
+        done.set()
+
+    session = make_session(client, on_candle=save_candle)
+    assert session.start() is True
+
+    class Account:
+        ctidTraderAccountId = 123
+        isLive = False
+
+        @staticmethod
+        def HasField(name):
+            return name == "isLive"
+
+    class AccountList:
+        ctidTraderAccount = [Account()]
+
+    class AccountScoped:
+        ctidTraderAccountId = 123
+
+    class Symbol:
+        def __init__(self, name, symbol_id, digits):
+            self.symbolName = name
+            self.symbolId = symbol_id
+            self.digits = digits
+
+    client.emit(10, object())
+    client.emit(11, AccountList())
+    client.emit(12, AccountScoped())
+    client.emit(13, type("Symbols", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("EURUSD", 1, 5), Symbol("USDJPY", 2, 3)],
+    })())
+    client.emit(14, type("Metadata", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("", 1, 5), Symbol("", 2, 3)],
+    })())
+    client.emit(15, AccountScoped())
+
+    start = 1797703205
+
+    class Spot:
+        ctidTraderAccountId = 123
+        symbolId = 1
+        timestamp = start
+        bid = 110000
+        ask = 110010
+
+        @staticmethod
+        def HasField(name):
+            return name in {"timestamp", "bid", "ask"}
+
+    client.emit(77, Spot())
+    class AskOnly:
+        ctidTraderAccountId = 123
+        symbolId = 1
+        timestamp = start + 60
+        ask = 110020
+
+        @staticmethod
+        def HasField(name):
+            return name in {"timestamp", "ask"}
+
+    client.emit(77, AskOnly())
+    assert done.wait(timeout=2)
+    candle, account_id = received[0]
+    assert account_id == 123
+    assert candle["symbol"] == "EURUSD"
+    assert candle["complete"] is True
+    assert candle["open"] == 1.1
+    assert candle["ask_open"] == 1.1001
+    assert session.health()["completed_candle_count"] == 1
+    session.stop()
