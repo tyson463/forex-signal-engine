@@ -198,6 +198,10 @@ def test_persistent_session_authenticates_demo_discovers_symbols_and_subscribes(
     client.emit(77, Spot())
     assert session.health()["tick_count"] == 1
     assert session.health()["last_tick_age_seconds"] is not None
+    snapshot = session.market_snapshot()
+    assert snapshot["EURUSD"]["bid"] == 1.1
+    assert snapshot["EURUSD"]["ask"] == 1.1001
+    assert snapshot["EURUSD"]["event_timestamp"] == 1797703205
     assert session.health()["execution_enabled"] is False
     snapshot = session.spot_snapshot(account_id=123, symbols=("EURUSD",))
     assert snapshot["mode"] == "DEMO"
