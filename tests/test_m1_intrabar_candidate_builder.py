@@ -223,3 +223,73 @@ def test_builder_derives_outward_rounded_sell_protection_from_ask_exit_side(monk
     assert result["stop_loss"] == 1.10065
     assert result["take_profit"] == 1.0972
     assert result["orders_submitted"] is False
+
+
+
+def test_order_request_builder_creates_protected_request_without_sending(monkeypatch):
+    import ctrader_session
+
+    captured = {}
+
+    def fake_build(**kwargs):
+        captured.update(kwargs)
+        return "BUILT_REQUEST"
+
+    monkeypatch.setattr(ctrader_session, "build_demo_market_order_request", fake_build)
+    candidate = {
+        "mode": "DEMO",
+        "approved_for_sizing": True,
+        "research_only": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "live_trading_enabled": False,
+        "strategy_execution_enabled": False,
+        "account_id": 123,
+        "symbol_id": 1,
+        "volume_protocol_units": 1000,
+        "side": "BUY",
+        "entry_price": 1.1006,
+        "stop_loss": 1.0999,
+        "take_profit": 1.1020,
+        "client_order_id": "FSE-test-id",
+    }
+    assert builder.build_m1_intrabar_order_request(candidate) == "BUILT_REQUEST"
+    assert captured == {
+        "account_id": 123,
+        "symbol_id": 1,
+        "side": "BUY",
+        "volume": 1000,
+        "entry_price": 1.1006,
+        "stop_loss": 1.0999,
+        "take_profit": 1.1020,
+        "client_order_id": "FSE-test-id",
+    }
+
+
+def test_order_request_builder_rejects_any_non_demo_or_executable_preview():
+    candidate = {
+        "mode": "DEMO",
+        "approved_for_sizing": True,
+        "research_only": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+        "live_trading_enabled": False,
+        "strategy_execution_enabled": False,
+        "account_id": 123,
+        "symbol_id": 1,
+        "volume_protocol_units": 1000,
+        "side": "BUY",
+        "entry_price": 1.1006,
+        "stop_loss": 1.0999,
+        "take_profit": 1.1020,
+        "client_order_id": "FSE-test-id",
+    }
+    for changes in (
+        {"mode": "LIVE"},
+        {"execution_enabled": True},
+        {"live_trading_enabled": True},
+        {"orders_submitted": True},
+        {"strategy_execution_enabled": True},
+    ):
+        with pytest.raises(builder.M1CandidateBuildError):
+            builder.build_m1_intrabar_order_request({**candidate, **changes})
