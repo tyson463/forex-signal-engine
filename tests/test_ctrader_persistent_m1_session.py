@@ -544,6 +544,11 @@ def test_account_state_reads_are_queued_on_the_persistent_demo_socket(monkeypatc
 
     class AccountList:
         ctidTraderAccount = [Account()]
+        permissionScope = 1
+
+        @staticmethod
+        def HasField(name):
+            return name == "permissionScope"
 
     class AccountScoped:
         ctidTraderAccountId = 123
