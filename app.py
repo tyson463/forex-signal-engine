@@ -107,6 +107,7 @@ def _verify_persistent_demo_intent(account_id, request) -> bool:
                 SELECT state, request_fingerprint
                 FROM demo_order_intents
                 WHERE account_id=%s AND client_order_id=%s
+                FOR UPDATE
             """, (account_id, client_order_id)).fetchone()
         return bool(row and row[0] == "SENT" and row[1] == fingerprint)
 
@@ -116,6 +117,7 @@ def _verify_persistent_demo_intent(account_id, request) -> bool:
             row = conn.execute("""
                 SELECT state FROM profit_exit_intents
                 WHERE account_id=%s AND position_id=%s
+                FOR UPDATE
             """, (account_id, position_id)).fetchone()
         return bool(row and row[0] == "SENT")
 
@@ -125,6 +127,7 @@ def _verify_persistent_demo_intent(account_id, request) -> bool:
             row = conn.execute("""
                 SELECT state FROM demo_order_intents
                 WHERE account_id=%s AND order_id=%s
+                FOR UPDATE
             """, (account_id, order_id)).fetchone()
         return bool(row and row[0] in {"SENT", "ACCEPTED", "PARTIAL"})
     return False
