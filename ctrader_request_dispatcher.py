@@ -123,13 +123,27 @@ class CTraderRequestDispatcher:
             if item is None:
                 return False
             if payload_type == self._error_type:
+                try:
+                    broker_error = extract(message)
+                except Exception:
+                    self._abort_locked("cTrader broker error response could not be decoded")
+                    return True
+                expected_account = item["account_id"]
+                error_account = self._account_id(broker_error)
+                if expected_account is not None and error_account is not None and error_account != expected_account:
+                    self._abort_locked("cTrader broker error account did not match the authenticated DEMO account")
+                    return True
                 self._finish_locked(item, error=CTraderSessionError(
                     "cTrader rejected the pending DEMO request"
                 ))
                 return True
             if payload_type != item["expected"]:
                 return False
-            response = extract(message)
+            try:
+                response = extract(message)
+            except Exception:
+                self._abort_locked("cTrader response could not be decoded")
+                return True
             expected_account = item["account_id"]
             if expected_account is not None and self._account_id(response) != expected_account:
                 self._finish_locked(item, error=CTraderSessionError(
