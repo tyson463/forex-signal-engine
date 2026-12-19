@@ -106,3 +106,59 @@ def test_dispatcher_rejects_invalid_account():
     )
     with pytest.raises(ValueError):
         dispatcher.submit("one", expected_payload_type=10, account_id=0)
+
+
+def test_dispatcher_allows_handshake_response_without_account_id():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    future = dispatcher.submit(
+        "application-auth",
+        expected_payload_type=10,
+        validate_response=lambda response: getattr(response, "accepted", False),
+    )
+
+    class AuthResponse:
+        accepted = True
+
+    assert dispatcher.handle_message(Message(10), lambda _: AuthResponse())
+    assert future.result().accepted is True
+
+
+def test_dispatcher_rejects_account_list_when_validator_fails():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    future = dispatcher.submit(
+        "account-list",
+        expected_payload_type=10,
+        validate_response=lambda response: any(
+            account.ctidTraderAccountId == 123 and account.isLive is False
+            for account in response.accounts
+        ),
+    )
+
+    class Account:
+        ctidTraderAccountId = 456
+        isLive = False
+
+    class AccountList:
+        accounts = [Account()]
+
+    assert dispatcher.handle_message(Message(10), lambda _: AccountList())
+    with pytest.raises(CTraderSessionError, match="validation"):
+        future.result()
+
+
+def test_dispatcher_rejects_invalid_optional_account_id():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    with pytest.raises(ValueError):
+        dispatcher.submit("bad", expected_payload_type=10, account_id=0)
