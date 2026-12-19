@@ -464,8 +464,8 @@ class CTraderPersistentM1Session:
             raise CTraderAuthError("Unsupported cTrader candle period.")
         if isinstance(count, bool) or not isinstance(count, int) or not 200 <= count <= 500:
             raise CTraderAuthError("Candle count must be between 200 and 500.")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 20:
-            raise ValueError("Historical request timeout must be between 0 and 20 seconds.")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 120:
+            raise ValueError("Historical request timeout must be between 0 and 120 seconds.")
         request = build_trendbars_request(
             self._account_id, self._symbol_ids[selected]["symbol_id"],
             period, count=count,
@@ -514,7 +514,7 @@ class CTraderPersistentM1Session:
         from concurrent.futures import Future
 
         result = Future()
-        if timeout <= 0 or timeout > 20 or expected_payload_type is None:
+        if timeout <= 0 or timeout > 120 or expected_payload_type is None:
             result.set_exception(ValueError("valid response type and timeout are required"))
             return result
 
