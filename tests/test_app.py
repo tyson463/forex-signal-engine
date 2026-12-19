@@ -295,3 +295,45 @@ def test_persistent_m1_stream_refuses_non_demo_or_live_enabled_configuration(mon
     )
     app_module._start_persistent_m1_stream_if_enabled()
     assert app_module._PERSISTENT_M1_SESSION is None
+
+
+
+def test_persistent_demo_intent_verifier_binds_profit_close_to_exact_volume(monkeypatch):
+    import app as app_module
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    class Cursor:
+        def fetchone(self):
+            return ("SENT", 10000)
+
+    class Connection:
+        def execute(self, query, params):
+            assert "profit_exit_intents" in query
+            assert params == (123, 7001)
+            return Cursor()
+
+    monkeypatch.setattr(app_module, "_connect", lambda: nullcontext(Connection()))
+    matching = SimpleNamespace(positionId=7001, volume=10000)
+    mismatched = SimpleNamespace(positionId=7001, volume=9999)
+    assert app_module._verify_persistent_demo_intent(123, matching) is True
+    assert app_module._verify_persistent_demo_intent(123, mismatched) is False
+
+
+def test_persistent_demo_intent_verifier_rejects_missing_or_wrong_state(monkeypatch):
+    import app as app_module
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    class Cursor:
+        def fetchone(self):
+            return ("UNKNOWN", 10000)
+
+    class Connection:
+        def execute(self, _query, _params):
+            return Cursor()
+
+    monkeypatch.setattr(app_module, "_connect", lambda: nullcontext(Connection()))
+    request = SimpleNamespace(positionId=7001, volume=10000)
+    assert app_module._verify_persistent_demo_intent(123, request) is False
+    assert app_module._verify_persistent_demo_intent(True, request) is False
