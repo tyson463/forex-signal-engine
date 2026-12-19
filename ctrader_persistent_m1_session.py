@@ -31,8 +31,6 @@ from ctrader_session import (
     build_demo_trader_request,
     build_asset_list_request,
     build_conversion_symbols_request,
-    build_daily_cashflow_request,
-    build_daily_deals_request,
     build_daily_deals_request,
     build_daily_cashflow_request,
     build_subscribe_spots_request,
@@ -490,7 +488,7 @@ class CTraderPersistentM1Session:
     def contract_snapshot(self, *, account_id, symbol):
         """Return validated broker contract metadata already loaded on this socket."""
         from ctrader_auth import CTraderAuthError
-        from ctrader_contracts import ContractMetadataError
+        from ctrader_contracts import ContractMetadataError, parse_symbol_contract
 
         if self._stage != "streaming":
             raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
