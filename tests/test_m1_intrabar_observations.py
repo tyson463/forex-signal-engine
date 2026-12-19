@@ -5,6 +5,7 @@ from m1_intrabar_observations import (
     record_intrabar_candidate,
     ensure_intrabar_candle_schema,
     record_intrabar_candle,
+    calculate_intrabar_outcome,
 )
 
 
