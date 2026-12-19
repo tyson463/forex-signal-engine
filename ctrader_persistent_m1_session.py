@@ -848,6 +848,7 @@ class CTraderPersistentM1Session:
                 or getattr(request, "label", "") != "ForexSignalEngine-DEMO"
                 or not isinstance(getattr(request, "clientOrderId", None), str)
                 or not getattr(request, "clientOrderId", "").strip()
+                or len(request.clientOrderId) > 50
             ):
                 raise CTraderAuthError("DEMO market order must be a configured-symbol, labelled, protected order.")
         elif request_kind == "close_position":
