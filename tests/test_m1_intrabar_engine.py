@@ -25,6 +25,7 @@ def test_rising_developing_candle_selects_buy():
     assert result["signal"] == "BUY"
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
+    assert result["live_trading_enabled"] is False
 
 
 def test_falling_developing_candle_selects_sell():
@@ -40,6 +41,7 @@ def test_small_move_waits_instead_of_forcing_trade():
 def test_wide_spread_waits():
     result = evaluate_intrabar_opportunity(**snapshot(bid=1.10012, ask=1.10050))
     assert result["signal"] == "WAIT"
+    assert result["live_trading_enabled"] is False
     assert "Spread" in result["reason"]
 
 
