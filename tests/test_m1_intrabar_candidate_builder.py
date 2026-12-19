@@ -44,6 +44,7 @@ def fixture_inputs(now=1205.0):
     }
     contract = {
         "mode": "DEMO",
+        "account_id": 123,
         "contract": {
             "symbol_name": "EURUSD",
             "digits": 5,
@@ -53,6 +54,7 @@ def fixture_inputs(now=1205.0):
     }
     conversion = {
         "mode": "DEMO",
+        "account_id": 123,
         "source_asset_id": 2,
         "deposit_asset_id": 3,
         "conversion_rate": 1.0,
