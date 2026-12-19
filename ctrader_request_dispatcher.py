@@ -1,9 +1,9 @@
-"""Single-flight cTrader request dispatcher for a persistent DEMO connection.
+"""Single-flight cTrader dispatcher with SDK client-message correlation.
 
-Spot events are delivered immediately while ordinary request/response work is
-serialized. The transport owns socket lifecycle and calls handle_message from
-its protobuf callback. This module never creates a client or submits orders.
-"""
+Spot events are delivered immediately. Ordinary requests are serialized and
+matched by clientMsgId plus expected payload type, preventing same-type or late
+responses from being assigned to the wrong request. This module never creates
+a client or submits orders.
 from __future__ import annotations
 
 from collections import deque
@@ -18,11 +18,10 @@ class CTraderSessionError(RuntimeError):
 
 
 class CTraderRequestDispatcher:
-    """Multiplex unsolicited spot events with FIFO, single-flight API requests.
+    """Multiplex spot events and correlate single-flight requests safely.
 
-    cTrader responses are matched by expected payload type. Account-scoped
-    requests additionally verify the response account ID; handshake and
-    account-list responses can supply a validator for their own schema.
+    Account-scoped responses verify the authenticated DEMO account. Handshake
+    and account-list responses can additionally supply a schema validator.
     """
 
     def __init__(self, *, send=None, send_with_id=None, error_payload_type,
