@@ -517,43 +517,6 @@ class CTraderPersistentM1Session:
             "source": "persistent_demo_session",
         }
 
-    def daily_history(
-        self, *, account_id, from_timestamp, to_timestamp, timeout=120.0,
-    ):
-        """Fetch account-scoped deals and cashflows on the persistent DEMO socket."""
-        from ctrader_auth import CTraderAuthError
-
-        if self._stage != "streaming":
-            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
-        if isinstance(account_id, bool) or account_id != self._account_id:
-            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
-        deals_future = self.submit_request(
-            build_daily_deals_request(account_id, from_timestamp, to_timestamp),
-            expected_payload_type=self._request_types["deals"]().payloadType,
-            timeout=timeout,
-            account_id=self._account_id,
-        )
-        cashflows_future = self.submit_request(
-            build_daily_cashflow_request(account_id, from_timestamp, to_timestamp),
-            expected_payload_type=self._request_types["cashflows"]().payloadType,
-            timeout=timeout,
-            account_id=self._account_id,
-        )
-        deals = self._await_request(deals_future, timeout, "daily deals")
-        cashflows = self._await_request(cashflows_future, timeout, "daily cashflows")
-        if (
-            getattr(deals, "ctidTraderAccountId", None) != self._account_id
-            or getattr(cashflows, "ctidTraderAccountId", None) != self._account_id
-        ):
-            raise CTraderAuthError("Daily history belongs to a different DEMO account.")
-        return {
-            "deals": deals,
-            "cashflows": cashflows,
-            "permission_scope": self._permission_scope,
-            "trade_permission_confirmed": self._permission_scope == 1,
-            "source": "persistent_demo_session",
-        }
-
     def conversion_quotes(
         self, *, account_id, source_asset_id, deposit_asset_id, timeout=20.0,
     ):
@@ -732,7 +695,7 @@ class CTraderPersistentM1Session:
         }
         received = {}
         for key, future in pending.items():
-            response = future.result(timeout=timeout + 5)
+            response = self._await_request(future, timeout, "account state")
             if getattr(response, "ctidTraderAccountId", None) != self._account_id:
                 raise CTraderAuthError("Account-state response belongs to a different DEMO account.")
             received[key] = response.trader if key == "trader" else response
@@ -767,8 +730,8 @@ class CTraderPersistentM1Session:
             raise CTraderAuthError("Unsupported cTrader candle period.")
         if isinstance(count, bool) or not isinstance(count, int) or not 200 <= count <= 500:
             raise CTraderAuthError("Candle count must be between 200 and 500.")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 120:
-            raise ValueError("Historical request timeout must be between 0 and 120 seconds.")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 20:
+            raise ValueError("Historical request timeout must be between 0 and 20 seconds.")
         request = build_trendbars_request(
             self._account_id, self._symbol_ids[selected]["symbol_id"],
             period, count=count,
@@ -824,7 +787,7 @@ class CTraderPersistentM1Session:
         from concurrent.futures import Future
 
         result = Future()
-        if timeout <= 0 or timeout > 120 or expected_payload_type is None:
+        if timeout <= 0 or timeout > 20 or expected_payload_type is None:
             result.set_exception(ValueError("valid response type and timeout are required"))
             return result
 
@@ -872,7 +835,7 @@ class CTraderPersistentM1Session:
             expected_payload_type=self._request_types[stage]().payloadType,
             account_id=account_id,
             validate_response=validator,
-            timeout=25.0,
+            timeout=20.0,
         )
 
         generation = self._generation
