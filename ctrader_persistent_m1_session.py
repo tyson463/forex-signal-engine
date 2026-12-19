@@ -57,7 +57,8 @@ class CTraderPersistentM1Session:
 
     def __init__(
         self, *, client_id, client_secret, access_token,
-        on_candidate=None, access_token_provider=None, selected_account_id=None, symbols=None,
+        on_candidate=None, access_token_provider=None, intent_verifier=None,
+        selected_account_id=None, symbols=None,
         pip_sizes=None, client_factory=None, protobuf=None,
         request_types=None, reactor=None,
     ):
@@ -79,8 +80,11 @@ class CTraderPersistentM1Session:
         self.access_token = access_token
         if access_token_provider is not None and not callable(access_token_provider):
             raise ValueError("access_token_provider must be callable")
+        if intent_verifier is not None and not callable(intent_verifier):
+            raise ValueError("intent_verifier must be callable")
         self.on_candidate = on_candidate
         self.access_token_provider = access_token_provider
+        self.intent_verifier = intent_verifier
         self.selected_account_id = selected_account_id
         self.symbols = selected
         self.pip_sizes = dict(pip_sizes or {s: _default_pip_size(s) for s in selected})
@@ -863,6 +867,15 @@ class CTraderPersistentM1Session:
             order_id = getattr(request, "orderId", 0)
             if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
                 raise CTraderAuthError("DEMO order cancellation requires a positive order ID.")
+
+        if self.intent_verifier is None:
+            raise CTraderAuthError("A durable order-ledger verifier is required before DEMO submission.")
+        try:
+            verified = self.intent_verifier(self._account_id, request)
+        except Exception as exc:
+            raise CTraderAuthError("Durable DEMO order intent could not be verified.") from exc
+        if verified is not True:
+            raise CTraderAuthError("Durable DEMO order intent verification failed.")
 
         return self.submit_request(
             request,
