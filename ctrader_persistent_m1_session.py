@@ -586,6 +586,12 @@ class CTraderPersistentM1Session:
             stop_on_reactor()
         return True
 
+    def market_snapshot(self):
+        """Return current in-memory M1 quote/candle state without opening a connection."""
+        if self._adapter is None:
+            return {}
+        return self._adapter.stream.snapshot()
+
     def health(self):
         age = None if self._last_tick_at is None else max(0.0, time.time() - self._last_tick_at)
         return {
