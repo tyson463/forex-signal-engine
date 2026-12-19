@@ -334,8 +334,9 @@ def m1_shadow_performance(
         raise HTTPException(status_code=422, detail="days must be between 1 and 30")
     session = _PERSISTENT_M1_SESSION
     if session is None or session.account_id is None:
+        state = "disabled" if session is None else session.health()["state"]
         return {
-            "state": "stream_disabled",
+            "state": state,
             "days": days,
             "samples": [],
             "research_only": True,
