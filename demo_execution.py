@@ -32,12 +32,16 @@ def _live_trading_is_disabled() -> bool:
     return value in {"", "false", "0", "no", "off"}
 
 
+def _demo_mode_is_enabled() -> bool:
+    return MODE == "DEMO" and os.getenv("MODE", "DEMO").strip().upper() == "DEMO"
+
+
 class DemoExecutionError(RuntimeError):
     """Raised when autonomous DEMO execution prerequisites are not met."""
 
 
 def _preflight(*, candidate, account_state, account_id):
-    if MODE != "DEMO" or LIVE_TRADING_ENABLED or not _live_trading_is_disabled():
+    if not _demo_mode_is_enabled() or LIVE_TRADING_ENABLED or not _live_trading_is_disabled():
         raise DemoExecutionError("Live mode is disabled; only DEMO execution is allowed.")
     if not _live_trading_is_disabled():
         raise DemoExecutionError("Runtime live-trading flag must remain false.")
