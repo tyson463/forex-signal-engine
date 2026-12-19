@@ -41,6 +41,7 @@ from ctrader_session import (
 )
 from m1_intrabar_stream import M1IntrabarStream
 from ctrader_trendbars import build_trendbars_request, decode_trendbars
+from ctrader_contracts import parse_symbol_contract
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,8 @@ class CTraderPersistentM1Session:
         self._account_id = None
         self._permission_scope = None
         self._symbol_ids = {}
+        self._light_symbols = {}
+        self._full_symbols = {}
         self._available_symbol_count = 0
         self._metadata = {}
         self._stage = "stopped"
@@ -304,16 +307,19 @@ class CTraderPersistentM1Session:
         self._available_symbol_count = len(response.symbol)
         wanted = set(self.symbols)
         found = {}
+        light_symbols = {}
         for item in response.symbol:
             name = str(getattr(item, "symbolName", "") or "")
             symbol_id = getattr(item, "symbolId", None)
             key = _normalise_symbol(name)
             if key in wanted and symbol_id:
                 found[key] = {"symbol_id": int(symbol_id), "symbol_name": name}
+                light_symbols[key] = item
         missing = sorted(wanted - set(found))
         if missing:
             raise CTraderAuthError("Broker is missing configured M1 symbols: " + ",".join(missing))
         self._symbol_ids = found
+        self._light_symbols = light_symbols
         self._stage = "metadata"
         ids = [found[symbol]["symbol_id"] for symbol in self.symbols]
         self._submit(
@@ -326,14 +332,17 @@ class CTraderPersistentM1Session:
     def _on_metadata(self, response):
         wanted_ids = {item["symbol_id"] for item in self._symbol_ids.values()}
         metadata = {}
+        full_symbols = {}
         for item in response.symbol:
             symbol_id = int(getattr(item, "symbolId", 0) or 0)
             digits = getattr(item, "digits", None)
             if symbol_id in wanted_ids and isinstance(digits, int) and not isinstance(digits, bool) and 0 <= digits <= 10:
                 metadata[symbol_id] = {"digits": digits}
+                full_symbols[symbol_id] = item
         if set(metadata) != wanted_ids:
             raise CTraderAuthError("Broker returned incomplete price precision metadata for M1 symbols.")
         self._metadata = metadata
+        self._full_symbols = full_symbols
         adapter_symbols = {
             symbol: {
                 "symbol_id": self._symbol_ids[symbol]["symbol_id"],
@@ -476,6 +485,36 @@ class CTraderPersistentM1Session:
             "market_prices_available": any(row["status"] == "available" for row in rows),
             "complete": all(row["status"] == "available" for row in rows),
             "prices": rows,
+        }
+
+    def contract_snapshot(self, *, account_id, symbol):
+        """Return validated broker contract metadata already loaded on this socket."""
+        from ctrader_auth import CTraderAuthError
+        from ctrader_contracts import ContractMetadataError
+
+        if self._stage != "streaming":
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if isinstance(account_id, bool) or account_id != self._account_id:
+            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        selected = _normalise_symbol(symbol)
+        if selected not in self._symbol_ids:
+            raise CTraderAuthError("Contract symbol is outside the persistent DEMO watchlist.")
+        symbol_id = self._symbol_ids[selected]["symbol_id"]
+        light = self._light_symbols.get(selected)
+        full = self._full_symbols.get(symbol_id)
+        if light is None or full is None:
+            raise ContractMetadataError("Complete broker contract metadata is unavailable.")
+        contract = parse_symbol_contract(
+            light, full, expected_symbol_id=symbol_id
+        )
+        return {
+            "mode": "DEMO",
+            "account_id": self._account_id,
+            "account_classification_confirmed": True,
+            "read_only": True,
+            "orders_submitted": False,
+            "contract": contract,
+            "source": "persistent_demo_session",
         }
 
     def daily_history(
