@@ -393,3 +393,36 @@ def test_persistent_m1_stream_refuses_when_live_trading_flag_is_not_explicitly_f
         monkeypatch.setenv("LIVE_TRADING_ENABLED", live_value)
         app_module._start_persistent_m1_stream_if_enabled()
         assert app_module._PERSISTENT_M1_SESSION is None
+
+
+
+def test_m1_shadow_performance_endpoint_is_demo_research_only(monkeypatch):
+    import app as app_module
+    from contextlib import nullcontext
+
+    class Cursor:
+        def fetchall(self):
+            return [("SELL", 3, 4, 8.0, 2.0, 4.5, 0.75)]
+
+    class Connection:
+        def execute(self, query, params):
+            assert "m1_intrabar_outcomes" in query
+            assert params == (123, 14)
+            return Cursor()
+
+    class PersistentSession:
+        account_id = 123
+
+        @staticmethod
+        def health():
+            return {"state": "streaming", "mode": "DEMO"}
+
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", PersistentSession())
+    monkeypatch.setattr(app_module, "_require_start_key", lambda _value: None)
+    monkeypatch.setattr(app_module, "_connect", lambda: nullcontext(Connection()))
+    result = app_module.m1_shadow_performance(days=14, x_start_key="test")
+    assert result["mode"] == "DEMO"
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+    assert result["samples"][0]["positive_final_move_rate_pct"] == 75.0
