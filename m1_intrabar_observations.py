@@ -112,7 +112,7 @@ def ensure_intrabar_outcome_schema(conn):
 
 def calculate_intrabar_outcome(decision, bars, *, horizon_minutes):
     """Measure conservative next-full-minute MFE/MAE without assuming TP/SL."""
-    if horizon_minutes not in {1, 3, 5, 10}:
+    if isinstance(horizon_minutes, bool) or horizon_minutes not in {1, 3, 5, 10}:
         raise ValueError("outcome horizon must be 1, 3, 5, or 10 minutes")
     if not isinstance(decision, dict):
         return None
@@ -123,7 +123,7 @@ def calculate_intrabar_outcome(decision, bars, *, horizon_minutes):
     entry = decision.get("entry_reference")
     pip = decision.get("pip_size")
     if (
-        isinstance(stamp, bool) or not isinstance(stamp, int)
+        isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= 0
         or isinstance(entry, bool) or not isinstance(entry, (int, float))
         or isinstance(pip, bool) or not isinstance(pip, (int, float))
         or not isfinite(float(entry)) or not isfinite(float(pip))
