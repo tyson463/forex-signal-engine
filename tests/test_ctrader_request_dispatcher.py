@@ -333,10 +333,11 @@ def test_dispatcher_routes_request_specific_order_error_without_misrouting_fifo(
     assert dispatcher.handle_message(Message(55), lambda _message: OrderError())
     with pytest.raises(CTraderSessionError, match="ORDER_REJECTED"):
         first.result()
-    assert sent == ["market-order", "account-read"]
-    assert dispatcher.closed is False
-    assert dispatcher.handle_message(Message(11), lambda _message: Response(123))
-    assert second.result().ctidTraderAccountId == 123
+    with pytest.raises(CTraderSessionError, match="closed"):
+        second.result()
+    assert sent == ["market-order"]
+    assert dispatcher.closed is True
+    assert dispatcher.handle_message(Message(11), lambda _message: Response(123)) is False
 
 
 def test_dispatcher_poisoned_when_request_specific_order_error_has_wrong_account():
