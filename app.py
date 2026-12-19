@@ -44,6 +44,7 @@ from candle_demo_execution import execute_completed_candle
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
+from m1_intrabar_engine import ensure_intrabar_entry_schema
 from m1_intrabar_observations import (
     ensure_intrabar_observation_schema, record_intrabar_candidate,
     ensure_intrabar_candle_schema, record_intrabar_candle,
@@ -68,6 +69,7 @@ def initialize_database_schema() -> None:
         ensure_strategy_observation_schema(conn)
         ensure_intrabar_observation_schema(conn)
         ensure_intrabar_candle_schema(conn)
+        ensure_intrabar_entry_schema(conn)
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
     _start_persistent_m1_stream_if_enabled()
 
