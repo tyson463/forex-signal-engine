@@ -4,6 +4,8 @@ Spot events are delivered immediately. Ordinary requests are serialized and
 matched by clientMsgId plus expected payload type, preventing same-type or late
 responses from being assigned to the wrong request. This module never creates
 a client or submits orders.
+"""
+
 from __future__ import annotations
 
 from collections import deque
