@@ -184,6 +184,9 @@ class CTraderPersistentM1Session:
             "error": ProtoOAErrorRes,
             "order_error": ProtoOAOrderErrorEvent,
             "execution": ProtoOAExecutionEvent,
+            "new_order": ProtoOANewOrderReq,
+            "close_position": ProtoOAClosePositionReq,
+            "cancel_order": ProtoOACancelOrderReq,
             "spot": ProtoOASpotEvent,
         }
         self._protobuf = Protobuf
@@ -786,6 +789,70 @@ class CTraderPersistentM1Session:
             return future.result(timeout=timeout + 5)
         except FutureTimeout as exc:
             raise CTraderSessionError(f"cTrader {label} request timed out.") from exc
+
+    def submit_demo_execution_request(
+        self, *, account_id, request, intent_state, timeout=20.0,
+    ):
+        """Submit a persisted DEMO order/close/cancel intent on this same socket."""
+        from ctrader_auth import CTraderAuthError
+
+        if self._stage != "streaming":
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if isinstance(account_id, bool) or account_id != self._account_id:
+            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        if intent_state != "SENT":
+            raise CTraderAuthError("Execution intent must be durably marked SENT before broker submission.")
+        if timeout <= 0 or timeout > 20:
+            raise CTraderAuthError("DEMO execution response timeout must be between 0 and 20 seconds.")
+
+        request_types = {
+            key: self._request_types[key]
+            for key in ("new_order", "close_position", "cancel_order")
+        }
+        request_kind = next(
+            (key for key, message_type in request_types.items()
+             if isinstance(request, message_type)),
+            None,
+        )
+        if request_kind is None:
+            raise CTraderAuthError("Only DEMO market-order, position-close, or order-cancel requests are accepted.")
+        if getattr(request, "ctidTraderAccountId", None) != self._account_id:
+            raise CTraderAuthError("Execution request account does not match the authenticated DEMO account.")
+
+        if request_kind == "new_order":
+            symbol_id = getattr(request, "symbolId", None)
+            allowed_symbol_ids = {
+                item["symbol_id"] for item in self._symbol_ids.values()
+            }
+            if (
+                symbol_id not in allowed_symbol_ids
+                or getattr(request, "orderType", None) != 1
+                or getattr(request, "tradeSide", None) not in (1, 2)
+                or not isinstance(getattr(request, "volume", None), int)
+                or request.volume <= 0
+                or getattr(request, "relativeStopLoss", 0) <= 0
+                or getattr(request, "relativeTakeProfit", 0) <= 0
+                or getattr(request, "label", "") != "ForexSignalEngine-DEMO"
+                or not getattr(request, "clientOrderId", "")
+            ):
+                raise CTraderAuthError("DEMO market order must be a configured-symbol, labelled, protected order.")
+        elif request_kind == "close_position":
+            if (
+                getattr(request, "positionId", 0) <= 0
+                or getattr(request, "volume", 0) <= 0
+            ):
+                raise CTraderAuthError("DEMO position close requires a positive position ID and volume.")
+        elif request_kind == "cancel_order":
+            if getattr(request, "orderId", 0) <= 0:
+                raise CTraderAuthError("DEMO order cancellation requires a positive order ID.")
+
+        return self.submit_request(
+            request,
+            expected_payload_type=self._request_types["execution"]().payloadType,
+            timeout=timeout,
+            account_id=self._account_id,
+            error_payload_types=(self._request_types["order_error"]().payloadType,),
+        )
 
     def submit_request(
         self, request, *, expected_payload_type, timeout=20.0,
