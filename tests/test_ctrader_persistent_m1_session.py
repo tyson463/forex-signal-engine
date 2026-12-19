@@ -1025,6 +1025,32 @@ def test_persistent_demo_execution_refuses_missing_durable_ledger_verifier(monke
         )
 
 
+def test_persistent_demo_execution_rejects_unverified_ledger_callback(monkeypatch):
+    session = make_session(
+        FakeClient(), intent_verifier=lambda _account_id, _request: None
+    )
+    session._stage = "streaming"
+    session._account_id = 123
+    session._symbol_ids = {"EURUSD": {"symbol_id": 1}}
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
+    request = session._request_types["new_order"]()
+    request.ctidTraderAccountId = 123
+    request.symbolId = 1
+    request.orderType = 1
+    request.tradeSide = 1
+    request.volume = 1000
+    request.relativeStopLoss = 100
+    request.relativeTakeProfit = 200
+    request.label = "ForexSignalEngine-DEMO"
+    request.clientOrderId = "unverified-ledger"
+    with pytest.raises(Exception, match="verification failed"):
+        session.submit_demo_execution_request(
+            account_id=123, request=request, intent_state="SENT"
+        )
+
+
 def test_guarded_demo_market_order_rejects_unprotected_or_unlabelled_requests(monkeypatch):
     session = make_session(
         FakeClient(), intent_verifier=lambda _account_id, _request: True
