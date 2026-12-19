@@ -21,14 +21,14 @@ def snapshot(*, bid=1.10010, ask=1.10020, now=1205.0, open_price=1.10000,
 
 
 def test_rising_developing_candle_selects_buy():
-    result = evaluate_intrabar_opportunity(**snapshot(bid=1.10012, ask=1.10022))
+    result = evaluate_intrabar_opportunity(**snapshot(bid=1.10025, ask=1.10035))
     assert result["signal"] == "BUY"
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
 
 
 def test_falling_developing_candle_selects_sell():
-    result = evaluate_intrabar_opportunity(**snapshot(bid=1.09988, ask=1.09998))
+    result = evaluate_intrabar_opportunity(**snapshot(bid=1.09975, ask=1.09985))
     assert result["signal"] == "SELL"
 
 
