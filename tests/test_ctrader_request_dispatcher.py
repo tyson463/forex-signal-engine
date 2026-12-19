@@ -215,3 +215,29 @@ def test_dispatcher_requires_validator_to_return_exact_true():
     assert dispatcher.handle_message(Message(10), lambda _: object()) is True
     with pytest.raises(CTraderSessionError, match="validation"):
         future.result()
+
+
+def test_dispatcher_poisoned_when_response_cannot_be_decoded():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    future = dispatcher.submit("one", expected_payload_type=10, account_id=123)
+    assert dispatcher.handle_message(Message(10), lambda _message: (_ for _ in ()).throw(ValueError("bad protobuf"))) is True
+    assert dispatcher.closed is True
+    with pytest.raises(CTraderSessionError, match="could not be decoded"):
+        future.result()
+
+
+def test_dispatcher_rejects_broker_error_for_wrong_account():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    future = dispatcher.submit("one", expected_payload_type=10, account_id=123)
+    assert dispatcher.handle_message(Message(99), lambda _: Response(456)) is True
+    assert dispatcher.closed is True
+    with pytest.raises(CTraderSessionError, match="error account"):
+        future.result()
