@@ -37,6 +37,7 @@ def candidate(**changes):
         "research_only": True,
         "execution_enabled": False,
         "orders_submitted": False,
+        "live_trading_enabled": False,
         **changes,
     }
 
@@ -76,6 +77,7 @@ def test_non_candidate_is_ignored():
     {"research_only": False},
     {"execution_enabled": True},
     {"orders_submitted": True},
+    {"live_trading_enabled": True},
 ])
 def test_observation_rejects_non_research_or_executable_decisions(changes):
     with pytest.raises(ValueError):
