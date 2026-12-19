@@ -84,7 +84,7 @@ def fake_request_types():
     }
 
 
-def make_session(client, access_token_provider=None):
+def make_session(client, access_token_provider=None, symbols=("EURUSD", "USDJPY")):
     return CTraderPersistentM1Session(
         client_id="app-id",
         client_secret="app-secret",
@@ -94,7 +94,7 @@ def make_session(client, access_token_provider=None):
         protobuf=FakeProtobuf,
         request_types=fake_request_types(),
         reactor=FakeReactor(),
-        symbols=("EURUSD", "USDJPY"),
+        symbols=symbols,
     )
 
 
@@ -408,7 +408,7 @@ def test_historical_candles_are_requested_through_the_persistent_socket():
     import time
 
     client = FakeClient()
-    session = make_session(client)
+    session = make_session(client, symbols=("EURUSD",))
     assert session.start() is True
 
     class Account:
