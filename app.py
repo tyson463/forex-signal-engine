@@ -176,11 +176,16 @@ def _get_persistent_ctrader_access_token() -> str:
     return access_token
 
 
+def _live_trading_is_disabled() -> bool:
+    value = os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower()
+    return value in {"", "false", "0", "no", "off"}
+
+
 def _start_persistent_m1_stream_if_enabled() -> None:
     global _PERSISTENT_M1_SESSION
     if os.getenv("CTRADER_M1_STREAM_ENABLED", "false").strip().lower() != "true":
         return
-    if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
+    if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or not _live_trading_is_disabled():
         logger.error("Persistent M1 stream refused unsafe mode configuration.")
         return
     try:
