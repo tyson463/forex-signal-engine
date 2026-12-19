@@ -1,0 +1,108 @@
+import pytest
+
+from ctrader_request_dispatcher import (
+    CTraderRequestDispatcher,
+    CTraderSessionError,
+)
+
+
+class Deferred:
+    def __init__(self):
+        self.errback = None
+
+    def addErrback(self, callback):
+        self.errback = callback
+
+
+class Message:
+    def __init__(self, payload_type):
+        self.payloadType = payload_type
+
+
+class Response:
+    def __init__(self, account_id):
+        self.ctidTraderAccountId = account_id
+
+
+def test_dispatcher_serializes_requests_and_routes_spot_events():
+    sent, events = [], []
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda request: sent.append(request) or Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+        on_spot_event=events.append,
+    )
+    first = dispatcher.submit("one", expected_payload_type=10, account_id=123)
+    second = dispatcher.submit("two", expected_payload_type=11, account_id=123)
+    assert sent == ["one"]
+    assert dispatcher.pending_count == 2
+
+    assert dispatcher.handle_message(Message(77), lambda _: "tick")
+    assert events == ["tick"]
+    assert sent == ["one"]
+
+    assert dispatcher.handle_message(Message(10), lambda _: Response(123))
+    assert first.result().ctidTraderAccountId == 123
+    assert sent == ["one", "two"]
+    assert dispatcher.handle_message(Message(11), lambda _: Response(123))
+    assert second.result().ctidTraderAccountId == 123
+    assert dispatcher.pending_count == 0
+
+
+def test_dispatcher_fails_closed_on_wrong_account_and_advances_queue():
+    sent = []
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda request: sent.append(request) or Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    first = dispatcher.submit("one", expected_payload_type=10, account_id=123)
+    second = dispatcher.submit("two", expected_payload_type=11, account_id=123)
+    assert dispatcher.handle_message(Message(10), lambda _: Response(456))
+    with pytest.raises(CTraderSessionError, match="account"):
+        first.result()
+    assert sent == ["one", "two"]
+    dispatcher.handle_message(Message(11), lambda _: Response(123))
+    assert second.result().ctidTraderAccountId == 123
+
+
+def test_dispatcher_handles_broker_error_and_transport_failure():
+    deferreds = []
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda request: deferreds.append(Deferred()) or deferreds[-1],
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    first = dispatcher.submit("one", expected_payload_type=10, account_id=123)
+    second = dispatcher.submit("two", expected_payload_type=11, account_id=123)
+    dispatcher.handle_message(Message(99), lambda _: object())
+    with pytest.raises(CTraderSessionError, match="rejected"):
+        first.result()
+    deferreds[-1].errback(RuntimeError("socket down"))
+    with pytest.raises(CTraderSessionError, match="transport"):
+        second.result()
+
+
+def test_dispatcher_closes_pending_and_rejects_new_requests():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    pending = dispatcher.submit("one", expected_payload_type=10, account_id=123)
+    dispatcher.close()
+    with pytest.raises(CTraderSessionError, match="closed"):
+        pending.result()
+    rejected = dispatcher.submit("two", expected_payload_type=11, account_id=123)
+    with pytest.raises(CTraderSessionError, match="closed"):
+        rejected.result()
+
+
+def test_dispatcher_rejects_invalid_account():
+    dispatcher = CTraderRequestDispatcher(
+        send=lambda _: Deferred(),
+        error_payload_type=99,
+        spot_event_payload_type=77,
+    )
+    with pytest.raises(ValueError):
+        dispatcher.submit("one", expected_payload_type=10, account_id=0)
