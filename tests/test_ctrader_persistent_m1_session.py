@@ -922,7 +922,7 @@ def test_contract_snapshot_rejects_symbol_not_in_persistent_watchlist():
 
 
 
-def test_guarded_demo_market_order_uses_persistent_socket_and_requires_sent_intent():
+def test_guarded_demo_market_order_uses_persistent_socket_and_requires_sent_intent(monkeypatch):
     client = FakeClient()
     session = make_session(client)
     assert session.start() is True
@@ -960,6 +960,9 @@ def test_guarded_demo_market_order_uses_persistent_socket_and_requires_sent_inte
     })())
     client.emit(15, AccountScoped())
     assert session.health()["state"] == "streaming"
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
 
     order_type = session._request_types["new_order"]
     request = order_type()
