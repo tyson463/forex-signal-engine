@@ -559,9 +559,9 @@ def test_account_state_reads_are_queued_on_the_persistent_demo_socket(monkeypatc
     worker = threading.Thread(target=fetch)
     worker.start()
     deadline = time.monotonic() + 2
-    while len(client.requests) < 10 and time.monotonic() < deadline:
+    while len(client.requests) < 7 and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert len(client.requests) == 10
+    assert len(client.requests) == 7
 
     class Trader:
         ctidTraderAccountId = 123
@@ -571,13 +571,19 @@ def test_account_state_reads_are_queued_on_the_persistent_demo_socket(monkeypatc
         ctidTraderAccountId = 123
         asset = []
 
-    for payload_type, payload in (
+    for index, (payload_type, payload) in enumerate((
         (20, Trader()),
         (21, AccountScoped()),
         (22, AccountScoped()),
         (23, Assets()),
-    ):
+    )):
         client.emit(payload_type, payload)
+        if index < 3:
+            deadline = time.monotonic() + 2
+            expected_requests = 8 + index
+            while len(client.requests) < expected_requests and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert len(client.requests) == expected_requests
 
     worker.join(timeout=2)
     assert not worker.is_alive()
