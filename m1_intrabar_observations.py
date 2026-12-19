@@ -96,7 +96,7 @@ def ensure_intrabar_outcome_schema(conn):
             candidate_candle_timestamp BIGINT NOT NULL,
             strategy_version TEXT NOT NULL,
             signal TEXT NOT NULL CHECK (signal IN ('BUY', 'SELL')),
-            horizon_minutes SMALLINT NOT NULL CHECK (horizon_minutes IN (1, 3, 5, 10)),
+            horizon_bars SMALLINT NOT NULL CHECK (horizon_bars IN (1, 3, 5, 10)),
             favorable_excursion_pips DOUBLE PRECISION NOT NULL,
             adverse_excursion_pips DOUBLE PRECISION NOT NULL,
             final_move_pips DOUBLE PRECISION NOT NULL,
@@ -104,16 +104,16 @@ def ensure_intrabar_outcome_schema(conn):
             measured_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             PRIMARY KEY (
                 account_id, symbol, candidate_candle_timestamp,
-                strategy_version, horizon_minutes
+                strategy_version, horizon_bars
             )
         )
     """)
 
 
-def calculate_intrabar_outcome(decision, bars, *, horizon_minutes):
+def calculate_intrabar_outcome(decision, bars, *, horizon_bars):
     """Measure conservative next-full-minute MFE/MAE without assuming TP/SL."""
-    if isinstance(horizon_minutes, bool) or horizon_minutes not in {1, 3, 5, 10}:
-        raise ValueError("outcome horizon must be 1, 3, 5, or 10 minutes")
+    if isinstance(horizon_bars, bool) or horizon_bars not in {1, 3, 5, 10}:
+        raise ValueError("outcome horizon must be 1, 3, 5, or 10 completed M1 bars")
     if not isinstance(decision, dict):
         return None
     signal = decision.get("signal")
@@ -131,7 +131,7 @@ def calculate_intrabar_outcome(decision, bars, *, horizon_minutes):
     ):
         return None
     by_stamp = {int(row["candle_timestamp"]): row for row in bars}
-    expected = [stamp + 60 * offset for offset in range(1, horizon_minutes + 1)]
+    expected = [stamp + 60 * offset for offset in range(1, horizon_bars + 1)]
     if any(value not in by_stamp for value in expected):
         return None
     window = [by_stamp[value] for value in expected]
@@ -160,18 +160,18 @@ def calculate_intrabar_outcome(decision, bars, *, horizon_minutes):
         return None
     return {
         "signal": signal,
-        "horizon_minutes": horizon_minutes,
+        "horizon_bars": horizon_bars,
         "favorable_excursion_pips": round(favorable, 3),
         "adverse_excursion_pips": round(adverse, 3),
         "final_move_pips": round(final_move, 3),
-        "bars_observed": horizon_minutes,
+        "bars_observed": horizon_bars,
     }
 
 
 def measure_intrabar_outcomes_for_candle(
     conn, *, account_id, symbol, candle_timestamp, strategy_version=STRATEGY_VERSION,
 ):
-    """Measure any 1/3/5/10-minute horizons that became complete at this bar."""
+    """Measure any 1/3/5/10 completed-bar horizons that became complete at this bar."""
     candidates = conn.execute("""
         SELECT candle_timestamp, decision
         FROM m1_intrabar_observations
@@ -214,21 +214,21 @@ def measure_intrabar_outcomes_for_candle(
             if candle_timestamp < int(candidate_stamp) + horizon * 60:
                 continue
             outcome = calculate_intrabar_outcome(
-                decision, bar_rows, horizon_minutes=horizon
+                decision, bar_rows, horizon_bars=horizon
             )
             if outcome is None:
                 continue
             row = conn.execute("""
                 INSERT INTO m1_intrabar_outcomes (
                     account_id, symbol, candidate_candle_timestamp,
-                    strategy_version, signal, horizon_minutes,
+                    strategy_version, signal, horizon_bars,
                     favorable_excursion_pips, adverse_excursion_pips,
                     final_move_pips, bars_observed
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (
                     account_id, symbol, candidate_candle_timestamp,
-                    strategy_version, horizon_minutes
+                    strategy_version, horizon_bars
                 ) DO NOTHING
                 RETURNING account_id
             """, (
@@ -338,7 +338,7 @@ def summarize_intrabar_outcomes(conn, *, account_id, days=30):
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
         raise ValueError("outcome summary days must be between 1 and 30")
     rows = conn.execute("""
-        SELECT signal, horizon_minutes, COUNT(*),
+        SELECT signal, horizon_bars, COUNT(*),
                AVG(favorable_excursion_pips),
                AVG(adverse_excursion_pips),
                AVG(final_move_pips),
@@ -346,13 +346,13 @@ def summarize_intrabar_outcomes(conn, *, account_id, days=30):
         FROM m1_intrabar_outcomes
         WHERE account_id=%s
           AND measured_at >= NOW() - (%s * INTERVAL '1 day')
-        GROUP BY signal, horizon_minutes
-        ORDER BY signal, horizon_minutes
+        GROUP BY signal, horizon_bars
+        ORDER BY signal, horizon_bars
     """, (account_id, days)).fetchall()
     return [
         {
             "signal": row[0],
-            "horizon_minutes": int(row[1]),
+            "horizon_bars": int(row[1]),
             "sample_count": int(row[2]),
             "average_favorable_excursion_pips": round(float(row[3]), 3),
             "average_adverse_excursion_pips": round(float(row[4]), 3),
