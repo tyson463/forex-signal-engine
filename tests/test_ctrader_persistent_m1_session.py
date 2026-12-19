@@ -352,9 +352,11 @@ def test_persistent_session_accepts_queued_authenticated_read_on_same_socket():
     client.emit(11, AccountList())
     client.emit(12, AccountScoped())
     client.emit(13, type("Symbols", (), {
+        "ctidTraderAccountId": 123,
         "symbol": [Symbol("EURUSD", 1), Symbol("USDJPY", 2)]
     })())
     client.emit(14, type("Metadata", (), {
+        "ctidTraderAccountId": 123,
         "symbol": [Symbol("", 1, 5), Symbol("", 2, 3)]
     })())
     client.emit(15, AccountScoped())
