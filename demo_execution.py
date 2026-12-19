@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import logging
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 
@@ -21,6 +22,9 @@ from ctrader_session import (
     build_demo_reconcile_request, build_demo_cancel_order_request,
 )
 from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
+
+
+logger = logging.getLogger(__name__)
 
 
 class DemoExecutionError(RuntimeError):
@@ -723,6 +727,17 @@ def close_demo_position_for_profit_on_session(
             intent_state=intent_state,
             timeout=timeout,
         )
+    except Exception as exc:
+        logger.warning(
+            "Persistent DEMO profit close was not sent (%s).",
+            type(exc).__name__,
+        )
+        return {
+            "status": "NOT_SENT",
+            "orders_submitted": False,
+            "retry_allowed": False,
+        }
+    try:
         event = pending.result(timeout=timeout + 5)
     except Exception as exc:
         logger.warning(
@@ -739,10 +754,6 @@ def close_demo_position_for_profit_on_session(
     try:
         if int(event.ctidTraderAccountId) != account_id:
             raise ExecutionVerificationError("Close execution event account mismatch.")
-        if getattr(event, "position", None) is not None:
-            event_position_id = int(event.position.positionId)
-            if event_position_id != target_position_id:
-                raise ExecutionVerificationError("Close execution event position mismatch.")
         fresh = session.account_state_snapshot(account_id=account_id)
         if (
             fresh.get("mode") != "DEMO"
