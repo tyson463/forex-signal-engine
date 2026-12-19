@@ -376,7 +376,9 @@ def test_persistent_session_accepts_queued_authenticated_read_on_same_socket():
     )
     assert len(client.requests) == 7
     assert client.requests[-1][0] is request
+    assert session.health()["pending_request_count"] == 1
     client.emit(16, AccountScoped())
+    assert session.health()["pending_request_count"] == 0
     assert pending.result(timeout=1).ctidTraderAccountId == 123
     assert session.health()["execution_enabled"] is False
     session.stop()
