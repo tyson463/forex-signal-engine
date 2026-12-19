@@ -148,7 +148,15 @@ class CTraderRequestDispatcher:
                 detail = f"cTrader rejected the pending DEMO request (code={code})"
                 if description:
                     detail += f": {description}"
-                self._finish_locked(item, error=CTraderSessionError(detail))
+                if payload_type in item["error_payload_types"]:
+                    # OrderErrorEvent is an account event, not a request-correlated
+                    # response. Its orderId may be absent for a rejected new order.
+                    # Never advance FIFO or permit a retry based on this event alone.
+                    self._abort_locked(
+                        detail + "; execution outcome requires broker reconciliation"
+                    )
+                else:
+                    self._finish_locked(item, error=CTraderSessionError(detail))
                 return True
             if payload_type != item["expected"]:
                 return False
