@@ -183,6 +183,11 @@ class CTraderRequestDispatcher:
                     self._finish_locked(item, error=CTraderSessionError(detail))
                 return True
             if payload_type != item["expected"]:
+                if self._require_client_msg_id and message_id:
+                    self._abort_locked(
+                        "cTrader response payload type did not match the correlated request"
+                    )
+                    return True
                 return False
             try:
                 response = extract(message)
