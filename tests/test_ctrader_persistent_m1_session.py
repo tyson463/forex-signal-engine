@@ -81,6 +81,10 @@ def fake_request_types():
         "error": message_type(99),
         "spot": message_type(77),
         "trendbars": message_type(88),
+        "trader": message_type(20),
+        "reconcile": message_type(21),
+        "pnl": message_type(22),
+        "assets": message_type(23),
     }
 
 
@@ -488,4 +492,99 @@ def test_historical_candles_are_requested_through_the_persistent_socket():
     assert result[0]["returned_count"] == 1
     assert result[0]["candles"][0]["close"] == 1.1001
     assert session.health()["execution_enabled"] is False
+    session.stop()
+
+
+
+def test_account_state_reads_are_queued_on_the_persistent_demo_socket(monkeypatch):
+    import threading
+    import time
+    import ctrader_account_state
+
+    monkeypatch.setattr(
+        ctrader_account_state,
+        "summarise_account_state",
+        lambda trader, reconcile, pnl, assets: {
+            "mode": "DEMO", "read_only": True,
+            "orders_submitted": False, "open_positions_count": 0,
+            "assets_received": len(assets),
+        },
+    )
+    client = FakeClient()
+    session = make_session(client)
+    assert session.start() is True
+
+    class Account:
+        ctidTraderAccountId = 123
+        isLive = False
+
+        @staticmethod
+        def HasField(name):
+            return name == "isLive"
+
+    class AccountList:
+        ctidTraderAccount = [Account()]
+
+    class AccountScoped:
+        ctidTraderAccountId = 123
+
+    class Symbol:
+        def __init__(self, name, symbol_id, digits):
+            self.symbolName = name
+            self.symbolId = symbol_id
+            self.digits = digits
+
+    client.emit(10, object())
+    client.emit(11, AccountList())
+    client.emit(12, AccountScoped())
+    client.emit(13, type("Symbols", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("EURUSD", 1, 5), Symbol("USDJPY", 2, 3)],
+    })())
+    client.emit(14, type("Metadata", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("", 1, 5), Symbol("", 2, 3)],
+    })())
+    client.emit(15, AccountScoped())
+
+    results = []
+    errors = []
+
+    def fetch():
+        try:
+            results.append(session.account_state_snapshot(account_id=123))
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=fetch)
+    worker.start()
+    deadline = time.monotonic() + 2
+    while len(client.requests) < 10 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(client.requests) == 10
+
+    class Trader:
+        ctidTraderAccountId = 123
+        trader = object()
+
+    class Assets:
+        ctidTraderAccountId = 123
+        asset = []
+
+    for payload_type, payload in (
+        (20, Trader()),
+        (21, AccountScoped()),
+        (22, AccountScoped()),
+        (23, Assets()),
+    ):
+        client.emit(payload_type, payload)
+
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert errors == []
+    assert results == [{
+        "mode": "DEMO", "read_only": True,
+        "orders_submitted": False, "open_positions_count": 0,
+        "assets_received": 0,
+    }]
     session.stop()
