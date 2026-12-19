@@ -15,6 +15,9 @@ class FakeCursor:
     def fetchone(self):
         return self.row
 
+    def fetchall(self):
+        return []
+
 
 class FakeConnection:
     def __init__(self, row=None):
@@ -106,10 +109,11 @@ def test_observation_rejects_invalid_account_and_identity_fields():
 def test_completed_candle_schema_is_compact_and_idempotent():
     conn = FakeConnection()
     ensure_intrabar_candle_schema(conn)
-    query = conn.statements[0][0]
-    assert "CREATE TABLE IF NOT EXISTS m1_intrabar_candles" in query
-    assert "PRIMARY KEY (account_id, symbol, candle_timestamp, strategy_version)" in query
-    assert "candle JSONB" not in query
+    queries = [statement[0] for statement in conn.statements]
+    candle_query = next(query for query in queries if "m1_intrabar_candles" in query)
+    assert "PRIMARY KEY (account_id, symbol, candle_timestamp, strategy_version)" in candle_query
+    assert "candle JSONB" not in candle_query
+    assert any("CREATE TABLE IF NOT EXISTS m1_intrabar_outcomes" in query for query in queries)
 
 
 def test_completed_bid_ask_candle_persists_once():
@@ -165,3 +169,65 @@ def test_completed_candle_rejects_partial_or_invalid_ohlc():
             record_intrabar_candle(
                 FakeConnection(), account_id=49889986, candle={**base, **changes}
             )
+
+
+
+def test_buy_outcome_measures_bid_favorable_and_adverse_excursion():
+    decision = {
+        "signal": "BUY",
+        "candle_timestamp": 1000,
+        "entry_reference": 1.1002,
+        "pip_size": 0.0001,
+    }
+    bars = [
+        {
+            "candle_timestamp": 1060,
+            "bid_high": 1.1008, "bid_low": 1.0999, "bid_close": 1.1005,
+        }
+    ]
+    result = calculate_intrabar_outcome(decision, bars, horizon_minutes=1)
+    assert result == {
+        "signal": "BUY",
+        "horizon_minutes": 1,
+        "favorable_excursion_pips": 6.0,
+        "adverse_excursion_pips": 3.0,
+        "final_move_pips": 3.0,
+        "bars_observed": 1,
+    }
+
+
+def test_sell_outcome_measures_ask_favorable_and_adverse_excursion():
+    decision = {
+        "signal": "SELL",
+        "candle_timestamp": 1000,
+        "entry_reference": 1.1000,
+        "pip_size": 0.0001,
+    }
+    bars = [
+        {
+            "candle_timestamp": 1060,
+            "ask_high": 1.1004, "ask_low": 1.0992, "ask_close": 1.0995,
+        }
+    ]
+    result = calculate_intrabar_outcome(decision, bars, horizon_minutes=1)
+    assert result == {
+        "signal": "SELL",
+        "horizon_minutes": 1,
+        "favorable_excursion_pips": 8.0,
+        "adverse_excursion_pips": 4.0,
+        "final_move_pips": 5.0,
+        "bars_observed": 1,
+    }
+
+
+def test_outcome_waits_for_full_consecutive_horizon_bars():
+    decision = {
+        "signal": "BUY", "candle_timestamp": 1000,
+        "entry_reference": 1.1, "pip_size": 0.0001,
+    }
+    bars = [
+        {"candle_timestamp": 1060, "bid_high": 1.1002, "bid_low": 1.1, "bid_close": 1.1001},
+        {"candle_timestamp": 1180, "bid_high": 1.1003, "bid_low": 1.1, "bid_close": 1.1002},
+    ]
+    assert calculate_intrabar_outcome(decision, bars, horizon_minutes=3) is None
+    assert calculate_intrabar_outcome(decision, bars, horizon_minutes=1) is not None
