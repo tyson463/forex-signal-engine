@@ -7,7 +7,7 @@ created or submitted here.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import logging
 from datetime import datetime, timezone
 import threading
@@ -539,8 +539,8 @@ class CTraderPersistentM1Session:
             timeout=timeout,
             account_id=self._account_id,
         )
-        deals = deals_future.result(timeout=timeout + 5)
-        cashflows = cashflows_future.result(timeout=timeout + 5)
+        deals = self._await_request(deals_future, timeout, "daily deals")
+        cashflows = self._await_request(cashflows_future, timeout, "daily cashflows")
         if (
             getattr(deals, "ctidTraderAccountId", None) != self._account_id
             or getattr(cashflows, "ctidTraderAccountId", None) != self._account_id
@@ -587,7 +587,7 @@ class CTraderPersistentM1Session:
             timeout=timeout,
             account_id=self._account_id,
         )
-        response = future.result(timeout=timeout + 5)
+        response = self._await_request(future, timeout, "conversion chain")
         chain = validate_conversion_chain(
             response.symbol,
             first_asset_id=source_asset_id,
@@ -689,7 +689,7 @@ class CTraderPersistentM1Session:
         }
         received = {}
         for key, future in pending.items():
-            response = future.result(timeout=timeout + 5)
+            response = self._await_request(future, timeout, "account state")
             if getattr(response, "ctidTraderAccountId", None) != self._account_id:
                 raise CTraderAuthError("Daily-history response belongs to a different DEMO account.")
             received[key] = response
@@ -779,7 +779,7 @@ class CTraderPersistentM1Session:
             timeout=timeout,
             account_id=self._account_id,
         )
-        response = response_future.result(timeout=timeout + 5)
+        response = self._await_request(response_future, timeout, "historical candles")
         if getattr(response, "ctidTraderAccountId", None) != self._account_id:
             raise CTraderAuthError("Historical response belongs to a different DEMO account.")
         if getattr(response, "period", None) != request.period:
@@ -803,6 +803,13 @@ class CTraderPersistentM1Session:
             "candles": candles,
             "source": "persistent_demo_session",
         }
+
+    @staticmethod
+    def _await_request(future, timeout, label):
+        try:
+            return future.result(timeout=timeout + 5)
+        except FutureTimeout as exc:
+            raise CTraderSessionError(f"cTrader {label} request timed out.") from exc
 
     def submit_request(
         self, request, *, expected_payload_type, timeout=20.0,
