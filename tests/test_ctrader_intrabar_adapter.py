@@ -56,8 +56,12 @@ def test_adapter_handles_partial_quote_updates():
         SpotEvent(77, 10, 1201, 110000, 110010), received_at=1201
     ) is None
     # Bid-only event retains the last ask while refreshing only the bid side.
-    result = bridge.handle_event(
+    # Bid moves through the cached ask first: wait until ask refreshes.
+    assert bridge.handle_event(
         SpotEvent(77, 10, 1205, 110025, None), received_at=1205
+    ) is None
+    result = bridge.handle_event(
+        SpotEvent(77, 10, 1205, None, 110035), received_at=1205
     )
     assert result["signal"] == "BUY"
 
