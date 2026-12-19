@@ -324,6 +324,58 @@ class CTraderPersistentM1Session:
             len(self.symbols),
         )
 
+    def submit_request(
+        self, request, *, expected_payload_type, timeout=20.0,
+        account_id=None, validate_response=None,
+    ):
+        """Queue an already-authenticated request on this same persistent socket.
+
+        Call from a worker thread and await the returned Future there. This is
+        the migration seam for existing cTrader reads: it avoids opening a
+        second connection while the M1 spot subscription remains active.
+        """
+        from concurrent.futures import Future
+
+        result = Future()
+        if timeout <= 0 or timeout > 120 or expected_payload_type is None:
+            result.set_exception(ValueError("valid response type and timeout are required"))
+            return result
+
+        def enqueue():
+            if self._stopping or self._stage != "streaming" or self._dispatcher is None:
+                result.set_exception(CTraderSessionError(
+                    "persistent cTrader session is not authenticated and streaming"
+                ))
+                return
+            scoped_account = self._account_id if account_id is None else account_id
+            try:
+                pending = self._dispatcher.submit(
+                    request,
+                    expected_payload_type=expected_payload_type,
+                    account_id=scoped_account,
+                    validate_response=validate_response,
+                    timeout=timeout,
+                )
+            except Exception as exc:
+                result.set_exception(exc)
+                return
+
+            def completed(future):
+                if result.done():
+                    return
+                try:
+                    result.set_result(future.result())
+                except Exception as exc:
+                    result.set_exception(exc)
+
+            pending.add_done_callback(completed)
+
+        if self._reactor is None:
+            result.set_exception(CTraderSessionError("cTrader reactor is unavailable"))
+        else:
+            self._reactor.callFromThread(enqueue)
+        return result
+
     def _submit(self, request, stage, *, continuation, account_id=None, validator=None):
         dispatcher = self._dispatcher
         if dispatcher is None or dispatcher.closed:
