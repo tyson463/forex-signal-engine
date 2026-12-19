@@ -291,3 +291,31 @@ def test_access_token_provider_runs_on_initial_connect_and_each_reconnect():
     client.emit(10, object())
     assert client.requests[3][0].accessToken == "rotated-token-2"
     session.stop()
+
+
+
+def test_persistent_session_refreshes_access_token_provider_on_each_connection():
+    import time
+
+    client = FakeClient()
+    calls = []
+    session = CTraderPersistentM1Session(
+        client_id="app-id",
+        client_secret="app-secret",
+        access_token="",
+        access_token_provider=lambda: calls.append("refresh") or "fresh-access-token",
+        client_factory=lambda: client,
+        protobuf=FakeProtobuf,
+        request_types=fake_request_types(),
+        reactor=FakeReactor(),
+        symbols=("EURUSD",),
+    )
+    assert session.start() is True
+    deadline = time.monotonic() + 2
+    while not client.requests and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert calls == ["refresh"]
+    assert len(client.requests) == 1
+    assert client.requests[0][0].clientId == "app-id"
+    assert session.access_token == "fresh-access-token"
+    session.stop()
