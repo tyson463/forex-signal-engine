@@ -652,7 +652,7 @@ class CTraderPersistentM1Session:
         }
         received = {}
         for key, future in pending.items():
-            response = self._await_request(future, timeout, "account state")
+            response = self._await_request(future, timeout, "daily history")
             if getattr(response, "ctidTraderAccountId", None) != self._account_id:
                 raise CTraderAuthError("Daily-history response belongs to a different DEMO account.")
             received[key] = response
