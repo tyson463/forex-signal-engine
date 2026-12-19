@@ -596,6 +596,9 @@ class CTraderPersistentM1Session:
             "last_tick_age_seconds": age,
             "tick_count": self._tick_count,
             "candidate_count": self._candidate_count,
+            "pending_request_count": (
+                self._dispatcher.pending_count if self._dispatcher is not None else 0
+            ),
             "symbol_count": len(self.symbols),
             "mode": "DEMO",
             "research_only": True,
