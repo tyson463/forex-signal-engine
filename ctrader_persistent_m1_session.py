@@ -752,6 +752,8 @@ class CTraderPersistentM1Session:
         )
         result.update({
             "source": "persistent_demo_session",
+            "permission_scope": self._permission_scope,
+            "token_trade_permission_confirmed": self._permission_scope == 1,
             "execution_enabled": False,
             "orders_submitted": False,
             "live_trading_enabled": False,
