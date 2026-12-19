@@ -592,5 +592,8 @@ def test_account_state_reads_are_queued_on_the_persistent_demo_socket(monkeypatc
         "mode": "DEMO", "read_only": True,
         "orders_submitted": False, "open_positions_count": 0,
         "assets_received": 0,
+        "source": "persistent_demo_session",
+        "execution_enabled": False,
+        "live_trading_enabled": False,
     }]
     session.stop()
