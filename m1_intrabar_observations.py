@@ -33,8 +33,12 @@ def record_intrabar_candidate(conn, *, account_id, decision):
         return False
     if decision.get("mode") != "DEMO" or decision.get("research_only") is not True:
         raise ValueError("only explicit DEMO research candidates may be recorded")
-    if decision.get("execution_enabled") is not False or decision.get("orders_submitted") is not False:
-        raise ValueError("intrabar observations must remain non-executable")
+    if (
+        decision.get("execution_enabled") is not False
+        or decision.get("orders_submitted") is not False
+        or decision.get("live_trading_enabled") is not False
+    ):
+        raise ValueError("intrabar observations must remain non-executable and non-live")
     symbol = str(decision.get("symbol") or "").strip().upper()
     stamp = decision.get("candle_timestamp")
     version = str(decision.get("strategy_version") or "").strip()
