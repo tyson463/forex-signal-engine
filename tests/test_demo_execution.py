@@ -2,7 +2,10 @@ from datetime import datetime, timezone
 
 import pytest
 
-from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order
+from demo_execution import (
+    DemoExecutionError, _preflight, execute_reserved_demo_market_order,
+    close_demo_position_for_profit_on_session,
+)
 
 
 def fixtures():
@@ -93,3 +96,113 @@ def test_execution_gate_rejects_limited_risk_and_swap_free_accounts(monkeypatch)
     account["swap_free"] = True
     with pytest.raises(DemoExecutionError, match="Limited-risk or swap-free"):
         _preflight(candidate=candidate, account_state=account, account_id=99)
+
+
+
+def test_persistent_profit_close_reconciles_target_on_same_demo_session(monkeypatch):
+    from concurrent.futures import Future
+
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
+
+    class Event:
+        ctidTraderAccountId = 99
+
+    class Session:
+        def __init__(self):
+            self.submitted = []
+
+        def submit_demo_execution_request(self, **kwargs):
+            self.submitted.append(kwargs)
+            future = Future()
+            future.set_result(Event())
+            return future
+
+        def account_state_snapshot(self, *, account_id):
+            assert account_id == 99
+            return {
+                "mode": "DEMO",
+                "account_id": 99,
+                "account_classification_confirmed": True,
+                "open_positions": [],
+            }
+
+    session = Session()
+    result = close_demo_position_for_profit_on_session(
+        session=session,
+        account_id=99,
+        target_position_id=7001,
+        target_volume=10000,
+        intent_state="SENT",
+    )
+    assert result["status"] == "RISK_EXIT_CONFIRMED"
+    assert result["closed_position_id"] == 7001
+    assert result["orders_submitted"] is True
+    assert len(session.submitted) == 1
+    assert session.submitted[0]["intent_state"] == "SENT"
+
+
+def test_persistent_profit_close_verifies_retained_position_protection(monkeypatch):
+    from concurrent.futures import Future
+
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
+
+    class Event:
+        ctidTraderAccountId = 99
+
+    class Session:
+        def submit_demo_execution_request(self, **kwargs):
+            future = Future()
+            future.set_result(Event())
+            return future
+
+        def account_state_snapshot(self, *, account_id):
+            return {
+                "mode": "DEMO",
+                "account_id": 99,
+                "account_classification_confirmed": True,
+                "open_positions": [{
+                    "position_id": 7002,
+                    "stop_loss": 1.09,
+                    "take_profit": 1.12,
+                }],
+            }
+
+    result = close_demo_position_for_profit_on_session(
+        session=Session(),
+        account_id=99,
+        target_position_id=7001,
+        target_volume=10000,
+        keep_position_id=7002,
+        expected_stop_loss=1.09,
+        expected_take_profit=1.12,
+    )
+    assert result["status"] == "PROFIT_EXIT_CONFIRMED"
+    assert result["retained_position_id"] == 7002
+
+
+def test_persistent_profit_close_never_retries_ambiguous_outcome(monkeypatch):
+    from concurrent.futures import Future
+
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
+
+    class Session:
+        def submit_demo_execution_request(self, **kwargs):
+            future = Future()
+            future.set_exception(RuntimeError("order event ambiguous"))
+            return future
+
+    result = close_demo_position_for_profit_on_session(
+        session=Session(),
+        account_id=99,
+        target_position_id=7001,
+        target_volume=10000,
+    )
+    assert result["status"] == "UNKNOWN"
+    assert result["orders_submitted"] is True
+    assert result["retry_allowed"] is False
