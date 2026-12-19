@@ -240,3 +240,30 @@ def test_daily_loss_route_uses_persistent_session_for_account_and_history(monkey
     assert result["mode"] == "DEMO"
     assert result["daily_loss_status"] == "VERIFIED"
     assert result["token_trade_permission_confirmed"] is True
+
+
+
+def test_contract_endpoint_uses_persistent_metadata_cache(monkeypatch):
+    import app as app_module
+
+    class PersistentSession:
+        def contract_snapshot(self, **kwargs):
+            return {
+                "source": "persistent_demo_session",
+                "read_only": True,
+                **kwargs,
+            }
+
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", PersistentSession())
+    monkeypatch.setattr(app_module, "_require_start_key", lambda _value: None)
+    result = app_module.ctrader_demo_contract(
+        account_id=123,
+        symbol="EURUSD",
+        x_start_key="test",
+    )
+    assert result == {
+        "source": "persistent_demo_session",
+        "read_only": True,
+        "account_id": 123,
+        "symbol": "EURUSD",
+    }
