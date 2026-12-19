@@ -408,7 +408,7 @@ def test_historical_candles_are_requested_through_the_persistent_socket():
     import time
 
     client = FakeClient()
-    session = make_session(client, symbols=("EURUSD",))
+    session = make_session(client)
     assert session.start() is True
 
     class Account:
