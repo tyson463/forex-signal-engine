@@ -925,7 +925,9 @@ def test_contract_snapshot_rejects_symbol_not_in_persistent_watchlist():
 
 def test_guarded_demo_market_order_uses_persistent_socket_and_requires_sent_intent(monkeypatch):
     client = FakeClient()
-    session = make_session(client)
+    session = make_session(
+        client, intent_verifier=lambda _account_id, _request: True
+    )
     assert session.start() is True
 
     class Account:
