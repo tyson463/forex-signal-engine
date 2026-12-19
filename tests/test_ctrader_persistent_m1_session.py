@@ -125,6 +125,7 @@ def test_persistent_session_starts_one_demo_client_and_owns_connection_lease():
     assert session.health()["orders_submitted"] is False
     assert len(client.requests) == 1
     assert client.requests[0][0].clientId == "app-id"
+    assert client.requests[0][1]["clientMsgId"].startswith("fse-")
 
     @serialize_ctrader_connection
     def one_shot():
