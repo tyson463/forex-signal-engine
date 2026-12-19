@@ -324,3 +324,36 @@ def record_intrabar_candle(
             WHERE candidate_candle_timestamp < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT
         """)
     return row is not None
+
+
+
+def summarize_intrabar_outcomes(conn, *, account_id, days=30):
+    """Summarise research outcomes without presenting them as executable win rates."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise ValueError("a verified positive DEMO account ID is required")
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
+        raise ValueError("outcome summary days must be between 1 and 30")
+    rows = conn.execute("""
+        SELECT signal, horizon_minutes, COUNT(*),
+               AVG(favorable_excursion_pips),
+               AVG(adverse_excursion_pips),
+               AVG(final_move_pips),
+               AVG(CASE WHEN final_move_pips > 0 THEN 1.0 ELSE 0.0 END)
+        FROM m1_intrabar_outcomes
+        WHERE account_id=%s
+          AND measured_at >= NOW() - (%s * INTERVAL '1 day')
+        GROUP BY signal, horizon_minutes
+        ORDER BY signal, horizon_minutes
+    """, (account_id, days)).fetchall()
+    return [
+        {
+            "signal": row[0],
+            "horizon_minutes": int(row[1]),
+            "sample_count": int(row[2]),
+            "average_favorable_excursion_pips": round(float(row[3]), 3),
+            "average_adverse_excursion_pips": round(float(row[4]), 3),
+            "average_final_move_pips": round(float(row[5]), 3),
+            "positive_final_move_rate_pct": round(float(row[6]) * 100.0, 2),
+        }
+        for row in rows
+    ]
