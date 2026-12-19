@@ -19,9 +19,9 @@ class CTraderSessionError(RuntimeError):
 class CTraderRequestDispatcher:
     """Multiplex unsolicited spot events with FIFO, single-flight API requests.
 
-    cTrader responses are matched by expected payload type and account ID.
-    Only one ordinary request is in flight because the Open API response
-    messages do not provide a universally reliable request correlation key.
+    cTrader responses are matched by expected payload type. Account-scoped
+    requests additionally verify the response account ID; handshake and
+    account-list responses can supply a validator for their own schema.
     """
 
     def __init__(self, *, send, error_payload_type, spot_event_payload_type,
@@ -48,16 +48,22 @@ class CTraderRequestDispatcher:
         with self._lock:
             return self._closed
 
-    def submit(self, request, *, expected_payload_type, account_id, timeout=15.0):
-        if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
-            raise ValueError("a positive authenticated DEMO account ID is required")
+    def submit(self, request, *, expected_payload_type, account_id=None,
+               validate_response=None, timeout=15.0):
+        if account_id is not None and (
+            isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0
+        ):
+            raise ValueError("account_id must be a positive authenticated DEMO account ID")
         if expected_payload_type is None or timeout <= 0 or timeout > 120:
             raise ValueError("valid response type and timeout are required")
+        if validate_response is not None and not callable(validate_response):
+            raise ValueError("validate_response must be callable")
         future = Future()
         item = {
             "request": request,
             "expected": expected_payload_type,
             "account_id": account_id,
+            "validate_response": validate_response,
             "deadline": self._monotonic() + float(timeout),
             "future": future,
         }
@@ -118,11 +124,23 @@ class CTraderRequestDispatcher:
             if payload_type != item["expected"]:
                 return False
             response = extract(message)
-            if self._account_id(response) != item["account_id"]:
+            expected_account = item["account_id"]
+            if expected_account is not None and self._account_id(response) != expected_account:
                 self._finish_locked(item, error=CTraderSessionError(
                     "cTrader response account did not match the authenticated DEMO account"
                 ))
                 return True
+            validator = item["validate_response"]
+            if validator is not None:
+                try:
+                    valid = validator(response)
+                except Exception:
+                    valid = False
+                if valid is False:
+                    self._finish_locked(item, error=CTraderSessionError(
+                        "cTrader response failed session validation"
+                    ))
+                    return True
             self._finish_locked(item, value=response)
             return True
 
