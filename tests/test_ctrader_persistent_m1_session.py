@@ -794,3 +794,85 @@ def test_daily_deals_and_cashflows_use_the_persistent_demo_request_queue():
     assert results[0]["cashflows"].ctidTraderAccountId == 123
     assert results[0]["orders_submitted"] is False
     session.stop()
+
+
+
+def test_daily_deals_and_cashflows_are_fetched_on_persistent_demo_socket():
+    import threading
+    import time
+
+    client = FakeClient()
+    session = make_session(client)
+    assert session.start() is True
+
+    class Account:
+        ctidTraderAccountId = 123
+        isLive = False
+
+        @staticmethod
+        def HasField(name):
+            return name == "isLive"
+
+    class AccountList:
+        ctidTraderAccount = [Account()]
+
+    class AccountScoped:
+        ctidTraderAccountId = 123
+
+    class Symbol:
+        def __init__(self, name, symbol_id, digits):
+            self.symbolName = name
+            self.symbolId = symbol_id
+            self.digits = digits
+
+    client.emit(10, object())
+    client.emit(11, AccountList())
+    client.emit(12, AccountScoped())
+    client.emit(13, type("Symbols", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("EURUSD", 1, 5), Symbol("USDJPY", 2, 3)],
+    })())
+    client.emit(14, type("Metadata", (), {
+        "ctidTraderAccountId": 123,
+        "symbol": [Symbol("", 1, 5), Symbol("", 2, 3)],
+    })())
+    client.emit(15, AccountScoped())
+    assert session.health()["state"] == "streaming"
+
+    results = []
+    errors = []
+
+    def fetch():
+        try:
+            results.append(session.daily_history(
+                account_id=123, from_timestamp=1000, to_timestamp=2000
+            ))
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=fetch)
+    worker.start()
+    deadline = time.monotonic() + 2
+    while len(client.requests) < 7 and not errors and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert errors == []
+    assert len(client.requests) == 7
+
+    class HistoryResponse:
+        ctidTraderAccountId = 123
+
+    client.emit(25, HistoryResponse())
+    deadline = time.monotonic() + 2
+    while len(client.requests) < 8 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(client.requests) == 8
+    client.emit(26, HistoryResponse())
+
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert errors == []
+    assert results[0]["source"] == "persistent_demo_session"
+    assert results[0]["deals"].ctidTraderAccountId == 123
+    assert results[0]["cashflows"].ctidTraderAccountId == 123
+    assert results[0]["trade_permission_confirmed"] is False
+    session.stop()
