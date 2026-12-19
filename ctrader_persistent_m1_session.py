@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import logging
+from datetime import datetime, timezone
 import threading
 import time
 
@@ -323,6 +324,60 @@ class CTraderPersistentM1Session:
             "Persistent cTrader DEMO M1 spot stream subscribed; symbols=%d account_classification=DEMO",
             len(self.symbols),
         )
+
+    def spot_snapshot(self, *, account_id, symbols=None, max_quote_age_seconds=10.0):
+        """Return the current read-only spot cache without opening another socket."""
+        if self._stage != "streaming" or self._adapter is None:
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if isinstance(account_id, bool) or account_id != self._account_id:
+            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        selected = tuple(symbols or self.symbols)
+        if not selected or any(symbol not in self.symbols for symbol in selected):
+            raise CTraderAuthError("Spot snapshot symbols must be selected from the persistent DEMO watchlist.")
+        if max_quote_age_seconds <= 0 or max_quote_age_seconds > 60:
+            raise ValueError("max_quote_age_seconds must be between 0 and 60")
+        now = time.time()
+        snapshots = self._adapter.stream.snapshot()
+        rows = []
+        for symbol in selected:
+            state = snapshots[symbol]
+            bid, ask = state["bid"], state["ask"]
+            bid_received, ask_received = state["bid_received_at"], state["ask_received_at"]
+            bid_age = None if bid_received is None else max(0.0, now - bid_received)
+            ask_age = None if ask_received is None else max(0.0, now - ask_received)
+            fresh = (
+                bid is not None and ask is not None and bid <= ask
+                and bid_age is not None and ask_age is not None
+                and bid_age <= max_quote_age_seconds and ask_age <= max_quote_age_seconds
+            )
+            symbol_id = self._symbol_ids[symbol]["symbol_id"]
+            digits = self._metadata[symbol_id]["digits"]
+            rows.append({
+                "symbol": symbol,
+                "symbol_id": symbol_id,
+                "symbol_name": self._symbol_ids[symbol]["symbol_name"],
+                "digits": digits,
+                "bid": bid if fresh else None,
+                "ask": ask if fresh else None,
+                "spread": round(ask - bid, digits) if fresh else None,
+                "event_timestamp": state["event_timestamp"],
+                "bid_received_at": bid_received,
+                "ask_received_at": ask_received,
+                "bid_age_seconds": bid_age,
+                "ask_age_seconds": ask_age,
+                "status": "available" if fresh else "unavailable",
+            })
+        return {
+            "mode": "DEMO",
+            "account_id": self._account_id,
+            "account_classification_confirmed": True,
+            "read_only": True,
+            "orders_submitted": False,
+            "retrieved_at": datetime.now(timezone.utc).isoformat(),
+            "market_prices_available": any(row["status"] == "available" for row in rows),
+            "complete": all(row["status"] == "available" for row in rows),
+            "prices": rows,
+        }
 
     def submit_request(
         self, request, *, expected_payload_type, timeout=20.0,
