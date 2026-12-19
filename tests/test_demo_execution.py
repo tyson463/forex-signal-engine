@@ -72,7 +72,7 @@ def test_execution_gate_rejects_live_flag_and_duplicate_positions(monkeypatch):
     monkeypatch.setenv("MODE", "DEMO")
     for live_value in ("true", "1", "yes", "on", "enabled"):
         monkeypatch.setenv("LIVE_TRADING_ENABLED", live_value)
-        with pytest.raises(DemoExecutionError, match="live-trading"):
+        with pytest.raises(DemoExecutionError, match="Live mode is disabled"):
             _preflight(candidate=candidate, account_state=account, account_id=99)
     monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
     candidate, account = fixtures()
