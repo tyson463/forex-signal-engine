@@ -36,6 +36,7 @@ def evaluate_intrabar_opportunity(
     ask_received_at,
     now_timestamp,
     pip_size,
+    candle_now_timestamp=None,
     min_move_pips=0.8,
     max_spread_pips=1.8,
     min_move_to_spread=2.0,
@@ -60,6 +61,7 @@ def evaluate_intrabar_opportunity(
     ask_value = _positive(ask, "ask")
     pip = _positive(pip_size, "pip size")
     now = _epoch_seconds(now_timestamp, "current timestamp")
+    candle_now = _epoch_seconds(candle_now_timestamp, "candle clock timestamp") if candle_now_timestamp is not None else now
     bid_received = _epoch_seconds(bid_received_at, "bid receive timestamp")
     ask_received = _epoch_seconds(ask_received_at, "ask receive timestamp")
     min_move = _positive(min_move_pips, "minimum move") * pip
@@ -71,7 +73,7 @@ def evaluate_intrabar_opportunity(
     stamp = _epoch_seconds(candle.get("timestamp"), "candle timestamp")
     if abs(stamp - round(stamp / 60.0) * 60.0) > 0.001:
         raise ValueError("candle timestamp must be aligned to a UTC minute")
-    elapsed = now - stamp
+    elapsed = candle_now - stamp
     if elapsed < min_elapsed or elapsed >= 60:
         return _wait("Candle is outside the intrabar entry window.", elapsed_seconds=round(elapsed, 3))
     if bid_value > ask_value:
