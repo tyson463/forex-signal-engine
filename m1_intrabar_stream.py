@@ -29,6 +29,8 @@ class _SymbolState:
     ask: float | None = None
     bid_received_at: float | None = None
     ask_received_at: float | None = None
+    bid_event_timestamp: float | None = None
+    ask_event_timestamp: float | None = None
     candle: dict | None = None
     emitted_candle: int | None = None
     last_event_timestamp: float | None = None
@@ -82,12 +84,14 @@ class M1IntrabarStream:
                 raise ValueError("bid must be finite and positive")
             state.bid = value
             state.bid_received_at = received
+            state.bid_event_timestamp = event_time
         if ask is not None:
             value = float(ask)
             if not isfinite(value) or value <= 0:
                 raise ValueError("ask must be finite and positive")
             state.ask = value
             state.ask_received_at = received
+            state.ask_event_timestamp = event_time
         if bid is None and ask is None:
             return None
         state.last_event_timestamp = event_time
@@ -151,6 +155,8 @@ class M1IntrabarStream:
                 "ask": state.ask,
                 "bid_received_at": state.bid_received_at,
                 "ask_received_at": state.ask_received_at,
+                "bid_timestamp": state.bid_event_timestamp,
+                "ask_timestamp": state.ask_event_timestamp,
                 "candle": dict(state.candle) if state.candle else None,
                 "event_timestamp": state.last_event_timestamp,
                 "candidate_emitted": state.emitted_candle is not None,
