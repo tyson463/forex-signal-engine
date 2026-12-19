@@ -31,7 +31,7 @@ def test_adapter_converts_c_trader_relative_prices_and_emits_buy():
     bridge = adapter(seen)
     # cTrader relative prices are price * 100000.
     assert bridge.handle_event(
-        SpotEvent(77, 10, 1201, 110000, 110010), received_at=1201
+        SpotEvent(77, 10, 1202, 110000, 110010), received_at=1202
     ) is None
     result = bridge.handle_event(
         SpotEvent(77, 10, 1205, 110025, 110035), received_at=1205
