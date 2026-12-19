@@ -101,10 +101,14 @@ class M1IntrabarStream:
         # Finalise the previous minute on the first event from a newer minute.
         # This includes ask-only events; the next bid opens the new candle.
         if state.candle is not None and minute > state.candle["timestamp"]:
-            completed = dict(state.candle)
-            completed["complete"] = True
-            if self.on_candle_close is not None:
-                self.on_candle_close({"symbol": key, **completed})
+            # Only adjacent-minute rollover proves a completed bar. After a
+            # feed gap (weekend, disconnect, or missing minute), discard the
+            # stale partial candle rather than recording it as complete.
+            if minute == state.candle["timestamp"] + 60:
+                completed = dict(state.candle)
+                completed["complete"] = True
+                if self.on_candle_close is not None:
+                    self.on_candle_close({"symbol": key, **completed})
             state.candle = None
             state.emitted_candle = None
 
