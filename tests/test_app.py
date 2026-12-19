@@ -8,6 +8,12 @@ def test_health_is_demo_only():
         "status": "ok",
         "mode": "DEMO",
         "live_trading_enabled": False,
+        "m1_intrabar_stream": {
+            "state": "disabled",
+            "execution_enabled": False,
+            "orders_submitted": False,
+            "live_trading_enabled": False,
+        },
     }
 
 
