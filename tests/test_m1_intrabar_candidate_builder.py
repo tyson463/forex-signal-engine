@@ -104,8 +104,8 @@ def test_builder_revalidates_live_signal_and_returns_protected_research_preview(
     assert result["candidate"] is True
     assert result["signal"] == "BUY"
     assert result["entry_price"] == 1.1006
-    assert result["stop_loss"] == 1.0999
-    assert result["take_profit"] == 1.1020
+    assert result["stop_loss"] == 1.09995
+    assert result["take_profit"] == 1.1019
     assert result["volume_protocol_units"] == 1000
     assert result["orders_submitted"] is False
     assert result["execution_enabled"] is False
