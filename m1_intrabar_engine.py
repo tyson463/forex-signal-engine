@@ -93,6 +93,8 @@ def evaluate_intrabar_opportunity(
         "mode": "DEMO",
         "symbol": symbol.strip().upper(),
         "candle_timestamp": int(stamp),
+        "observed_at_timestamp": round(candle_now, 3),
+        "pip_size": pip,
         "elapsed_seconds": round(elapsed, 3),
         "displacement_pips": round(displacement_pips, 3),
         "spread_pips": round(spread_pips, 3),
