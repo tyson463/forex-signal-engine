@@ -97,14 +97,19 @@ def build_m1_intrabar_demo_candidate(
         not isinstance(quote_snapshot, dict)
         or quote_snapshot.get("mode") != "DEMO"
         or quote_snapshot.get("account_id") != account_id
+        or quote_snapshot.get("account_classification_confirmed") is not True
         or quote_snapshot.get("execution_enabled") is not False
         or quote_snapshot.get("orders_submitted") is not False
         or quote_snapshot.get("live_trading_enabled") is not False
     ):
         raise M1CandidateBuildError("A matching DEMO quote snapshot is required.")
+    price_rows = quote_snapshot.get("prices")
+    if not isinstance(price_rows, list):
+        raise M1CandidateBuildError("DEMO quote snapshot rows are malformed.")
     prices = [
-        row for row in quote_snapshot.get("prices", [])
-        if "".join(ch for ch in str(row.get("symbol") or "").upper() if ch.isalpha()) == symbol
+        row for row in price_rows
+        if isinstance(row, dict)
+        and "".join(ch for ch in str(row.get("symbol") or "").upper() if ch.isalpha()) == symbol
     ]
     if len(prices) != 1 or prices[0].get("status") != "available":
         raise M1CandidateBuildError("A fresh executable quote is unavailable.")
@@ -115,13 +120,21 @@ def build_m1_intrabar_demo_candidate(
         ask_received = float(row["ask_received_at"])
         event_timestamp = float(row["event_timestamp"])
         now = float(now_timestamp if now_timestamp is not None else time.time())
-        digits = int(contract["digits"])
-        pip_position = int(contract["pip_position"])
+        raw_digits = contract["digits"]
+        raw_pip_position = contract["pip_position"]
+        if (
+            isinstance(raw_digits, bool) or not isinstance(raw_digits, int)
+            or isinstance(raw_pip_position, bool) or not isinstance(raw_pip_position, int)
+        ):
+            raise ValueError("invalid contract precision")
+        digits = raw_digits
+        pip_position = raw_pip_position
         pip_size = float(decision["pip_size"])
         candle_timestamp = int(decision["candle_timestamp"])
         if (
             not isinstance(current_candle, dict)
             or current_candle.get("symbol") != symbol
+            or isinstance(current_candle.get("timestamp"), bool)
             or current_candle.get("timestamp") != candle_timestamp
             or current_candle.get("complete") is not False
         ):
@@ -141,9 +154,9 @@ def build_m1_intrabar_demo_candidate(
     )):
         raise M1CandidateBuildError("M1 quote or candle contains non-finite values.")
     if (
-        digits < 2 or not 1 <= pip_position <= digits
+        digits < 2 or digits > 10 or not 1 <= pip_position <= digits
         or pip_size != 10 ** (-pip_position)
-        or ask < bid
+        or bid <= 0 or ask <= 0 or ask <= bid
         or now < bid_received or now < ask_received
         or now - bid_received > 3.0 or now - ask_received > 3.0
         or int(event_timestamp // 60) * 60 != candle_timestamp
@@ -169,6 +182,8 @@ def build_m1_intrabar_demo_candidate(
         raise M1CandidateBuildError("M1 signal no longer passes the live quote revalidation.")
 
     try:
+        if isinstance(atr, bool):
+            raise ValueError("boolean ATR is invalid")
         atr_value = float(atr)
     except (TypeError, ValueError):
         raise M1CandidateBuildError("A completed-bar ATR value is required.")
@@ -192,6 +207,10 @@ def build_m1_intrabar_demo_candidate(
         stop = float((stop_d / step).to_integral_value(rounding=ROUND_CEILING) * step)
         take = float((take_d / step).to_integral_value(rounding=ROUND_FLOOR) * step)
 
+    if not all(isfinite(value) and value > 0 for value in (entry, stop, take)):
+        raise M1CandidateBuildError("Derived entry, stop or target price is invalid.")
+    if (side == "BUY" and not stop < entry < take) or (side == "SELL" and not take < entry < stop):
+        raise M1CandidateBuildError("Derived stop and target are not on the correct side of entry.")
     spread_pips = (ask - bid) / pip_size
     try:
         sizing = size_verified_demo_trade(
