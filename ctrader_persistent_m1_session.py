@@ -40,6 +40,7 @@ from ctrader_session import (
 from m1_intrabar_stream import M1IntrabarStream
 from ctrader_trendbars import build_trendbars_request, decode_trendbars
 from ctrader_contracts import parse_symbol_contract
+from ctrader_contracts import parse_symbol_contract
 
 logger = logging.getLogger(__name__)
 
@@ -488,7 +489,7 @@ class CTraderPersistentM1Session:
     def contract_snapshot(self, *, account_id, symbol):
         """Return validated broker contract metadata already loaded on this socket."""
         from ctrader_auth import CTraderAuthError
-        from ctrader_contracts import ContractMetadataError, parse_symbol_contract
+        from ctrader_contracts import ContractMetadataError
 
         if self._stage != "streaming":
             raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
