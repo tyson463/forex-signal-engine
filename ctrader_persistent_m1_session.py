@@ -511,6 +511,18 @@ class CTraderPersistentM1Session:
             "prices": rows,
         }
 
+    def intrabar_candle_snapshot(self, *, symbol):
+        """Return the current developing M1 candle from the live stream cache."""
+        if self._stage != "streaming" or self._adapter is None:
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if symbol not in self.symbols:
+            raise CTraderAuthError("M1 candle symbol is not in the configured watchlist.")
+        snapshot = self._adapter.stream.snapshot()[symbol]
+        candle = snapshot.get("candle")
+        if not isinstance(candle, dict) or candle.get("complete") is not False:
+            raise CTraderSessionError("No developing M1 candle is available for this symbol.")
+        return {"symbol": symbol, **dict(candle)}
+
     def contract_snapshot(self, *, account_id, symbol):
         """Return validated broker contract metadata already loaded on this socket."""
         from ctrader_auth import CTraderAuthError
