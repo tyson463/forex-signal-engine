@@ -50,7 +50,7 @@ class CTraderStreamSupervisor:
             if not self._running or generation != self._generation:
                 return
         try:
-            self._connect()
+            self._connect(generation)
         except Exception as exc:
             self.disconnected(type(exc).__name__, generation=generation)
 
