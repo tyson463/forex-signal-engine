@@ -377,3 +377,18 @@ def test_persistent_demo_intent_verifier_checks_exact_order_fingerprint(monkeypa
     assert app_module._verify_persistent_demo_intent(123, request) is True
     request.volume = 2000
     assert app_module._verify_persistent_demo_intent(123, request) is False
+
+
+def test_persistent_m1_stream_refuses_when_live_trading_flag_is_true(monkeypatch):
+    import app as app_module
+
+    monkeypatch.setenv("CTRADER_M1_STREAM_ENABLED", "true")
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "true")
+    monkeypatch.setattr(app_module, "_PERSISTENT_M1_SESSION", None)
+    monkeypatch.setattr(
+        app_module, "_connect",
+        lambda: (_ for _ in ()).throw(AssertionError("live-enabled mode must be rejected before DB access")),
+    )
+    app_module._start_persistent_m1_stream_if_enabled()
+    assert app_module._PERSISTENT_M1_SESSION is None
