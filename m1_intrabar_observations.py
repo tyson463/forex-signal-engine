@@ -323,9 +323,4 @@ def record_intrabar_candle(
             DELETE FROM m1_intrabar_outcomes
             WHERE candidate_candle_timestamp < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT
         """)
-    if row is not None:
-        measure_intrabar_outcomes_for_candle(
-            conn, account_id=account_id, symbol=symbol,
-            candle_timestamp=stamp, strategy_version=version,
-        )
     return row is not None
