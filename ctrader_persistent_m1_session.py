@@ -141,7 +141,6 @@ class CTraderPersistentM1Session:
             ProtoOASymbolByIdRes,
             ProtoOASymbolsListRes,
             ProtoOAGetTrendbarsRes,
-            ProtoOAGetTrendbarsRes,
         )
         self._client_factory = self._client_factory or (
             lambda: Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
@@ -156,7 +155,6 @@ class CTraderPersistentM1Session:
             "trendbars": ProtoOAGetTrendbarsRes,
             "error": ProtoOAErrorRes,
             "spot": ProtoOASpotEvent,
-            "trendbars": ProtoOAGetTrendbarsRes,
         }
         self._protobuf = Protobuf
         self._request_types = types
