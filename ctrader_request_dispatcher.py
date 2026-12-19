@@ -108,7 +108,15 @@ class CTraderRequestDispatcher:
         payload_type = getattr(message, "payloadType", None)
         if payload_type == self._spot_type:
             if self._on_spot_event is not None:
-                self._on_spot_event(extract(message))
+                try:
+                    self._on_spot_event(extract(message))
+                except Exception:
+                    # A failed tick consumer must not escape through Twisted's
+                    # protocol callback and destabilize the shared connection.
+                    # Poison the session so the caller reconnects rather than
+                    # silently continuing with a potentially incomplete feed.
+                    with self._lock:
+                        self._abort_locked("cTrader spot-event consumer failed; session must reconnect")
             return True
         with self._lock:
             item = self._pending
@@ -134,7 +142,7 @@ class CTraderRequestDispatcher:
                     valid = validator(response)
                 except Exception:
                     valid = False
-                if valid is False:
+                if valid is not True:
                     self._finish_locked(item, error=CTraderSessionError(
                         "cTrader response failed session validation"
                     ))
