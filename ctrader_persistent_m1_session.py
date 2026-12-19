@@ -31,6 +31,8 @@ from ctrader_session import (
     build_demo_trader_request,
     build_asset_list_request,
     build_conversion_symbols_request,
+    build_daily_cashflow_request,
+    build_daily_deals_request,
     build_daily_deals_request,
     build_daily_cashflow_request,
     build_subscribe_spots_request,
@@ -155,6 +157,8 @@ class CTraderPersistentM1Session:
             ProtoOASymbolsForConversionRes,
             ProtoOADealListRes,
             ProtoOACashFlowHistoryListRes,
+            ProtoOADealListRes,
+            ProtoOACashFlowHistoryListRes,
         )
         self._client_factory = self._client_factory or (
             lambda: Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
@@ -172,6 +176,8 @@ class CTraderPersistentM1Session:
             "pnl": ProtoOAGetPositionUnrealizedPnLRes,
             "assets": ProtoOAAssetListRes,
             "conversion_chain": ProtoOASymbolsForConversionRes,
+            "deals": ProtoOADealListRes,
+            "cashflows": ProtoOACashFlowHistoryListRes,
             "deals": ProtoOADealListRes,
             "cashflows": ProtoOACashFlowHistoryListRes,
             "error": ProtoOAErrorRes,
@@ -470,6 +476,43 @@ class CTraderPersistentM1Session:
             "market_prices_available": any(row["status"] == "available" for row in rows),
             "complete": all(row["status"] == "available" for row in rows),
             "prices": rows,
+        }
+
+    def daily_history(
+        self, *, account_id, from_timestamp, to_timestamp, timeout=120.0,
+    ):
+        """Fetch account-scoped deals and cashflows on the persistent DEMO socket."""
+        from ctrader_auth import CTraderAuthError
+
+        if self._stage != "streaming":
+            raise CTraderSessionError("persistent cTrader M1 session is not authenticated and streaming")
+        if isinstance(account_id, bool) or account_id != self._account_id:
+            raise CTraderAuthError("Requested account does not match the authenticated DEMO stream.")
+        deals_future = self.submit_request(
+            build_daily_deals_request(account_id, from_timestamp, to_timestamp),
+            expected_payload_type=self._request_types["deals"]().payloadType,
+            timeout=timeout,
+            account_id=self._account_id,
+        )
+        cashflows_future = self.submit_request(
+            build_daily_cashflow_request(account_id, from_timestamp, to_timestamp),
+            expected_payload_type=self._request_types["cashflows"]().payloadType,
+            timeout=timeout,
+            account_id=self._account_id,
+        )
+        deals = deals_future.result(timeout=timeout + 5)
+        cashflows = cashflows_future.result(timeout=timeout + 5)
+        if (
+            getattr(deals, "ctidTraderAccountId", None) != self._account_id
+            or getattr(cashflows, "ctidTraderAccountId", None) != self._account_id
+        ):
+            raise CTraderAuthError("Daily history belongs to a different DEMO account.")
+        return {
+            "deals": deals,
+            "cashflows": cashflows,
+            "permission_scope": self._permission_scope,
+            "trade_permission_confirmed": self._permission_scope == 1,
+            "source": "persistent_demo_session",
         }
 
     def conversion_quotes(
