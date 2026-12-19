@@ -314,7 +314,7 @@ def health():
 def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str = "M1", *, force_research_only: bool = False):
     """Run an idempotent broker-candle scan; only M1 may use guarded DEMO execution."""
     _require_start_key(x_start_key)
-    if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
+    if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or not _live_trading_is_disabled():
         raise HTTPException(status_code=403, detail="M1 scanner refuses non-DEMO or live-enabled configuration.")
     try:
         if _PERSISTENT_M1_SESSION is not None:
@@ -386,7 +386,7 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
         execution_enabled = (
             os.getenv("MODE", "DEMO").strip().upper() == "DEMO"
-            and os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() != "true"
+            and _live_trading_is_disabled()
             and os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
             and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
             and _PERSISTENT_M1_SESSION is None
