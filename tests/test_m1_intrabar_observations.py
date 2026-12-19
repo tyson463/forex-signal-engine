@@ -6,6 +6,7 @@ from m1_intrabar_observations import (
     ensure_intrabar_candle_schema,
     record_intrabar_candle,
     calculate_intrabar_outcome,
+    measure_intrabar_outcomes_for_candle,
 )
 
 
@@ -236,8 +237,6 @@ def test_outcome_waits_for_full_consecutive_horizon_bars():
 
 
 def test_completed_candle_measures_ready_candidate_horizon_in_database():
-    import json
-
     decision = {
         "signal": "BUY",
         "candle_timestamp": 1000,
