@@ -271,6 +271,11 @@ def test_access_token_provider_runs_on_initial_connect_and_each_reconnect():
     session = make_session(client, access_token_provider=token_provider)
     assert session.start() is True
     assert called[0].wait(timeout=2)
+
+    import time
+    deadline = time.monotonic() + 2
+    while len(client.requests) < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert len(client.requests) == 1
 
     client.emit(10, object())
@@ -279,6 +284,9 @@ def test_access_token_provider_runs_on_initial_connect_and_each_reconnect():
     client.disconnect()
     client.reconnect()
     assert called[1].wait(timeout=2)
+    deadline = time.monotonic() + 2
+    while len(client.requests) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert len(client.requests) == 3
     client.emit(10, object())
     assert client.requests[3][0].accessToken == "rotated-token-2"
