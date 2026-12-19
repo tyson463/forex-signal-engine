@@ -384,6 +384,8 @@ class CTraderPersistentM1Session:
                 "classification_confirmed": True,
             }],
             "account_count": 1,
+            "execution_enabled": False,
+            "orders_submitted": False,
             "permission_scope": self._permission_scope,
             "trade_permission_confirmed": self._permission_scope == 1,
             "live_trading_enabled": False,
@@ -540,6 +542,8 @@ class CTraderPersistentM1Session:
                 "source_asset_id": source_asset_id,
                 "deposit_asset_id": deposit_asset_id,
                 "conversion_rate": 1.0, "quotes": [], "same_currency": True,
+                "execution_enabled": False, "orders_submitted": False,
+                "live_trading_enabled": False,
                 "source": "persistent_demo_session",
             }
         future = self.submit_request(
@@ -620,6 +624,9 @@ class CTraderPersistentM1Session:
             "retrieved_at": datetime.now(timezone.utc).isoformat(),
             "same_currency": False,
             "quotes": rows,
+            "execution_enabled": False,
+            "orders_submitted": False,
+            "live_trading_enabled": False,
             "source": "persistent_demo_session",
         }
 
@@ -664,7 +671,9 @@ class CTraderPersistentM1Session:
             "mode": "DEMO",
             "account_id": self._account_id,
             "source": "persistent_demo_session",
+            "execution_enabled": False,
             "orders_submitted": False,
+            "live_trading_enabled": False,
         }
 
     def account_state_snapshot(self, *, account_id, timeout=20.0):
@@ -755,7 +764,9 @@ class CTraderPersistentM1Session:
             "account_id": self._account_id,
             "account_classification_confirmed": True,
             "read_only": True,
+            "execution_enabled": False,
             "orders_submitted": False,
+            "live_trading_enabled": False,
             "symbol": selected,
             "symbol_id": symbol_id,
             "digits": digits,
