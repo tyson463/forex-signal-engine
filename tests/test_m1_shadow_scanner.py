@@ -282,3 +282,47 @@ def test_m1_scan_does_not_use_generic_event_timestamp_to_refresh_stale_bid():
     assert decision["ask_age_seconds"] == 0.0
     assert result["orders_submitted"] is False
     assert result["live_trading_enabled"] is False
+
+
+
+def test_m1_scan_uses_one_quote_snapshot_time_for_all_symbols(monkeypatch):
+    from m1_shadow_scanner import CandleShadowEvaluator
+
+    now, candles = _fixture()
+    store = set()
+    evaluated_times = []
+
+    def fake_process(self, **kwargs):
+        evaluated_times.append(kwargs["now_timestamp"])
+        return {
+            "signal": "WAIT", "strategy_version": "single-candle-impulse-0.1",
+            "reason": "test snapshot timing", "candle_timestamp": kwargs["candle"]["timestamp"],
+            "symbol": kwargs["symbol"], "duplicate": False,
+            "research_only": True, "orders_submitted": False,
+        }
+
+    monkeypatch.setattr(CandleShadowEvaluator, "process", fake_process)
+
+    def fetch_quotes(**kwargs):
+        return {"prices": [
+            {
+                "symbol": symbol, "status": "available", "bid": 1.1001,
+                "ask": 1.1002, "bid_timestamp": now, "ask_timestamp": now,
+                "bid_received_at": now - 9, "ask_received_at": now - 9,
+            }
+            for symbol in ("EURUSD", "GBPUSD")
+        ]}
+
+    result = run_m1_shadow_scan(
+        account_id=12345,
+        fetch_history=lambda **kwargs: {"candles": candles},
+        fetch_quotes=fetch_quotes,
+        connect=lambda: FakeConnection(store),
+        now_timestamp=now,
+        symbols=("EURUSD", "GBPUSD"),
+    )
+
+    assert result["evaluated_symbols"] == 2
+    assert evaluated_times == [now, now]
+    assert result["orders_submitted"] is False
+    assert result["live_trading_enabled"] is False
