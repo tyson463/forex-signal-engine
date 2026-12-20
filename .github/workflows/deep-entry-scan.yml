@@ -29,6 +29,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          diag_dir="${RUNNER_TEMP}/scheduler-diagnostics"
+          mkdir -p "$diag_dir"
+          : > "$diag_dir/attempts.log"
+          printf 'run_id=%s\nevent=%s\ncommit=%s\nstarted_at=%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            > "$diag_dir/run.txt"
           echo "Unified DEMO scheduler started at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
           if [ -z "${OAUTH_START_KEY}" ]; then
             echo "::error::Repository secret OAUTH_START_KEY is missing; scan did not run."
@@ -46,14 +52,17 @@ jobs:
             echo "Running DEMO cycle; after cutover only profit protection remains on this scheduler."
           fi
 
-          response="$(mktemp)"
+          response="$diag_dir/response.json"
           code="000"
           for attempt in 1 2 3; do
             code="$(curl --silent --show-error --max-time 540 \
               --output "$response" --write-out "%{http_code}" \
               --request POST \
               --header "X-Start-Key: ${OAUTH_START_KEY}" \
-              "$url" || true)"
+              "$url" 2>>"$diag_dir/curl.stderr" || true)"
+            printf 'attempt=%s route=%s http=%s at=%s\n' \
+              "$attempt" "$route" "$code" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              >> "$diag_dir/attempts.log"
             case "$code" in
               200) break ;;
               502|503|520|000)
@@ -68,6 +77,9 @@ jobs:
           done
 
           echo "Protected DEMO scan HTTP status: $code"
+          printf 'final_http=%s\nroute=%s\nfinished_at=%s\n' \
+            "$code" "$route" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            > "$diag_dir/result.txt"
           cat "$response"
           if [ "$code" != "200" ]; then
             echo "DEMO scan failed with HTTP $code; no further retry."
@@ -103,3 +115,12 @@ jobs:
           echo "Protected scan completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
 
 # Immediate protected full-universe scan after the guarded M15 pullback release.
+
+      - name: Preserve sanitized scheduler diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-scheduler-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/scheduler-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
