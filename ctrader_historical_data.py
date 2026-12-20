@@ -17,6 +17,45 @@ from config import WATCH_SYMBOLS
 from ctrader_trendbars import build_trendbars_request, decode_trendbars
 
 
+def _map_broker_symbol_ids(symbol_rows, selected_symbols):
+    """Resolve each requested normalized major-pair name to exactly one broker ID."""
+    rows = {}
+    for item in symbol_rows:
+        name = _normalise_symbol_name(str(getattr(item, "symbolName", "") or ""))
+        symbol_id = int(getattr(item, "symbolId", 0) or 0)
+        if name in selected_symbols and symbol_id > 0:
+            rows.setdefault(name, []).append(symbol_id)
+    symbol_ids, errors = {}, {}
+    for symbol in selected_symbols:
+        matches = rows.get(symbol, [])
+        if len(matches) == 1:
+            symbol_ids[symbol] = matches[0]
+        else:
+            errors[symbol] = "Broker symbol was not found uniquely."
+    return symbol_ids, errors
+
+
+def _map_broker_symbol_digits(symbol_rows, symbol_ids):
+    """Resolve broker price precision for each symbol ID without guessing."""
+    rows = {}
+    for item in symbol_rows:
+        symbol_id = int(getattr(item, "symbolId", 0) or 0)
+        if symbol_id > 0:
+            rows.setdefault(symbol_id, []).append(item)
+    digits_by_symbol, errors = {}, {}
+    for symbol, symbol_id in symbol_ids.items():
+        matches = rows.get(symbol_id, [])
+        if len(matches) != 1:
+            errors[symbol] = "Broker price precision was not returned uniquely."
+            continue
+        digits = int(getattr(matches[0], "digits", -1))
+        if not 0 <= digits <= 10:
+            errors[symbol] = "Broker returned invalid price precision."
+            continue
+        digits_by_symbol[symbol] = digits
+    return digits_by_symbol, errors
+
+
 def _resolve_authorized_accounts(*, client_id, client_secret, access_token,
                                  account_id, timeout, authorized_accounts=None):
     """Reuse a scan's already-verified DEMO account list when supplied."""
@@ -319,18 +358,12 @@ def fetch_demo_historical_candles_batch(
                     if int(getattr(response, "ctidTraderAccountId", account_id)) != account_id:
                         finish(error=CTraderAuthError("Broker symbol list belongs to a different DEMO account."))
                         return
-                    rows = {}
-                    for item in response.symbol:
-                        name = _normalise_symbol_name(str(getattr(item, "symbolName", "") or ""))
-                        symbol_id = int(getattr(item, "symbolId", 0) or 0)
-                        if name in selected_symbols and symbol_id > 0:
-                            rows.setdefault(name, []).append(symbol_id)
-                    for symbol in selected_symbols:
-                        matches = rows.get(symbol, [])
-                        if len(matches) != 1:
-                            record_symbol_error(symbol, "Broker symbol was not found uniquely.")
-                        else:
-                            symbol_ids[symbol] = matches[0]
+                    resolved_ids, id_errors = _map_broker_symbol_ids(
+                        response.symbol, selected_symbols,
+                    )
+                    for symbol, reason in id_errors.items():
+                        record_symbol_error(symbol, reason)
+                    symbol_ids.update(resolved_ids)
                     if not symbol_ids:
                         finish(value=output)
                         return
@@ -342,21 +375,15 @@ def fetch_demo_historical_candles_batch(
 
                 if stage["value"] == "metadata" and message.payloadType == ProtoOASymbolByIdRes().payloadType:
                     response = Protobuf.extract(message)
-                    metadata = {}
-                    for item in response.symbol:
-                        symbol_id = int(getattr(item, "symbolId", 0) or 0)
-                        if symbol_id > 0:
-                            metadata.setdefault(symbol_id, []).append(item)
+                    digits_by_symbol, digit_errors = _map_broker_symbol_digits(
+                        response.symbol, symbol_ids,
+                    )
+                    for symbol, reason in digit_errors.items():
+                        record_symbol_error(symbol, reason)
                     for symbol, symbol_id in symbol_ids.items():
-                        matches = metadata.get(symbol_id, [])
-                        if len(matches) != 1:
-                            record_symbol_error(symbol, "Broker price precision was not returned uniquely.")
-                            continue
-                        digits = int(getattr(matches[0], "digits", -1))
-                        if not 0 <= digits <= 10:
-                            record_symbol_error(symbol, "Broker returned invalid price precision.")
-                            continue
-                        trendbar_queue.append((symbol, symbol_id, digits))
+                        digits = digits_by_symbol.get(symbol)
+                        if digits is not None:
+                            trendbar_queue.append((symbol, symbol_id, digits))
                     request_next_trendbar()
                     return
 
