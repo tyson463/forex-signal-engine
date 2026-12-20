@@ -124,7 +124,26 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         quote = quote_by_symbol.get(symbol)
         if not history_result or not quote:
             continue
-        candles = history_result.get("candles", [])
+        def seconds(value):
+            if value is None:
+                return None
+            value = float(value)
+            return value / 1000.0 if value > 10_000_000_000 else value
+
+        def normalize_candles(rows):
+            # cTrader timestamps can arrive in milliseconds; all strategy layers
+            # compare UTC epoch seconds, so normalize every bar before evaluation.
+            normalized = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    normalized.append(row)
+                    continue
+                item = dict(row)
+                item["timestamp"] = seconds(item.get("timestamp"))
+                normalized.append(item)
+            return normalized
+
+        candles = normalize_candles(history_result.get("candles", []))
         if len(candles) < 15:
             errors.append({"symbol": symbol, "error": f"insufficient_completed_{candle_period.lower()}_history"})
             continue
@@ -132,18 +151,13 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         if candle.get("complete") is not True:
             errors.append({"symbol": symbol, "error": "latest_bar_not_completed"})
             continue
-        def seconds(value):
-            if value is None:
-                return None
-            value = float(value)
-            return value / 1000.0 if value > 10_000_000_000 else value
 
         candle_stamp = seconds(candle.get("timestamp"))
         max_age = period_seconds * 1.5
         if candle_stamp is not None and now - candle_stamp > max_age:
             try:
                 refreshed = fetch_history(account_id=account_id, symbol=symbol, period=candle_period, count=200)
-                refreshed_candles = refreshed.get("candles", [])
+                refreshed_candles = normalize_candles(refreshed.get("candles", []))
                 if len(refreshed_candles) >= 15 and refreshed_candles[-1].get("complete") is True:
                     history_result, candles, candle = refreshed, refreshed_candles, refreshed_candles[-1]
             except Exception as exc:
