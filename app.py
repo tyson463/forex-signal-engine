@@ -266,62 +266,83 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
             "entry_scan_started": False,
         }
 
-    # Snapshot PostgreSQL time before the M1 broker calls. M1 can take long
-    # enough to cross a minute boundary; scheduling from the start keeps a due
-    # M5/M15 scan from being skipped when that happens.
-    with _connect() as conn:
-        schedule_now = conn.execute("SELECT NOW()").fetchone()[0]
-        unresolved_intents = count_unresolved_order_intents(conn)
-        previous_rows = conn.execute("""
-            SELECT strategy_version, MAX(created_at)
-            FROM candle_shadow_decisions
-            WHERE strategy_version IN (
-                'single-candle-impulse-0.1-M5',
-                'single-candle-impulse-0.1-M15'
-            )
-            GROUP BY strategy_version
-        """).fetchall()
-    last_scanned_at = {
-        strategy_version.rsplit("-", 1)[-1]: scanned_at
-        for strategy_version, scanned_at in previous_rows
-    }
-    due_periods = due_research_timeframes(schedule_now, last_scanned_at)
-    force_research_only = gate == "RESEARCH_ONLY" or unresolved_intents > 0
-    result = _run_ctrader_candle_shadow_scan(
-        x_start_key, "M1", force_research_only=force_research_only,
-    )
-    result["profit_manager"] = manager_result
-    result["profit_manager_gate"] = gate
-    result["unresolved_order_intents"] = unresolved_intents
-    result["entry_execution_gate"] = (
-        "BLOCK_UNRESOLVED_ORDER" if unresolved_intents > 0
-        else "RESEARCH_ONLY" if force_research_only
-        else "ALLOW_DEMO"
-    )
-    if unresolved_intents > 0:
-        result["entry_execution_block_reason"] = "unresolved_order_intent_requires_broker_reconciliation"
-    m1_orders_submitted = result.get("orders_submitted")
-    manager_orders_submitted = manager_result.get("orders_submitted")
-    result["orders_submitted"] = (
-        None if m1_orders_submitted is None or manager_orders_submitted is None
-        else bool(m1_orders_submitted or manager_orders_submitted)
-    )
-    research_scans = {}
-    logger.info("Higher-timeframe research scans due from database clock: %s", due_periods)
-    for period in due_periods:
-        try:
-            research_scans[period] = _run_ctrader_candle_shadow_scan(x_start_key, period)
-        except HTTPException as exc:
-            logger.exception("Scheduled %s research scan failed; M1 scan remains successful.", period)
-            research_scans[period] = {
-                "status": "ERROR", "timeframe": period,
-                "http_status": exc.status_code,
-                "reason": str(exc.detail)[:180],
-                "research_only": True, "execution_enabled": False,
-                "orders_submitted": False, "live_trading_enabled": False,
+    # Keep only one full M1 scan active across Render instances. The
+    # Cloudflare trigger runs every minute; a slow seven-pair scan must not
+    # create a queue of overlapping cTrader sessions.
+    with _connect() as scan_lock_conn:
+        lock_key = 20261220
+        acquired = scan_lock_conn.execute(
+            "SELECT pg_try_advisory_lock(%s)", (lock_key,)
+        ).fetchone()[0]
+        if not acquired:
+            return {
+                "mode": "DEMO", "status": "M1_SCAN_SKIPPED_ALREADY_RUNNING",
+                "profit_manager": manager_result,
+                "profit_manager_gate": gate,
+                "orders_submitted": bool(manager_result.get("orders_submitted", False)),
+                "live_trading_enabled": False,
+                "entry_scan_started": False,
             }
-    result["scheduled_research_scans"] = research_scans
-    return result
+        try:
+            # Snapshot PostgreSQL time before the M1 broker calls. M1 can take
+            # long enough to cross a minute boundary; scheduling from the start
+            # keeps a due M5/M15 scan from being skipped.
+            schedule_now = scan_lock_conn.execute("SELECT NOW()").fetchone()[0]
+            unresolved_intents = count_unresolved_order_intents(scan_lock_conn)
+            previous_rows = scan_lock_conn.execute("""
+                SELECT strategy_version, MAX(created_at)
+                FROM candle_shadow_decisions
+                WHERE strategy_version IN (
+                    'single-candle-impulse-0.1-M5',
+                    'single-candle-impulse-0.1-M15'
+                )
+                GROUP BY strategy_version
+            """).fetchall()
+            last_scanned_at = {
+                strategy_version.rsplit("-", 1)[-1]: scanned_at
+                for strategy_version, scanned_at in previous_rows
+            }
+            due_periods = due_research_timeframes(schedule_now, last_scanned_at)
+            force_research_only = gate == "RESEARCH_ONLY" or unresolved_intents > 0
+            result = _run_ctrader_candle_shadow_scan(
+                x_start_key, "M1", force_research_only=force_research_only,
+            )
+            result["profit_manager"] = manager_result
+            result["profit_manager_gate"] = gate
+            result["unresolved_order_intents"] = unresolved_intents
+            result["entry_execution_gate"] = (
+                "BLOCK_UNRESOLVED_ORDER" if unresolved_intents > 0
+                else "RESEARCH_ONLY" if force_research_only
+                else "ALLOW_DEMO"
+            )
+            if unresolved_intents > 0:
+                result["entry_execution_block_reason"] = "unresolved_order_intent_requires_broker_reconciliation"
+            m1_orders_submitted = result.get("orders_submitted")
+            manager_orders_submitted = manager_result.get("orders_submitted")
+            result["orders_submitted"] = (
+                None if m1_orders_submitted is None or manager_orders_submitted is None
+                else bool(m1_orders_submitted or manager_orders_submitted)
+            )
+            research_scans = {}
+            logger.info("Higher-timeframe research scans due from database clock: %s", due_periods)
+            for period in due_periods:
+                try:
+                    research_scans[period] = _run_ctrader_candle_shadow_scan(x_start_key, period)
+                except HTTPException as exc:
+                    logger.exception("Scheduled %s research scan failed; M1 scan remains successful.", period)
+                    research_scans[period] = {
+                        "status": "ERROR", "timeframe": period,
+                        "http_status": exc.status_code,
+                        "reason": str(exc.detail)[:180],
+                        "research_only": True, "execution_enabled": False,
+                        "orders_submitted": False, "live_trading_enabled": False,
+                    }
+            result["scheduled_research_scans"] = research_scans
+            return result
+        finally:
+            scan_lock_conn.execute(
+                "SELECT pg_advisory_unlock(%s)", (lock_key,)
+            )
 
 
 @app.post("/ctrader/m5-shadow-scan")
