@@ -177,6 +177,7 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
             and os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
             and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
             and candle_period == "M1"
+            and os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() == "true"
             and (datetime.now(timezone.utc) + timedelta(hours=3)).weekday() < 5
             and not force_research_only
         )
@@ -208,9 +209,58 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
 
 
+def _profit_manager_scan_gate(result):
+    """Only permit M1 DEMO entry execution after profit protection is healthy."""
+    if not isinstance(result, dict):
+        return "BLOCK"
+    status = result.get("status")
+    if status == "DISABLED":
+        return "RESEARCH_ONLY"
+    if status == "PROFIT_MANAGER_MONITORED":
+        return "ALLOW_DEMO"
+    if status in {"PROFIT_EXIT_CONFIRMED", "RISK_EXIT_CONFIRMED"}:
+        exit_result = result.get("result")
+        if isinstance(exit_result, dict) and exit_result.get("status") == status:
+            return "ALLOW_DEMO"
+    return "BLOCK"
+
+
+def _run_profit_manager_tick(x_start_key):
+    """Reuse the same protected manager path used by the five-minute scheduler."""
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": "/ctrader/profit-manager-tick",
+        "raw_path": b"/ctrader/profit-manager-tick",
+        "query_string": b"",
+        "headers": [(b"host", b"localhost")],
+        "client": ("127.0.0.1", 12345),
+        "server": ("localhost", 443),
+    }
+    return ctrader_autonomous_demo_tick(Request(scope), x_start_key)
+
+
 @app.post("/ctrader/m1-shadow-scan")
 def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
-    """Run M1 and schedule M5/M15 research scans from the existing minute trigger."""
+    """Run profit protection first, then M1 and scheduled M5/M15 research scans."""
+    _require_start_key(x_start_key)
+    # The Cloudflare minute trigger calls this endpoint directly. Reuse the
+    # same profit manager as /autonomous-tick so a protected exit is evaluated
+    # before any new M1 DEMO entry can be considered.
+    manager_result = _run_profit_manager_tick(x_start_key)
+    gate = _profit_manager_scan_gate(manager_result)
+    if gate == "BLOCK":
+        return {
+            "mode": "DEMO", "status": "PROFIT_MANAGER_BLOCKED",
+            "profit_manager": manager_result,
+            "orders_submitted": bool(manager_result.get("orders_submitted", False)),
+            "live_trading_enabled": False,
+            "entry_scan_started": False,
+        }
+
     # Snapshot PostgreSQL time before the M1 broker calls. M1 can take long
     # enough to cross a minute boundary; scheduling from the start keeps a due
     # M5/M15 scan from being skipped when that happens.
@@ -230,7 +280,11 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
         for strategy_version, scanned_at in previous_rows
     }
     due_periods = due_research_timeframes(schedule_now, last_scanned_at)
-    result = _run_ctrader_candle_shadow_scan(x_start_key, "M1")
+    result = _run_ctrader_candle_shadow_scan(
+        x_start_key, "M1", force_research_only=(gate == "RESEARCH_ONLY"),
+    )
+    result["profit_manager"] = manager_result
+    result["profit_manager_gate"] = gate
     research_scans = {}
     logger.info("Higher-timeframe research scans due from database clock: %s", due_periods)
     for period in due_periods:
