@@ -30,7 +30,7 @@ from oauth_security import generate_oauth_state, validate_redirect_uri
 from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
 from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
-    transition_order_intent, order_fingerprint,
+    transition_order_intent, order_fingerprint, count_unresolved_order_intents,
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
@@ -266,6 +266,7 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
     # M5/M15 scan from being skipped when that happens.
     with _connect() as conn:
         schedule_now = conn.execute("SELECT NOW()").fetchone()[0]
+        unresolved_intents = count_unresolved_order_intents(conn)
         previous_rows = conn.execute("""
             SELECT strategy_version, MAX(created_at)
             FROM candle_shadow_decisions
@@ -280,11 +281,20 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
         for strategy_version, scanned_at in previous_rows
     }
     due_periods = due_research_timeframes(schedule_now, last_scanned_at)
+    force_research_only = gate == "RESEARCH_ONLY" or unresolved_intents > 0
     result = _run_ctrader_candle_shadow_scan(
-        x_start_key, "M1", force_research_only=(gate == "RESEARCH_ONLY"),
+        x_start_key, "M1", force_research_only=force_research_only,
     )
     result["profit_manager"] = manager_result
     result["profit_manager_gate"] = gate
+    result["unresolved_order_intents"] = unresolved_intents
+    result["entry_execution_gate"] = (
+        "BLOCK_UNRESOLVED_ORDER" if unresolved_intents > 0
+        else "RESEARCH_ONLY" if force_research_only
+        else "ALLOW_DEMO"
+    )
+    if unresolved_intents > 0:
+        result["entry_execution_block_reason"] = "unresolved_order_intent_requires_broker_reconciliation"
     m1_orders_submitted = result.get("orders_submitted")
     manager_orders_submitted = manager_result.get("orders_submitted")
     result["orders_submitted"] = (
