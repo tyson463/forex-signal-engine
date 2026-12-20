@@ -20,11 +20,15 @@ from ctrader_trendbars import build_trendbars_request, decode_trendbars
 def _resolve_authorized_accounts(*, client_id, client_secret, access_token,
                                  account_id, timeout, authorized_accounts=None):
     """Reuse a scan's already-verified DEMO account list when supplied."""
-    accounts = _resolve_authorized_accounts(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, account_id=account_id,
-        timeout=timeout, authorized_accounts=authorized_accounts,
-    )
+    if authorized_accounts is None:
+        account_result = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
+        )
+        accounts = account_result.get("accounts", [])
+    else:
+        accounts = authorized_accounts
+    select_demo_account(accounts, account_id)
     return accounts
 
 
