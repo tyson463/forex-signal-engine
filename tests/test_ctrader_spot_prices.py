@@ -174,3 +174,17 @@ def test_spot_fetch_discovers_accounts_if_no_verified_list_is_supplied(monkeypat
     assert result is accounts
     assert len(calls) == 1
     assert selected == {"rows": accounts, "account_id": 456}
+
+
+def test_snapshot_availability_rechecks_freshness_after_collection():
+    from ctrader_spot_prices import _quote_is_snapshot_available
+
+    quote = {
+        "bid": 1.1, "ask": 1.1001,
+        "bid_timestamp": 900, "ask_timestamp": 900,
+        "bid_received_at": 970, "ask_received_at": 970,
+    }
+    assert _quote_is_snapshot_available(quote, now_timestamp=1000) is False
+    quote["bid_received_at"] = 995
+    quote["ask_received_at"] = 996
+    assert _quote_is_snapshot_available(quote, now_timestamp=1000) is True
