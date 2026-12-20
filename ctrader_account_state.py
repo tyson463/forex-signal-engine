@@ -105,6 +105,24 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
                     else None
                 ),
             })
+        pending_orders = []
+        for order in getattr(reconcile, "order", []):
+            trade = getattr(order, "tradeData", None)
+            pending_orders.append({
+                "order_id": int(order.orderId) if hasattr(order, "orderId") else None,
+                "symbol_id": int(trade.symbolId) if trade is not None and hasattr(trade, "symbolId") else None,
+                "side": (
+                    "BUY" if int(trade.tradeSide) == 1 else "SELL"
+                ) if trade is not None and hasattr(trade, "tradeSide") else None,
+                "volume_protocol_units": int(trade.volume) if trade is not None and hasattr(trade, "volume") else None,
+                "order_type": int(order.orderType) if hasattr(order, "orderType") else None,
+                "order_status": int(order.orderStatus) if hasattr(order, "orderStatus") else None,
+                "limit_price": float(order.limitPrice) if hasattr(order, "limitPrice") else None,
+                "stop_price": float(order.stopPrice) if hasattr(order, "stopPrice") else None,
+                "expiration_timestamp_ms": int(order.expirationTimestamp) if hasattr(order, "expirationTimestamp") else None,
+                "last_update_timestamp_ms": int(order.utcLastUpdateTimestamp) if hasattr(order, "utcLastUpdateTimestamp") else None,
+                "label": str(order.label)[:80] if hasattr(order, "label") else None,
+            })
         pnl_by_id = {}
         for item in pnl.positionUnrealizedPnL:
             position_id = int(item.positionId)
@@ -151,6 +169,9 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
             "net_unrealized_pnl": round(net_unrealized, 8),
             "open_positions_count": len(open_positions),
             "open_positions": open_positions,
+            "pending_orders_count": len(pending_orders),
+            "pending_orders": pending_orders,
+            "broker_reconciliation_complete": True,
             "daily_loss_pct": None,
             "daily_loss_status": "NOT_ESTABLISHED",
             "risk_ready": False,
