@@ -6,12 +6,13 @@ import hmac
 import json
 import logging
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code, refresh_access_token
@@ -25,12 +26,12 @@ from ctrader_contract_data import fetch_demo_symbol_contract
 from market_features import calculate_features
 from multi_timeframe import score_multi_timeframe_setup
 from candidate_engine import CandidateError, build_demo_candidate
-from ctrader_historical_data import fetch_demo_historical_candles
+from ctrader_historical_data import fetch_demo_historical_candles, fetch_demo_historical_candles_batch
 from oauth_security import generate_oauth_state, validate_redirect_uri
 from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
 from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
-    transition_order_intent, order_fingerprint,
+    transition_order_intent, order_fingerprint, count_unresolved_order_intents,
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_auth import select_demo_account
@@ -43,6 +44,7 @@ from strategy_observations import ensure_strategy_observation_schema, record_str
 from daily_profit_objective import evaluate_daily_profit_objective
 
 logger = logging.getLogger(__name__)
+_M1_BACKGROUND_LOCK = threading.Lock()
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
 @app.on_event("startup")
@@ -114,9 +116,11 @@ def health():
 def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str = "M1", *, force_research_only: bool = False):
     """Run an idempotent broker-candle scan; only M1 may use guarded DEMO execution."""
     _require_start_key(x_start_key)
+    logger.info("M1_SCAN stage=broker_scan_start timeframe=%s", candle_period)
     if os.getenv("MODE", "DEMO").strip().upper() != "DEMO" or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true":
         raise HTTPException(status_code=403, detail="M1 scanner refuses non-DEMO or live-enabled configuration.")
     try:
+        logger.info("M1_SCAN stage=credential_db_read_start timeframe=%s", candle_period)
         with _connect() as conn:
             row = conn.execute("""
                 SELECT access_token_enc, refresh_token_enc, expires_at
@@ -148,10 +152,12 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
                       tokens.token_type, expiry))
         client_id = _required("CTRADER_CLIENT_ID")
         client_secret = _required("CTRADER_CLIENT_SECRET")
+        logger.info("M1_SCAN stage=account_discovery_start timeframe=%s", candle_period)
         accounts = discover_authorized_accounts(
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, timeout=25,
         ).get("accounts", [])
+        logger.info("M1_SCAN stage=account_discovery_complete timeframe=%s account_count=%s", candle_period, len(accounts))
         demo = [a for a in accounts if a.get("isLive") is False
                 and a.get("classification_confirmed") is True
                 and isinstance(a.get("ctidTraderAccountId"), int)]
@@ -159,16 +165,42 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
             raise HTTPException(status_code=403, detail="Exactly one explicitly classified DEMO account is required.")
         account_id = int(demo[0]["ctidTraderAccountId"])
 
+        # One broker connection fetches all seven major-pair histories.
+        # The scanner's per-symbol worker callbacks read this immutable snapshot;
+        # only a stale-bar refresh opens an additional single-symbol session.
+        logger.info("M1_SCAN stage=batch_history_start timeframe=%s symbol_count=%s", candle_period, len(EXECUTION_SYMBOLS))
+        histories = fetch_demo_historical_candles_batch(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            symbols=EXECUTION_SYMBOLS, period=candle_period,
+            count=200, timeout=25, authorized_accounts=accounts,
+        )
+        logger.info("M1_SCAN stage=batch_history_complete timeframe=%s returned_symbol_count=%s", candle_period, len(histories))
+        history_call_counts = {}
+        history_call_lock = threading.Lock()
+
         def fetch_history(**kwargs):
+            symbol = str(kwargs.get("symbol", "")).upper()
+            with history_call_lock:
+                call_number = history_call_counts.get(symbol, 0)
+                history_call_counts[symbol] = call_number + 1
+            if call_number == 0:
+                history = histories.get(symbol)
+                if not isinstance(history, dict) or history.get("error"):
+                    reason = history.get("error") if isinstance(history, dict) else "missing_batch_history"
+                    raise CTraderAuthError(str(reason))
+                return history
             return fetch_demo_historical_candles(
                 client_id=client_id, client_secret=client_secret,
-                access_token=access_token, timeout=25, **kwargs,
+                access_token=access_token, timeout=25,
+                authorized_accounts=accounts, **kwargs,
             )
 
         def fetch_quotes(**kwargs):
             return fetch_demo_spot_prices(
                 client_id=client_id, client_secret=client_secret,
-                access_token=access_token, timeout=25, **kwargs,
+                access_token=access_token, timeout=25,
+                authorized_accounts=accounts, **kwargs,
             )
 
         execution_enabled = (
@@ -177,6 +209,7 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
             and os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
             and os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true"
             and candle_period == "M1"
+            and os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() == "true"
             and (datetime.now(timezone.utc) + timedelta(hours=3)).weekday() < 5
             and not force_research_only
         )
@@ -191,12 +224,14 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
                 db_connect=_connect,
             )
 
+        logger.info("M1_SCAN stage=scanner_start timeframe=%s", candle_period)
         result = run_m1_shadow_scan(
             account_id=account_id, fetch_history=fetch_history,
             fetch_quotes=fetch_quotes, connect=_connect,
             execute_signal=execute_m1_signal if execution_enabled else None,
             candle_period=candle_period,
         )
+        logger.info("M1_SCAN stage=scanner_complete timeframe=%s evaluated=%s signals=%s", candle_period, result.get("evaluated_symbols"), result.get("signals"))
         result["execution_enabled"] = execution_enabled
         result["research_only"] = not execution_enabled
         return result
@@ -208,45 +243,172 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
 
 
-@app.post("/ctrader/m1-shadow-scan")
-def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
-    """Run M1 and schedule M5/M15 research scans from the existing minute trigger."""
-    # Snapshot PostgreSQL time before the M1 broker calls. M1 can take long
-    # enough to cross a minute boundary; scheduling from the start keeps a due
-    # M5/M15 scan from being skipped when that happens.
-    with _connect() as conn:
-        schedule_now = conn.execute("SELECT NOW()").fetchone()[0]
-        previous_rows = conn.execute("""
-            SELECT strategy_version, MAX(created_at)
-            FROM candle_shadow_decisions
-            WHERE strategy_version IN (
-                'single-candle-impulse-0.1-M5',
-                'single-candle-impulse-0.1-M15'
-            )
-            GROUP BY strategy_version
-        """).fetchall()
-    last_scanned_at = {
-        strategy_version.rsplit("-", 1)[-1]: scanned_at
-        for strategy_version, scanned_at in previous_rows
+def _profit_manager_scan_gate(result):
+    """Only permit M1 DEMO entry execution after profit protection is healthy."""
+    if not isinstance(result, dict):
+        return "BLOCK"
+    status = result.get("status")
+    if status == "DISABLED":
+        return "RESEARCH_ONLY"
+    if status == "PROFIT_MANAGER_MONITORED":
+        return "ALLOW_DEMO"
+    if status in {"PROFIT_EXIT_CONFIRMED", "RISK_EXIT_CONFIRMED"}:
+        exit_result = result.get("result")
+        if isinstance(exit_result, dict) and exit_result.get("status") == status:
+            return "ALLOW_DEMO"
+    return "BLOCK"
+
+
+def _run_profit_manager_tick(x_start_key):
+    """Reuse the same protected manager path used by the five-minute scheduler."""
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": "/ctrader/profit-manager-tick",
+        "raw_path": b"/ctrader/profit-manager-tick",
+        "query_string": b"",
+        "headers": [(b"host", b"localhost")],
+        "client": ("127.0.0.1", 12345),
+        "server": ("localhost", 443),
     }
-    due_periods = due_research_timeframes(schedule_now, last_scanned_at)
-    result = _run_ctrader_candle_shadow_scan(x_start_key, "M1")
-    research_scans = {}
-    logger.info("Higher-timeframe research scans due from database clock: %s", due_periods)
-    for period in due_periods:
-        try:
-            research_scans[period] = _run_ctrader_candle_shadow_scan(x_start_key, period)
-        except HTTPException as exc:
-            logger.exception("Scheduled %s research scan failed; M1 scan remains successful.", period)
-            research_scans[period] = {
-                "status": "ERROR", "timeframe": period,
-                "http_status": exc.status_code,
-                "reason": str(exc.detail)[:180],
-                "research_only": True, "execution_enabled": False,
-                "orders_submitted": False, "live_trading_enabled": False,
+    return ctrader_autonomous_demo_tick(Request(scope), x_start_key)
+
+
+@app.post("/ctrader/m1-shadow-scan", status_code=202)
+def ctrader_m1_shadow_scan(background_tasks: BackgroundTasks, x_start_key: str | None = Header(default=None)):
+    """Acknowledge quickly; run the long broker scan after the HTTP response."""
+    _require_start_key(x_start_key)
+    if _M1_BACKGROUND_LOCK.locked():
+        return {"mode": "DEMO", "status": "M1_SCAN_ALREADY_RUNNING", "accepted": False, "live_trading_enabled": False}
+    background_tasks.add_task(_run_m1_shadow_scan_background, x_start_key)
+    return {"mode": "DEMO", "status": "M1_SCAN_ACCEPTED", "accepted": True, "live_trading_enabled": False}
+
+
+def _run_m1_shadow_scan_background(x_start_key: str) -> None:
+    """Serialize background scans in this single-instance Render service."""
+    if not _M1_BACKGROUND_LOCK.acquire(blocking=False):
+        logger.info("M1_WORKER_SCAN stage=background_skipped reason=already_running")
+        return
+    try:
+        _run_m1_shadow_scan_job(x_start_key)
+    except Exception:
+        logger.exception("M1_WORKER_SCAN stage=background_failed")
+    finally:
+        _M1_BACKGROUND_LOCK.release()
+
+
+def _run_m1_shadow_scan_job(x_start_key: str):
+    """Run profit protection first, then M1 and scheduled M5/M15 research scans."""
+    _require_start_key(x_start_key)
+    logger.info("M1_WORKER_SCAN stage=request_authenticated")
+    # The Cloudflare minute trigger calls this endpoint directly. Reuse the
+    # same profit manager as /autonomous-tick so a protected exit is evaluated
+    # before any new M1 DEMO entry can be considered.
+    logger.info("M1_WORKER_SCAN stage=profit_manager_start")
+    manager_result = _run_profit_manager_tick(x_start_key)
+    gate = _profit_manager_scan_gate(manager_result)
+    logger.info("M1_WORKER_SCAN stage=profit_manager_complete gate=%s status=%s", gate, manager_result.get("status") if isinstance(manager_result, dict) else "INVALID_RESULT")
+    if gate == "BLOCK":
+        return {
+            "mode": "DEMO", "status": "PROFIT_MANAGER_BLOCKED",
+            "profit_manager": manager_result,
+            "orders_submitted": (
+                bool(manager_result.get("orders_submitted", False))
+                if isinstance(manager_result, dict) else False
+            ),
+            "live_trading_enabled": False,
+            "entry_scan_started": False,
+        }
+
+    # Keep only one full M1 scan active across Render instances. The
+    # Cloudflare trigger runs every minute; a slow seven-pair scan must not
+    # create a queue of overlapping cTrader sessions.
+    logger.info("M1_WORKER_SCAN stage=advisory_lock_start")
+    with _connect() as scan_lock_conn:
+        lock_key = 20261220
+        acquired = scan_lock_conn.execute(
+            "SELECT pg_try_advisory_lock(%s)", (lock_key,)
+        ).fetchone()[0]
+        if not acquired:
+            return {
+                "mode": "DEMO", "status": "M1_SCAN_SKIPPED_ALREADY_RUNNING",
+                "profit_manager": manager_result,
+                "profit_manager_gate": gate,
+                "orders_submitted": bool(manager_result.get("orders_submitted", False)),
+                "live_trading_enabled": False,
+                "entry_scan_started": False,
             }
-    result["scheduled_research_scans"] = research_scans
-    return result
+        try:
+            # Snapshot PostgreSQL time before the M1 broker calls. M1 can take
+            # long enough to cross a minute boundary; scheduling from the start
+            # keeps a due M5/M15 scan from being skipped.
+            schedule_now = scan_lock_conn.execute("SELECT NOW()").fetchone()[0]
+            unresolved_intents = count_unresolved_order_intents(scan_lock_conn)
+            previous_rows = scan_lock_conn.execute("""
+                SELECT strategy_version, MAX(created_at)
+                FROM candle_shadow_decisions
+                WHERE strategy_version IN (
+                    'single-candle-impulse-0.1-M5',
+                    'single-candle-impulse-0.1-M15'
+                )
+                GROUP BY strategy_version
+            """).fetchall()
+            last_scanned_at = {
+                strategy_version.rsplit("-", 1)[-1]: scanned_at
+                for strategy_version, scanned_at in previous_rows
+            }
+            due_periods = due_research_timeframes(schedule_now, last_scanned_at)
+            logger.info("M1_WORKER_SCAN stage=schedule_ready due_periods=%s unresolved_intents=%s", due_periods, unresolved_intents)
+            force_research_only = gate == "RESEARCH_ONLY" or unresolved_intents > 0
+            logger.info("M1_WORKER_SCAN stage=m1_scan_start research_only=%s", force_research_only)
+            result = _run_ctrader_candle_shadow_scan(
+                x_start_key, "M1", force_research_only=force_research_only,
+            )
+            logger.info("M1_WORKER_SCAN stage=m1_scan_complete evaluated=%s signals=%s", result.get("evaluated_symbols"), result.get("signals"))
+            result["profit_manager"] = manager_result
+            result["profit_manager_gate"] = gate
+            result["unresolved_order_intents"] = unresolved_intents
+            actual_execution_enabled = bool(result.get("execution_enabled", False))
+            result["entry_execution_gate"] = (
+                "BLOCK_UNRESOLVED_ORDER" if unresolved_intents > 0
+                else "ALLOW_DEMO" if actual_execution_enabled
+                else "RESEARCH_ONLY"
+            )
+            if unresolved_intents > 0:
+                result["entry_execution_block_reason"] = "unresolved_order_intent_requires_broker_reconciliation"
+            elif not actual_execution_enabled:
+                result["entry_execution_block_reason"] = "demo_entry_execution_disabled_by_environment_or_schedule"
+            m1_orders_submitted = result.get("orders_submitted")
+            manager_orders_submitted = manager_result.get("orders_submitted")
+            result["orders_submitted"] = (
+                None if m1_orders_submitted is None or manager_orders_submitted is None
+                else bool(m1_orders_submitted or manager_orders_submitted)
+            )
+            research_scans = {}
+            logger.info("Higher-timeframe research scans due from database clock: %s", due_periods)
+            for period in due_periods:
+                try:
+                    logger.info("M1_WORKER_SCAN stage=research_scan_start timeframe=%s", period)
+                    research_scans[period] = _run_ctrader_candle_shadow_scan(x_start_key, period)
+                    logger.info("M1_WORKER_SCAN stage=research_scan_complete timeframe=%s", period)
+                except HTTPException as exc:
+                    logger.exception("Scheduled %s research scan failed; M1 scan remains successful.", period)
+                    research_scans[period] = {
+                        "status": "ERROR", "timeframe": period,
+                        "http_status": exc.status_code,
+                        "reason": str(exc.detail)[:180],
+                        "research_only": True, "execution_enabled": False,
+                        "orders_submitted": False, "live_trading_enabled": False,
+                    }
+            result["scheduled_research_scans"] = research_scans
+            return result
+        finally:
+            scan_lock_conn.execute(
+                "SELECT pg_advisory_unlock(%s)", (lock_key,)
+            )
 
 
 @app.post("/ctrader/m5-shadow-scan")

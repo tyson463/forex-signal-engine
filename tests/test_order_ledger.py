@@ -3,6 +3,7 @@ import pytest
 from order_ledger import (
     OrderLedgerError, can_send_order, make_client_order_id,
     make_signal_key, order_fingerprint, transition_allowed,
+    count_unresolved_order_intents,
 )
 
 
@@ -54,3 +55,29 @@ def test_signal_identity_rejects_missing_values():
         )
     with pytest.raises(OrderLedgerError):
         make_client_order_id(account_id=0, signal_key="key")
+
+
+
+def test_unresolved_order_intents_are_counted_as_entry_blockers():
+    class Cursor:
+        def fetchone(self):
+            return (1,)
+
+    class Connection:
+        def execute(self, sql):
+            assert "state IN ('SENT', 'ACCEPTED', 'FILLED_UNVERIFIED', 'PARTIAL', 'UNKNOWN')" in sql
+            return Cursor()
+
+    assert count_unresolved_order_intents(Connection()) == 1
+
+
+def test_no_unresolved_order_intents_returns_zero():
+    class Cursor:
+        def fetchone(self):
+            return (0,)
+
+    class Connection:
+        def execute(self, sql):
+            return Cursor()
+
+    assert count_unresolved_order_intents(Connection()) == 0

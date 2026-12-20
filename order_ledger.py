@@ -138,3 +138,19 @@ def transition_order_intent(conn, *, account_id, client_order_id, target_state, 
         payload, account_id, client_order_id,
     ))
     return {"previous_state": current, "state": target_state}
+
+
+
+def count_unresolved_order_intents(conn):
+    """Count sends whose broker outcome still needs reconciliation.
+
+    These states may represent an in-flight, partially filled, or ambiguous
+    order. New entries must remain research-only until the broker outcome is
+    reconciled; protected, rejected, aborted and closed intents are terminal.
+    """
+    row = conn.execute("""
+        SELECT COUNT(*)
+        FROM demo_order_intents
+        WHERE state IN ('SENT', 'ACCEPTED', 'FILLED_UNVERIFIED', 'PARTIAL', 'UNKNOWN')
+    """).fetchone()
+    return int(row[0] or 0) if row else 0

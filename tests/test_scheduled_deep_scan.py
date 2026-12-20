@@ -1,4 +1,4 @@
-from app import app
+from app import app, _profit_manager_scan_gate
 from config import EXECUTION_SYMBOLS, GOLD_SYMBOL
 
 
@@ -10,3 +10,57 @@ def test_scheduled_deep_scan_route_is_registered():
 def test_execution_universe_contains_all_approved_majors_but_not_gold():
     assert len(EXECUTION_SYMBOLS) == 7
     assert GOLD_SYMBOL not in EXECUTION_SYMBOLS
+
+
+
+def test_m1_worker_scan_requires_profit_manager_before_demo_entries():
+    assert _profit_manager_scan_gate({"status": "PROFIT_MANAGER_MONITORED"}) == "ALLOW_DEMO"
+
+
+def test_confirmed_profit_exit_allows_replacement_scan():
+    result = {
+        "status": "PROFIT_EXIT_CONFIRMED",
+        "result": {"status": "PROFIT_EXIT_CONFIRMED", "orders_submitted": True},
+    }
+    assert _profit_manager_scan_gate(result) == "ALLOW_DEMO"
+
+
+def test_confirmed_single_position_risk_exit_allows_replacement_scan():
+    result = {
+        "status": "RISK_EXIT_CONFIRMED",
+        "result": {"status": "RISK_EXIT_CONFIRMED", "orders_submitted": True},
+    }
+    assert _profit_manager_scan_gate(result) == "ALLOW_DEMO"
+
+
+def test_disabled_profit_manager_forces_research_only_scan():
+    assert _profit_manager_scan_gate({"status": "DISABLED"}) == "RESEARCH_ONLY"
+
+
+def test_unconfirmed_profit_exit_blocks_new_entry_scan():
+    assert _profit_manager_scan_gate({"status": "PROFIT_EXIT_HELD"}) == "BLOCK"
+    assert _profit_manager_scan_gate({"status": "PROFIT_EXIT_ALREADY_ATTEMPTED"}) == "BLOCK"
+    assert _profit_manager_scan_gate({"status": "UNKNOWN"}) == "BLOCK"
+
+
+def test_unverified_exit_confirmation_does_not_allow_new_entry_scan():
+    result = {
+        "status": "PROFIT_EXIT_CONFIRMED",
+        "result": {"status": "UNKNOWN", "orders_submitted": True},
+    }
+    assert _profit_manager_scan_gate(result) == "BLOCK"
+
+
+def test_m1_trigger_acknowledges_before_background_scan(monkeypatch):
+    from fastapi import BackgroundTasks
+    import app as app_module
+
+    monkeypatch.setattr(app_module, "_require_start_key", lambda value: None)
+    assert not app_module._M1_BACKGROUND_LOCK.locked()
+    tasks = BackgroundTasks()
+    response = app_module.ctrader_m1_shadow_scan(tasks, "test-key")
+
+    assert response["status"] == "M1_SCAN_ACCEPTED"
+    assert response["accepted"] is True
+    assert len(tasks.tasks) == 1
+    assert tasks.tasks[0].func is app_module._run_m1_shadow_scan_background
