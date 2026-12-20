@@ -35,6 +35,21 @@ def _normalise_symbol_name(value: str) -> str:
     return "".join(char for char in value.upper() if char.isalpha())
 
 
+def _resolve_authorized_accounts(*, client_id, client_secret, access_token,
+                                 account_id, timeout, authorized_accounts=None):
+    """Reuse the scan's verified DEMO account list when it is already available."""
+    if authorized_accounts is None:
+        account_result = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
+        )
+        accounts = account_result.get("accounts", [])
+    else:
+        accounts = authorized_accounts
+    select_demo_account(accounts, account_id)
+    return accounts
+
+
 def _has_field(message, name: str) -> bool:
     try:
         return bool(message.HasField(name))
@@ -224,15 +239,11 @@ def fetch_demo_spot_prices(
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Spot snapshot timeout must be between 0 and 60 seconds.")
-    if authorized_accounts is None:
-        accounts_result = discover_authorized_accounts(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, timeout=timeout,
-        )
-        accounts = accounts_result.get("accounts", [])
-    else:
-        accounts = authorized_accounts
-    select_demo_account(accounts, account_id)
+    accounts = _resolve_authorized_accounts(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, account_id=account_id,
+        timeout=timeout, authorized_accounts=authorized_accounts,
+    )
     account_auth_request = build_demo_account_auth_request(accounts, account_id, access_token)
     reactor = _get_reactor()
     result = Future()
