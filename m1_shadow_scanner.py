@@ -155,7 +155,10 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
             "broker_bid_timestamp": seconds(quote.get("bid_timestamp")),
             "broker_ask_timestamp": seconds(quote.get("ask_timestamp")),
         }
-        evaluation_now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
+        # All symbols share one broker quote snapshot. Use the snapshot reference time
+        # for every decision so sequential persistence/evaluation work cannot age later
+        # symbols past the freshness limit after the quotes were already received.
+        evaluation_now = now
         try:
             decision = evaluator.process(
                 symbol=symbol, candle=candle, history=candles, quote=q,
