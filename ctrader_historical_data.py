@@ -21,7 +21,7 @@ from ctrader_trendbars import build_trendbars_request, decode_trendbars
 def fetch_demo_historical_candles(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, symbol: str, period: str, count: int = 250,
-    timeout: float = 25.0,
+    timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
 ):
     """Fetch completed historical candles for one major pair; never submits orders."""
     if not all((client_id, client_secret, access_token)):
@@ -35,11 +35,14 @@ def fetch_demo_historical_candles(
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Historical-data timeout must be between 0 and 60 seconds.")
 
-    account_result = discover_authorized_accounts(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, timeout=timeout,
-    )
-    accounts = account_result.get("accounts", [])
+    if authorized_accounts is None:
+        account_result = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
+        )
+        accounts = account_result.get("accounts", [])
+    else:
+        accounts = authorized_accounts
     select_demo_account(accounts, account_id)
     account_auth_request = build_demo_account_auth_request(accounts, account_id, access_token)
     wanted = _normalise_symbol_name(symbol)
