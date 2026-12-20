@@ -256,7 +256,10 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
         return {
             "mode": "DEMO", "status": "PROFIT_MANAGER_BLOCKED",
             "profit_manager": manager_result,
-            "orders_submitted": bool(manager_result.get("orders_submitted", False)),
+            "orders_submitted": (
+                bool(manager_result.get("orders_submitted", False))
+                if isinstance(manager_result, dict) else False
+            ),
             "live_trading_enabled": False,
             "entry_scan_started": False,
         }
