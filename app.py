@@ -753,6 +753,65 @@ def ctrader_demo_conversion_quotes(
         raise HTTPException(status_code=502, detail="Read-only DEMO conversion quote retrieval failed.") from exc
 
 
+@app.get("/ctrader/deal-history")
+def ctrader_demo_deal_history(
+    account_id: int = Query(..., gt=0),
+    from_timestamp: int = Query(..., gt=0),
+    to_timestamp: int = Query(..., gt=0),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read-only broker deal history for reconciliation; never submits or cancels orders."""
+    _require_start_key(x_start_key)
+    if to_timestamp <= from_timestamp or to_timestamp - from_timestamp > 604800000:
+        raise HTTPException(status_code=400, detail="History window must be positive and no longer than seven days.")
+    try:
+        with _connect() as conn:
+            row = conn.execute("""
+                SELECT access_token_enc, expires_at
+                FROM ctrader_credentials WHERE id = 1
+            """).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="cTrader authorization is not connected.")
+        access_enc, expires_at = row
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="cTrader access token expired; reauthorization is required.")
+        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+        common = {
+            "client_id": _required("CTRADER_CLIENT_ID"),
+            "client_secret": _required("CTRADER_CLIENT_SECRET"),
+            "access_token": access_token,
+            "account_id": account_id,
+        }
+        account = fetch_demo_account_state(**common)
+        if account.get("mode") != "DEMO" or account.get("account_id") != account_id or not account.get("account_classification_confirmed"):
+            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
+        history = fetch_demo_daily_history(
+            **common, from_timestamp=from_timestamp, to_timestamp=to_timestamp,
+        )
+        from google.protobuf.json_format import MessageToDict
+        deals_response = history["deals"]
+        deals = [
+            MessageToDict(deal, preserving_proto_field_name=True)
+            for deal in deals_response.deal
+        ]
+        return {
+            "mode": "DEMO",
+            "account_id": account_id,
+            "read_only": True,
+            "orders_submitted": False,
+            "history_complete": not bool(getattr(deals_response, "hasMore", False)),
+            "has_more": bool(getattr(deals_response, "hasMore", False)),
+            "deal_count": len(deals),
+            "deals": deals,
+        }
+    except HTTPException:
+        raise
+    except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError, KeyError) as exc:
+        logger.exception("Read-only DEMO deal-history retrieval failed; exception_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Read-only DEMO deal-history retrieval failed.") from exc
+
+
 @app.get("/ctrader/daily-loss")
 def ctrader_demo_daily_loss(
     account_id: int = Query(..., gt=0),
