@@ -122,7 +122,10 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
     for symbol in selected:
         history_result = histories.get(symbol)
         quote = quote_by_symbol.get(symbol)
-        if not history_result or not quote:
+        if not history_result:
+            continue
+        if not quote:
+            errors.append({"symbol": symbol, "error": "fresh_quote_unavailable"})
             continue
         def seconds(value):
             if value is None:
