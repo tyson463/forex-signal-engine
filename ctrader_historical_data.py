@@ -17,6 +17,17 @@ from config import WATCH_SYMBOLS
 from ctrader_trendbars import build_trendbars_request, decode_trendbars
 
 
+def _resolve_authorized_accounts(*, client_id, client_secret, access_token,
+                                 account_id, timeout, authorized_accounts=None):
+    """Reuse a scan's already-verified DEMO account list when supplied."""
+    accounts = _resolve_authorized_accounts(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, account_id=account_id,
+        timeout=timeout, authorized_accounts=authorized_accounts,
+    )
+    return accounts
+
+
 @serialize_ctrader_connection
 def fetch_demo_historical_candles(
     *, client_id: str, client_secret: str, access_token: str,
