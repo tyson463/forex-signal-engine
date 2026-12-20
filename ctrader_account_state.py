@@ -280,7 +280,7 @@ def fetch_demo_account_state(
                         client.send(request).addErrback(on_error)
                     received["_asset_request_message"] = assets_req
                     return
-                if stage["value"] == "snapshot":
+                if stage["value"] in {"snapshot", "asset_catalogue"}:
                     expected = {
                         ProtoOATraderRes().payloadType: "trader",
                         ProtoOAReconcileRes().payloadType: "reconcile",
