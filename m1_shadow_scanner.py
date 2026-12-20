@@ -230,9 +230,17 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                         })
                     hybrid_decisions.append(hybrid)
                 except (ValueError, TypeError, KeyError) as exc:
-                    errors.append({"symbol": symbol, "error": "hybrid_evaluation_" + type(exc).__name__})
+                    errors.append({
+                        "symbol": symbol,
+                        "error": "hybrid_evaluation_" + type(exc).__name__,
+                        "reason": str(exc)[:180],
+                    })
         except (ValueError, TypeError, KeyError) as exc:
-            errors.append({"symbol": symbol, "error": type(exc).__name__})
+            errors.append({
+                "symbol": symbol,
+                "error": type(exc).__name__,
+                "reason": str(exc)[:180],
+            })
 
     signal_count = sum(1 for d in decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"})
     with connect() as conn:
