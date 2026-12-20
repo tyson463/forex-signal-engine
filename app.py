@@ -310,13 +310,16 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
             result["profit_manager"] = manager_result
             result["profit_manager_gate"] = gate
             result["unresolved_order_intents"] = unresolved_intents
+            actual_execution_enabled = bool(result.get("execution_enabled", False))
             result["entry_execution_gate"] = (
                 "BLOCK_UNRESOLVED_ORDER" if unresolved_intents > 0
-                else "RESEARCH_ONLY" if force_research_only
-                else "ALLOW_DEMO"
+                else "ALLOW_DEMO" if actual_execution_enabled
+                else "RESEARCH_ONLY"
             )
             if unresolved_intents > 0:
                 result["entry_execution_block_reason"] = "unresolved_order_intent_requires_broker_reconciliation"
+            elif not actual_execution_enabled:
+                result["entry_execution_block_reason"] = "demo_entry_execution_disabled_by_environment_or_schedule"
             m1_orders_submitted = result.get("orders_submitted")
             manager_orders_submitted = manager_result.get("orders_submitted")
             result["orders_submitted"] = (
