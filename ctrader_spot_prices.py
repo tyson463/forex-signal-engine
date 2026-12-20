@@ -130,6 +130,19 @@ def _merge_spot_quote(event, digits: int, previous=None, *, received_at=None):
     return quote
 
 
+def _quote_is_snapshot_available(quote, *, now_timestamp=None):
+    """A quote is usable only if both sides remain fresh when the snapshot ends."""
+    if not isinstance(quote, dict) or not all(
+        key in quote for key in ("bid", "ask", "bid_timestamp", "ask_timestamp",
+                                 "bid_received_at", "ask_received_at")
+    ):
+        return False
+    return _quote_has_fresh_sides(
+        quote, now_timestamp=now_timestamp,
+        max_age_seconds=CANDLE_MAX_QUOTE_AGE_SECONDS,
+    )
+
+
 @serialize_ctrader_connection
 def fetch_demo_symbols(
     *, client_id: str, client_secret: str, access_token: str,
@@ -288,10 +301,7 @@ def fetch_demo_spot_prices(
             for pair in selected_symbols:
                 symbol_id = symbol_names.get(pair, {}).get("symbol_id")
                 quote = quotes.get(symbol_id) if symbol_id is not None else None
-                if quote and all(key in quote for key in (
-                    "bid", "ask", "bid_timestamp", "ask_timestamp",
-                    "bid_received_at", "ask_received_at",
-                )):
+                if _quote_is_snapshot_available(quote, now_timestamp=time.time()):
                     rows.append({
                         "symbol": pair, "symbol_id": symbol_id,
                         "symbol_name": symbol_names[pair]["symbol_name"],
@@ -305,6 +315,7 @@ def fetch_demo_spot_prices(
                         "digits": metadata.get(symbol_id, {}).get("digits"),
                         "bid": None, "ask": None, "spread": None,
                         "event_timestamp": None, "status": "unavailable",
+                        "reason": "quote_snapshot_stale" if quote else "quote_unavailable",
                     })
             return {
                 "mode": "DEMO", "account_id": account_id,
