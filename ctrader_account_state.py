@@ -270,9 +270,15 @@ def fetch_demo_account_state(
                     pnl_req.ctidTraderAccountId = account_id
                     assets_req = ProtoOAAssetListReq()
                     assets_req.ctidTraderAccountId = account_id
+                    # Keep the asset catalogue request isolated from the three
+                    # account snapshot requests. This makes an empty broker
+                    # asset response distinguishable from a concurrent-response
+                    # handling issue and preserves account-scoped correlation.
+                    received["asset_request"] = False
                     stage["value"] = "snapshot"
-                    for request in (trader_req, reconcile_req, pnl_req, assets_req):
+                    for request in (trader_req, reconcile_req, pnl_req):
                         client.send(request).addErrback(on_error)
+                    received["_asset_request_message"] = assets_req
                     return
                 if stage["value"] == "snapshot":
                     expected = {
@@ -288,10 +294,21 @@ def fetch_demo_account_state(
                             finish(error=CTraderAuthError("cTrader returned account data for a different account."))
                             return
                         received[key] = response.trader if key == "trader" else response
-                        if len(received) == 4:
+                        snapshot_keys = {"trader", "reconcile", "pnl"}
+                        if snapshot_keys.issubset(received) and not received["asset_request"]:
+                            received["asset_request"] = True
+                            client.send(received["_asset_request_message"]).addErrback(on_error)
+                            stage["value"] = "asset_catalogue"
+                            return
+                        if key == "assets":
+                            assets = list(getattr(response, "asset", []))
+                            logger.info(
+                                "DEMO asset catalogue response account_id=%s asset_count=%d",
+                                account_id, len(assets),
+                            )
                             finish(value=summarise_account_state(
                                 received["trader"], received["reconcile"],
-                                received["pnl"], received["assets"].asset,
+                                received["pnl"], assets,
                             ))
             except CTraderAuthError as exc:
                 finish(error=exc)
