@@ -236,11 +236,19 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                         "reason": str(exc)[:180],
                     })
         except (ValueError, TypeError, KeyError) as exc:
-            errors.append({
+            error_row = {
                 "symbol": symbol,
                 "error": type(exc).__name__,
                 "reason": str(exc)[:180],
-            })
+                "candle_timestamp": candle_stamp,
+                "evaluation_timestamp": round(evaluation_now, 3),
+                "candle_period_seconds": period_seconds,
+            }
+            if candle_stamp is not None:
+                error_row["seconds_from_expected_close"] = round(
+                    evaluation_now - (candle_stamp + period_seconds), 3
+                )
+            errors.append(error_row)
 
     signal_count = sum(1 for d in decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"})
     with connect() as conn:
