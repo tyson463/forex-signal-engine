@@ -326,3 +326,44 @@ def test_m1_scan_uses_one_quote_snapshot_time_for_all_symbols(monkeypatch):
     assert evaluated_times == [now, now]
     assert result["orders_submitted"] is False
     assert result["live_trading_enabled"] is False
+
+
+
+def test_m1_scan_normalizes_millisecond_candle_timestamps_before_evaluation(monkeypatch):
+    from m1_shadow_scanner import CandleShadowEvaluator
+
+    now, candles = _fixture()
+    millisecond_candles = [
+        {**row, "timestamp": row["timestamp"] * 1000}
+        for row in candles
+    ]
+    seen = []
+
+    def fake_process(self, **kwargs):
+        seen.append(kwargs["candle"]["timestamp"])
+        return {
+            "signal": "WAIT", "strategy_version": kwargs["strategy_version"],
+            "reason": "normalized timestamp", "candle_timestamp": kwargs["candle"]["timestamp"],
+            "symbol": kwargs["symbol"], "duplicate": False,
+            "research_only": True, "orders_submitted": False,
+        }
+
+    monkeypatch.setattr(CandleShadowEvaluator, "process", fake_process)
+
+    result = run_m1_shadow_scan(
+        account_id=12345,
+        fetch_history=lambda **kwargs: {"candles": millisecond_candles},
+        fetch_quotes=lambda **kwargs: {"prices": [{
+            "symbol": "EURUSD", "status": "available", "bid": 1.1001,
+            "ask": 1.1002, "bid_timestamp": now, "ask_timestamp": now,
+        }]},
+        connect=lambda: FakeConnection(set()),
+        now_timestamp=now,
+        symbols=("EURUSD",),
+    )
+
+    assert seen == [candles[-1]["timestamp"]]
+    assert result["evaluated_symbols"] == 1
+    assert result["errors"] == []
+    assert result["orders_submitted"] is False
+    assert result["live_trading_enabled"] is False
