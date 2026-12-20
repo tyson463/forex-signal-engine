@@ -169,7 +169,8 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
         def fetch_quotes(**kwargs):
             return fetch_demo_spot_prices(
                 client_id=client_id, client_secret=client_secret,
-                access_token=access_token, timeout=25, **kwargs,
+                access_token=access_token, timeout=25,
+                authorized_accounts=accounts, **kwargs,
             )
 
         execution_enabled = (
