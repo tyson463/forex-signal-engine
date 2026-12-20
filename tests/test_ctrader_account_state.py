@@ -133,3 +133,24 @@ def test_deposit_currency_rejects_conflicting_or_duplicate_asset_metadata():
 
     assert conflict["deposit_asset_code"] is None
     assert duplicate["deposit_asset_code"] is None
+
+def test_account_snapshot_includes_pending_orders_from_reconcile():
+    trader = Message(ctidTraderAccountId=49889986, balance=1000000, moneyDigits=2, accessRights=0, depositAssetId=1)
+    pending = Message(
+        orderId=90210, orderType=2, orderStatus=1, limitPrice=1.27,
+        stopPrice=0, expirationTimestamp=0, utcLastUpdateTimestamp=123456,
+        label="reconciliation-test",
+        tradeData=Message(symbolId=7, tradeSide=2, volume=2500),
+    )
+    reconcile = Message(ctidTraderAccountId=49889986, position=[], order=[pending])
+    pnl = Message(ctidTraderAccountId=49889986, moneyDigits=2, positionUnrealizedPnL=[])
+
+    result = summarise_account_state(trader, reconcile, pnl)
+
+    assert result["broker_reconciliation_complete"] is True
+    assert result["pending_orders_count"] == 1
+    assert result["pending_orders"][0]["order_id"] == 90210
+    assert result["pending_orders"][0]["symbol_id"] == 7
+    assert result["pending_orders"][0]["side"] == "SELL"
+    assert result["pending_orders"][0]["volume_protocol_units"] == 2500
+
