@@ -285,6 +285,12 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
     )
     result["profit_manager"] = manager_result
     result["profit_manager_gate"] = gate
+    m1_orders_submitted = result.get("orders_submitted")
+    manager_orders_submitted = manager_result.get("orders_submitted")
+    result["orders_submitted"] = (
+        None if m1_orders_submitted is None or manager_orders_submitted is None
+        else bool(m1_orders_submitted or manager_orders_submitted)
+    )
     research_scans = {}
     logger.info("Higher-timeframe research scans due from database clock: %s", due_periods)
     for period in due_periods:
