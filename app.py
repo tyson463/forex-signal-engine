@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
@@ -25,7 +26,7 @@ from ctrader_contract_data import fetch_demo_symbol_contract
 from market_features import calculate_features
 from multi_timeframe import score_multi_timeframe_setup
 from candidate_engine import CandidateError, build_demo_candidate
-from ctrader_historical_data import fetch_demo_historical_candles
+from ctrader_historical_data import fetch_demo_historical_candles, fetch_demo_historical_candles_batch
 from oauth_security import generate_oauth_state, validate_redirect_uri
 from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
 from order_ledger import (
@@ -159,7 +160,29 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
             raise HTTPException(status_code=403, detail="Exactly one explicitly classified DEMO account is required.")
         account_id = int(demo[0]["ctidTraderAccountId"])
 
+        # One broker connection fetches all seven major-pair histories.
+        # The scanner's per-symbol worker callbacks read this immutable snapshot;
+        # only a stale-bar refresh opens an additional single-symbol session.
+        histories = fetch_demo_historical_candles_batch(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            symbols=EXECUTION_SYMBOLS, period=candle_period,
+            count=200, timeout=25, authorized_accounts=accounts,
+        )
+        history_call_counts = {}
+        history_call_lock = threading.Lock()
+
         def fetch_history(**kwargs):
+            symbol = str(kwargs.get("symbol", "")).upper()
+            with history_call_lock:
+                call_number = history_call_counts.get(symbol, 0)
+                history_call_counts[symbol] = call_number + 1
+            if call_number == 0:
+                history = histories.get(symbol)
+                if not isinstance(history, dict) or history.get("error"):
+                    reason = history.get("error") if isinstance(history, dict) else "missing_batch_history"
+                    raise CTraderAuthError(str(reason))
+                return history
             return fetch_demo_historical_candles(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, timeout=25,
