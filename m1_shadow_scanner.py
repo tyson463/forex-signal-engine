@@ -146,23 +146,35 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 normalized.append(item)
             return normalized
 
-        candles = normalize_candles(history_result.get("candles", []))
+        raw_candles = normalize_candles(history_result.get("candles", []))
+
+        def closed_candles(rows):
+            # cTrader can mark the newest returned bar complete before its
+            # timestamped interval has actually elapsed. Trust both signals:
+            # broker complete=true AND timestamp + timeframe <= quote snapshot time.
+            eligible = []
+            for row in rows:
+                if not isinstance(row, dict) or row.get("complete") is not True:
+                    continue
+                stamp = seconds(row.get("timestamp"))
+                if stamp is not None and stamp + period_seconds <= now:
+                    eligible.append(row)
+            return sorted(eligible, key=lambda row: float(row["timestamp"]))
+
+        candles = closed_candles(raw_candles)
         if len(candles) < 15:
             errors.append({"symbol": symbol, "error": f"insufficient_completed_{candle_period.lower()}_history"})
             continue
         candle = candles[-1]
-        if candle.get("complete") is not True:
-            errors.append({"symbol": symbol, "error": "latest_bar_not_completed"})
-            continue
-
         candle_stamp = seconds(candle.get("timestamp"))
         max_age = period_seconds * 1.5
-        if candle_stamp is not None and now - candle_stamp > max_age:
+        if candle_stamp is not None and now - (candle_stamp + period_seconds) > max_age:
             try:
                 refreshed = fetch_history(account_id=account_id, symbol=symbol, period=candle_period, count=200)
-                refreshed_candles = normalize_candles(refreshed.get("candles", []))
-                if len(refreshed_candles) >= 15 and refreshed_candles[-1].get("complete") is True:
+                refreshed_candles = closed_candles(normalize_candles(refreshed.get("candles", [])))
+                if len(refreshed_candles) >= 15:
                     history_result, candles, candle = refreshed, refreshed_candles, refreshed_candles[-1]
+                    candle_stamp = seconds(candle.get("timestamp"))
             except Exception as exc:
                 errors.append({"symbol": symbol, "error": "stale_history_refresh_failed", "reason": str(exc)[:180]})
         q = {
