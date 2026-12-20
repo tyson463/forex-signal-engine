@@ -37,9 +37,11 @@ jobs:
             > "$diag_dir/run.txt"
           echo "Unified DEMO scheduler started at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
           if [ -z "${OAUTH_START_KEY}" ]; then
+            echo "secret_present=false" >> "$diag_dir/run.txt"
             echo "::error::Repository secret OAUTH_START_KEY is missing; scan did not run."
             exit 1
           fi
+          echo "secret_present=true" >> "$diag_dir/run.txt"
 
           minute="$(date -u +%M)"
           if [[ "${GITHUB_EVENT_NAME}" == "push" || "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] || (( 10#$minute % 15 == 0 )); then
@@ -52,7 +54,7 @@ jobs:
             echo "Running DEMO cycle; after cutover only profit protection remains on this scheduler."
           fi
 
-          response="$diag_dir/response.json"
+          response="$RUNNER_TEMP/scheduler-response.json"
           code="000"
           for attempt in 1 2 3; do
             code="$(curl --silent --show-error --max-time 540 \
@@ -80,7 +82,21 @@ jobs:
           printf 'final_http=%s\nroute=%s\nfinished_at=%s\n' \
             "$code" "$route" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             > "$diag_dir/result.txt"
-          cat "$response"
+          if jq -e . "$response" >/dev/null 2>&1; then
+            jq 'walk(if type == "object" then del(
+              .account_id, .position_id, .keep_position_id, .ctidTraderAccountId,
+              .balance, .equity, .net_unrealized_pnl, .open_positions,
+              .open_positions_count, .deposit_asset_id, .deposit_asset_code
+            ) else . end)' "$response" > "$diag_dir/response.json"
+            jq 'walk(if type == "object" then del(
+              .account_id, .position_id, .keep_position_id, .ctidTraderAccountId,
+              .balance, .equity, .net_unrealized_pnl, .open_positions,
+              .open_positions_count, .deposit_asset_id, .deposit_asset_code
+            ) else . end)' "$response"
+          else
+            cp "$response" "$diag_dir/response.json"
+            cat "$response"
+          fi
           if [ "$code" != "200" ]; then
             echo "DEMO scan failed with HTTP $code; no further retry."
             exit 1
