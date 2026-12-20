@@ -212,6 +212,7 @@ def fetch_demo_symbols(
 def fetch_demo_spot_prices(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, symbols=None, timeout: float = 15.0,
+    authorized_accounts: list[dict] | None = None,
 ):
     """Return a bounded read-only snapshot; absent broker fields stay unavailable."""
     selected_symbols = tuple(symbols) if symbols is not None else tuple(EXECUTION_SYMBOLS)
@@ -223,11 +224,14 @@ def fetch_demo_spot_prices(
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Spot snapshot timeout must be between 0 and 60 seconds.")
-    accounts_result = discover_authorized_accounts(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, timeout=timeout,
-    )
-    accounts = accounts_result.get("accounts", [])
+    if authorized_accounts is None:
+        accounts_result = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
+        )
+        accounts = accounts_result.get("accounts", [])
+    else:
+        accounts = authorized_accounts
     select_demo_account(accounts, account_id)
     account_auth_request = build_demo_account_auth_request(accounts, account_id, access_token)
     reactor = _get_reactor()
