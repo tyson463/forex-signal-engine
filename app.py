@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code, refresh_access_token
@@ -44,6 +44,7 @@ from strategy_observations import ensure_strategy_observation_schema, record_str
 from daily_profit_objective import evaluate_daily_profit_objective
 
 logger = logging.getLogger(__name__)
+_M1_BACKGROUND_LOCK = threading.Lock()
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
 @app.on_event("startup")
@@ -276,8 +277,30 @@ def _run_profit_manager_tick(x_start_key):
     return ctrader_autonomous_demo_tick(Request(scope), x_start_key)
 
 
-@app.post("/ctrader/m1-shadow-scan")
-def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
+@app.post("/ctrader/m1-shadow-scan", status_code=202)
+def ctrader_m1_shadow_scan(background_tasks: BackgroundTasks, x_start_key: str | None = Header(default=None)):
+    """Acknowledge quickly; run the long broker scan after the HTTP response."""
+    _require_start_key(x_start_key)
+    if _M1_BACKGROUND_LOCK.locked():
+        return {"mode": "DEMO", "status": "M1_SCAN_ALREADY_RUNNING", "accepted": False, "live_trading_enabled": False}
+    background_tasks.add_task(_run_m1_shadow_scan_background, x_start_key)
+    return {"mode": "DEMO", "status": "M1_SCAN_ACCEPTED", "accepted": True, "live_trading_enabled": False}
+
+
+def _run_m1_shadow_scan_background(x_start_key: str) -> None:
+    """Serialize background scans in this single-instance Render service."""
+    if not _M1_BACKGROUND_LOCK.acquire(blocking=False):
+        logger.info("M1_WORKER_SCAN stage=background_skipped reason=already_running")
+        return
+    try:
+        _run_m1_shadow_scan_job(x_start_key)
+    except Exception:
+        logger.exception("M1_WORKER_SCAN stage=background_failed")
+    finally:
+        _M1_BACKGROUND_LOCK.release()
+
+
+def _run_m1_shadow_scan_job(x_start_key: str):
     """Run profit protection first, then M1 and scheduled M5/M15 research scans."""
     _require_start_key(x_start_key)
     logger.info("M1_WORKER_SCAN stage=request_authenticated")
