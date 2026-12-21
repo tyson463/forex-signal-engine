@@ -9,10 +9,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 import os
+from math import isfinite
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 from candle_candidate_engine import build_demo_candle_candidate
+from candle_shadow_evaluator import calculate_atr
 from ctrader_account_state import fetch_demo_account_state
 from ctrader_contract_data import fetch_demo_symbol_contract
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
@@ -90,7 +92,44 @@ def _no_candidate_execution_result(symbol, candidate):
     }
 
 
-def execute_completed_candle(*, decision, account_id, token_provider, db_connect, authorized_accounts=None):
+def _fresh_completed_m1_context(history_result, *, now_timestamp, max_age_seconds=90):
+    """Select the newest broker-confirmed closed M1 candle and recompute ATR."""
+    rows = history_result.get("candles") if isinstance(history_result, dict) else None
+    if not isinstance(rows, list):
+        raise CandleExecutionPipelineError("Fresh M1 history response is incomplete.")
+    normalized = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("complete") is not True:
+            continue
+        item = dict(row)
+        stamp = item.get("timestamp")
+        try:
+            stamp = float(stamp)
+        except (TypeError, ValueError):
+            continue
+        if not isfinite(stamp) or stamp <= 0:
+            continue
+        if stamp > 10_000_000_000:
+            stamp /= 1000.0
+        item["timestamp"] = stamp
+        if stamp + 60 <= now_timestamp:
+            normalized.append(item)
+    normalized.sort(key=lambda item: item["timestamp"])
+    if len(normalized) < 15:
+        raise CandleExecutionPipelineError("Fresh M1 history has fewer than 15 completed candles.")
+    candle = normalized[-1]
+    age = now_timestamp - (candle["timestamp"] + 60)
+    if age < 0 or age > max_age_seconds:
+        raise CandleExecutionPipelineError(
+            f"Latest completed M1 candle is stale ({age:.1f}s); no order was sent."
+        )
+    atr = calculate_atr(normalized, period=14)
+    if atr is None or not isfinite(float(atr)) or float(atr) <= 0:
+        raise CandleExecutionPipelineError("Fresh M1 history could not produce a valid ATR.")
+    return candle, float(atr), age
+
+
+def execute_completed_candle(*, decision, account_id, token_provider, db_connect, authorized_accounts=None, refresh_history=None):
     """Serialize account-level entry checks and submit at most one protected DEMO order."""
     if not isinstance(decision, dict) or decision.get("signal") not in {"BUY", "SELL"}:
         return {"status": "SKIPPED", "reason": "not_an_entry_signal", "orders_submitted": False}
@@ -103,12 +142,13 @@ def execute_completed_candle(*, decision, account_id, token_provider, db_connect
                 decision=decision, account_id=account_id,
                 token_provider=token_provider, db_connect=db_connect,
                 authorized_accounts=authorized_accounts,
+                refresh_history=refresh_history,
             )
         finally:
             lock_conn.execute("SELECT pg_advisory_unlock(%s)", (int(account_id),))
 
 
-def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, authorized_accounts=None):
+def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, authorized_accounts=None, refresh_history=None):
     """Build fresh broker state, reserve an intent, then submit once; ambiguity is never retried."""
     pipeline_started = time.perf_counter()
     candle = decision.get("_completed_candle")
@@ -156,6 +196,22 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
         raise CandleExecutionPipelineError("Broker balance version is missing.")
     if before.get("deposit_asset_id") is None:
         raise CandleExecutionPipelineError("Broker deposit asset is missing.")
+
+    # Refresh the candle AFTER the slower daily-risk read. The scan's original
+    # M1 candle may be over 90 seconds old by this point. We never relax the
+    # freshness limit: a newer completed candle must independently reproduce
+    # an entry signal or the candidate is safely not sent.
+    if refresh_history is not None:
+        refresh_started = time.perf_counter()
+        fresh_history = refresh_history(symbol=symbol, period="M1", count=200)
+        candle, atr, refreshed_age = _fresh_completed_m1_context(
+            fresh_history, now_timestamp=datetime.now(timezone.utc).timestamp(),
+        )
+        logger.info(
+            "CANDLE_PREFLIGHT_TIMING symbol=%s stage=fresh_m1_refresh_ms duration_ms=%s candle_age_seconds=%.1f candle_timestamp=%s",
+            symbol, round((time.perf_counter() - refresh_started) * 1000),
+            refreshed_age, candle["timestamp"],
+        )
 
     # Only after the daily-history response is complete, fetch the second
     # account snapshot. Spot and conversion quotes are independent of it and

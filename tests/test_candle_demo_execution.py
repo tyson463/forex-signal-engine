@@ -64,3 +64,47 @@ def test_independent_broker_reads_are_fetched_concurrently():
     assert _fetch_concurrently(first, second, third) == (
         "account", "contract", "daily_history",
     )
+
+
+
+def _fresh_history_fixture(*, milliseconds=False):
+    base = 1_700_000_000
+    rows = []
+    for index in range(20):
+        stamp = base + index * 60
+        close = 1.1000 + index * 0.0001
+        row = {
+            "timestamp": stamp * (1000 if milliseconds else 1),
+            "open": close - 0.00005,
+            "high": close + 0.00010,
+            "low": close - 0.00015,
+            "close": close,
+            "complete": True,
+        }
+        rows.append(row)
+    return rows, base + 19 * 60 + 60 + 10
+
+
+def test_fresh_m1_context_uses_newest_closed_bar_and_normalizes_milliseconds():
+    from candle_demo_execution import _fresh_completed_m1_context
+
+    rows, now = _fresh_history_fixture(milliseconds=True)
+    candle, atr, age = _fresh_completed_m1_context(
+        {"candles": rows}, now_timestamp=now,
+    )
+    assert candle["timestamp"] == rows[-1]["timestamp"] / 1000
+    assert atr > 0
+    assert age == 10
+
+
+def test_fresh_m1_context_fails_closed_when_latest_completed_bar_is_stale():
+    import pytest
+    from candle_demo_execution import (
+        CandleExecutionPipelineError, _fresh_completed_m1_context,
+    )
+
+    rows, now = _fresh_history_fixture()
+    with pytest.raises(CandleExecutionPipelineError, match="stale"):
+        _fresh_completed_m1_context(
+            {"candles": rows}, now_timestamp=now + 91,
+        )
