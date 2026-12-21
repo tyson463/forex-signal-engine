@@ -33,8 +33,10 @@ from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo
 from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
     transition_order_intent, order_fingerprint, count_unresolved_order_intents,
+    has_unresolved_order_intent_for_symbol,
 )
 from ctrader_session import build_demo_market_order_request
+from ctrader_expected_margin import candidate_margin_volumes, select_margin_compatible_volume, fetch_demo_expected_margin
 from ctrader_auth import select_demo_account
 from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
 from m1_shadow_scanner import run_m1_shadow_scan
@@ -266,7 +268,7 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
 def _should_run_mtf_demo_fallback(m1_result, gate, unresolved_intents, *, enabled):
     """Use the separately risk-gated MTF engine only when M1 found no entry."""
-    if not enabled or gate != "ALLOW_DEMO" or unresolved_intents != 0:
+    if not enabled or gate != "ALLOW_DEMO":
         return False
     try:
         return int(m1_result.get("signals", -1)) == 0
@@ -1446,24 +1448,16 @@ def ctrader_execute_demo_candidate(
                 "orders_submitted": False, "candidate": candidate,
             }
         account_state = evaluated["verified_account"]
+        with _connect() as conn:
+            if has_unresolved_order_intent_for_symbol(
+                conn, account_id=account_id, symbol=symbol,
+            ):
+                return {
+                    "mode": "DEMO", "status": "BLOCKED_UNRESOLVED_SYMBOL_INTENT",
+                    "symbol": symbol, "orders_submitted": False,
+                    "reason": "A prior submission for this symbol still requires broker reconciliation.",
+                }
         _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
-        request = build_demo_market_order_request(
-            account_id=account_id,
-            symbol_id=int(candidate["symbol_id"]),
-            side=candidate["side"],
-            volume=int(candidate["volume_protocol_units"]),
-            entry_price=candidate["entry_price"],
-            stop_loss=candidate["stop_loss"],
-            take_profit=candidate["take_profit"],
-            client_order_id=candidate["client_order_id"],
-        )
-        fingerprint = order_fingerprint(
-            account_id=account_id, symbol_id=int(candidate["symbol_id"]),
-            side=candidate["side"], volume=int(candidate["volume_protocol_units"]),
-            relative_stop_loss=int(request.relativeStopLoss),
-            relative_take_profit=int(request.relativeTakeProfit),
-            client_order_id=candidate["client_order_id"],
-        )
         with _connect() as conn:
             token_row = conn.execute("""
                 SELECT access_token_enc, expires_at
@@ -1479,6 +1473,85 @@ def ctrader_execute_demo_candidate(
         access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
         client_id = _required("CTRADER_CLIENT_ID")
         client_secret = _required("CTRADER_CLIENT_SECRET")
+
+        # Broker-calculated margin caps MTF volume before any order intent is sent.
+        contract_response = fetch_demo_symbol_contract(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id, symbol=symbol,
+        )
+        contract = contract_response.get("contract", {})
+        free_margin = account_state.get("free_margin")
+        if (contract_response.get("mode") != "DEMO"
+                or contract_response.get("account_id") != account_id
+                or not account_state.get("used_margin_verified")
+                or free_margin is None or float(free_margin) <= 0):
+            return {
+                "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
+                "symbol": symbol, "orders_submitted": False,
+                "reason": "Broker contract or available margin could not be verified.",
+            }
+        trial_volumes = candidate_margin_volumes(
+            int(candidate["volume_protocol_units"]),
+            int(contract["min_volume"]), int(contract["step_volume"]),
+        )
+        margin_snapshot = fetch_demo_expected_margin(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            symbol_id=int(candidate["symbol_id"]), volumes=trial_volumes,
+            fallback_money_digits=int(account_state["money_digits"]),
+        )
+        if (margin_snapshot.get("mode") != "DEMO"
+                or margin_snapshot.get("account_id") != account_id
+                or margin_snapshot.get("symbol_id") != int(candidate["symbol_id"])
+                or margin_snapshot.get("orders_submitted") is not False):
+            return {
+                "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
+                "symbol": symbol, "orders_submitted": False,
+                "reason": "Broker expected-margin response failed account/symbol verification.",
+            }
+        margin_choice = select_margin_compatible_volume(
+            margins=margin_snapshot["margins"], side=candidate["side"],
+            free_margin=float(free_margin), reserve_fraction=0.50,
+        )
+        if margin_choice is None:
+            return {
+                "mode": "DEMO", "status": "BLOCKED_INSUFFICIENT_MARGIN",
+                "symbol": symbol, "orders_submitted": False,
+                "reason": "Broker minimum volume exceeds the reserved free-margin limit.",
+                "free_margin": float(free_margin),
+            }
+        original_volume = int(candidate["volume_protocol_units"])
+        selected_volume = int(margin_choice["volume"])
+        if selected_volume > original_volume:
+            raise DemoExecutionError("Broker margin selector exceeded risk-sized volume.")
+        scale = selected_volume / original_volume
+        candidate["volume_protocol_units"] = selected_volume
+        candidate["volume_underlying_units"] = selected_volume / 100
+        if candidate.get("risk_budget") is not None:
+            candidate["risk_budget"] = float(candidate["risk_budget"]) * scale
+        if candidate.get("estimated_stop_loss") is not None:
+            candidate["estimated_stop_loss"] = float(candidate["estimated_stop_loss"]) * scale
+        margin_sizing = {
+            **margin_choice, "original_risk_sized_volume": original_volume,
+            "selected_volume": selected_volume,
+            "volume_reduced_for_margin": selected_volume < original_volume,
+            "broker_expected_margin_verified": True,
+        }
+        _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        request = build_demo_market_order_request(
+            account_id=account_id, symbol_id=int(candidate["symbol_id"]),
+            side=candidate["side"], volume=selected_volume,
+            entry_price=candidate["entry_price"], stop_loss=candidate["stop_loss"],
+            take_profit=candidate["take_profit"],
+            client_order_id=candidate["client_order_id"],
+        )
+        fingerprint = order_fingerprint(
+            account_id=account_id, symbol_id=int(candidate["symbol_id"]),
+            side=candidate["side"], volume=selected_volume,
+            relative_stop_loss=int(request.relativeStopLoss),
+            relative_take_profit=int(request.relativeTakeProfit),
+            client_order_id=candidate["client_order_id"],
+        )
         with _connect() as conn:
             reservation = reserve_order_intent(
                 conn, account_id=account_id,
@@ -1561,6 +1634,7 @@ def ctrader_execute_demo_candidate(
             "client_order_id": candidate["client_order_id"],
             "ledger_state": transitions[-1],
             "result": result,
+            "margin_sizing": margin_sizing,
             "retry_allowed": False,
         }
     except HTTPException:
