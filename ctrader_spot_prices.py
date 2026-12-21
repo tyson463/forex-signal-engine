@@ -342,6 +342,23 @@ def fetch_demo_spot_prices(
 
         def on_error(failure):
             logger.error("cTrader market-data transport failure at stage=%s: %s", stage["value"], failure)
+            # A transport timeout after the spot subscription is established
+            # must not discard already received, still-fresh quotes for every
+            # other symbol. snapshot() revalidates each bid/ask receive time;
+            # missing or stale symbols remain explicitly unavailable and can
+            # never reach execution as usable prices.
+            if stage["value"] == "spots" and any(
+                _quote_is_snapshot_available(quote, now_timestamp=time.time())
+                for quote in quotes.values()
+            ):
+                diagnostic["transport_partial_snapshot"] = True
+                diagnostic["transport_error"] = str(failure)[:240]
+                logger.warning(
+                    "cTrader DEMO spot transport ended after partial fresh snapshot; "
+                    "returning per-symbol availability instead of failing all symbols"
+                )
+                finish()
+                return
             finish(CTraderAuthError("Read-only DEMO market-data request failed; inspect service logs for the transport error."))
 
         def on_connected(_client):
