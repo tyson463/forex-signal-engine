@@ -127,17 +127,17 @@ def test_atr_rejects_incomplete_or_unsorted_candles():
         calculate_atr(candles, period=14)
 
 
-def test_spread_to_atr_default_matches_portfolio_risk_limit():
+def test_fx_m1_spread_to_atr_is_diagnostic_when_pip_cost_is_acceptable():
     values = inputs()
-    # 0.11 ATR exceeds the configured 0.10 risk limit.
+    # High relative spread on a quiet M1 candle must not veto an acceptable
+    # absolute FX spread; the ratio remains visible for later analysis.
     values.update({"bid": 1.10162, "ask": 1.1018, "atr": 0.001636363636})
     result = evaluate_candle_opportunity(**values)
-    assert result["signal"] == "WAIT"
+    assert result["signal"] == "BUY"
     assert result["spread_to_atr"] == pytest.approx(0.11)
     assert result["atr_pips"] == pytest.approx(16.364, abs=0.001)
     assert result["spread_pips"] == pytest.approx(1.8)
     assert result["spread_price"] == pytest.approx(0.00018)
-
 
 
 def test_expensive_spread_preserves_pre_cost_direction_but_blocks_signal():
