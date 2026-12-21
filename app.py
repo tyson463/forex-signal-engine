@@ -1719,6 +1719,12 @@ def ctrader_execute_demo_candidate(
             access_token=access_token, account_id=account_id, symbol=symbol,
         )
         contract = contract_response.get("contract", {})
+        if int(account_state.get("pending_orders_count", 0)) > 0:
+            return {
+                "mode": "DEMO", "status": "BLOCKED_PENDING_ORDER_MARGIN",
+                "symbol": symbol, "orders_submitted": False,
+                "reason": "Existing pending orders make available margin uncertain.",
+            }
         free_margin = account_state.get("free_margin")
         if (contract_response.get("mode") != "DEMO"
                 or contract_response.get("account_id") != account_id
