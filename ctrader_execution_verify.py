@@ -63,8 +63,11 @@ def verify_demo_execution_event(event, *, account_id, client_order_id,
         raise ExecutionVerificationError("Filled position symbol or direction does not match.")
     if int(trade.volume) != requested_volume:
         raise ExecutionVerificationError("Open position volume does not match the requested volume.")
-    if not all(_has(position, field) for field in ("price", "stopLoss", "takeProfit")):
-        raise ExecutionVerificationError("Broker position is missing price or protective stop/target.")
+    missing = [field for field in ("price", "stopLoss", "takeProfit") if not _has(position, field)]
+    if missing:
+        raise ExecutionVerificationError(
+            "Broker position is missing protection fields: " + ",".join(missing)
+        )
     entry = float(position.price)
     stop = float(position.stopLoss)
     target = float(position.takeProfit)
@@ -80,9 +83,19 @@ def verify_demo_execution_event(event, *, account_id, client_order_id,
     else:
         raise ExecutionVerificationError("Expected side must be BUY or SELL.")
     if not isclose(stop, expected_stop, rel_tol=0, abs_tol=price_tolerance):
-        raise ExecutionVerificationError("Broker stop-loss is missing or does not match the requested protection.")
+        raise ExecutionVerificationError(
+            "Broker stop-loss mismatch: "
+            f"side={str(side).upper()} entry={entry:.10f} observed={stop:.10f} "
+            f"expected={expected_stop:.10f} error={abs(stop-expected_stop):.10f} "
+            f"tolerance={price_tolerance:.10f} relative_units={relative_stop_loss}."
+        )
     if not isclose(target, expected_target, rel_tol=0, abs_tol=price_tolerance):
-        raise ExecutionVerificationError("Broker take-profit is missing or does not match the requested protection.")
+        raise ExecutionVerificationError(
+            "Broker take-profit mismatch: "
+            f"side={str(side).upper()} entry={entry:.10f} observed={target:.10f} "
+            f"expected={expected_target:.10f} error={abs(target-expected_target):.10f} "
+            f"tolerance={price_tolerance:.10f} relative_units={relative_take_profit}."
+        )
     return {
         "status": "FILLED_AND_PROTECTED",
         "orders_submitted": True,
@@ -116,8 +129,11 @@ def verify_demo_reconciled_position(position, *, symbol_id, side, requested_volu
         raise ExecutionVerificationError("Reconciled position symbol or direction does not match.")
     if int(trade.volume) != int(requested_volume):
         raise ExecutionVerificationError("Reconciled position volume does not match the requested volume.")
-    if not all(_has(position, field) for field in ("price", "stopLoss", "takeProfit")):
-        raise ExecutionVerificationError("Reconciled position is missing price or protective stop/target.")
+    missing = [field for field in ("price", "stopLoss", "takeProfit") if not _has(position, field)]
+    if missing:
+        raise ExecutionVerificationError(
+            "Reconciled position is missing protection fields: " + ",".join(missing)
+        )
     entry, stop, target = (float(position.price), float(position.stopLoss), float(position.takeProfit))
     if not all(isfinite(value) and value > 0 for value in (entry, stop, target)):
         raise ExecutionVerificationError("Reconciled position contains invalid protection prices.")
@@ -129,9 +145,19 @@ def verify_demo_reconciled_position(position, *, symbol_id, side, requested_volu
         expected_stop = entry + int(relative_stop_loss) / scale
         expected_target = entry - int(relative_take_profit) / scale
     if not isclose(stop, expected_stop, rel_tol=0, abs_tol=price_tolerance):
-        raise ExecutionVerificationError("Reconciled broker stop-loss is missing or incorrect.")
+        raise ExecutionVerificationError(
+            "Reconciled broker stop-loss mismatch: "
+            f"side={str(side).upper()} entry={entry:.10f} observed={stop:.10f} "
+            f"expected={expected_stop:.10f} error={abs(stop-expected_stop):.10f} "
+            f"tolerance={price_tolerance:.10f} relative_units={relative_stop_loss}."
+        )
     if not isclose(target, expected_target, rel_tol=0, abs_tol=price_tolerance):
-        raise ExecutionVerificationError("Reconciled broker take-profit is missing or incorrect.")
+        raise ExecutionVerificationError(
+            "Reconciled broker take-profit mismatch: "
+            f"side={str(side).upper()} entry={entry:.10f} observed={target:.10f} "
+            f"expected={expected_target:.10f} error={abs(target-expected_target):.10f} "
+            f"tolerance={price_tolerance:.10f} relative_units={relative_take_profit}."
+        )
     return {
         "status": "FILLED_AND_PROTECTED",
         "orders_submitted": True,
