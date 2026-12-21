@@ -89,7 +89,7 @@ def _no_candidate_execution_result(symbol, candidate):
     }
 
 
-def execute_completed_candle(*, decision, account_id, token_provider, db_connect):
+def execute_completed_candle(*, decision, account_id, token_provider, db_connect, authorized_accounts=None):
     """Serialize account-level entry checks and submit at most one protected DEMO order."""
     if not isinstance(decision, dict) or decision.get("signal") not in {"BUY", "SELL"}:
         return {"status": "SKIPPED", "reason": "not_an_entry_signal", "orders_submitted": False}
@@ -101,12 +101,13 @@ def execute_completed_candle(*, decision, account_id, token_provider, db_connect
             return _execute_locked_candle(
                 decision=decision, account_id=account_id,
                 token_provider=token_provider, db_connect=db_connect,
+                authorized_accounts=authorized_accounts,
             )
         finally:
             lock_conn.execute("SELECT pg_advisory_unlock(%s)", (int(account_id),))
 
 
-def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
+def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, authorized_accounts=None):
     """Build fresh broker state, reserve an intent, then submit once; ambiguity is never retried."""
     candle = decision.get("_completed_candle")
     atr = decision.get("_atr")
@@ -335,6 +336,8 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
         result = execute_reserved_demo_market_order(
             **common, account_id=account_id, candidate=candidate,
             account_state=verified_account, intent_state="SENT",
+            authorized_accounts=authorized_accounts,
+            daily_history_snapshot=daily_history,
         )
     except DemoExecutionNotSentError as exc:
         # The broker request was never transmitted. Mark this as a proven
