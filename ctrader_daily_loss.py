@@ -5,6 +5,7 @@ from ctrader_connection_lock import serialize_ctrader_connection
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+import logging
 
 from ctrader_accounts import _configure_response_timeout, _get_reactor, discover_authorized_accounts
 from ctrader_auth import CTraderAuthError, select_demo_account
@@ -12,6 +13,19 @@ from ctrader_session import (
     build_application_auth_request, build_demo_account_auth_request,
     build_daily_deals_request, build_daily_cashflow_request,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _daily_history_parse_error(stage, payload_type, exc):
+    """Expose safe parser diagnostics without logging broker payload contents."""
+    stage_name = stage if stage in {"application_auth", "account_auth", "history"} else "unknown"
+    payload_id = payload_type if isinstance(payload_type, int) and not isinstance(payload_type, bool) else "unknown"
+    error_type = type(exc).__name__
+    return CTraderAuthError(
+        "cTrader returned malformed DEMO daily-history data "
+        f"(stage={stage_name}, payload_type={payload_id}, error_type={error_type})."
+    )
 
 
 def _money(value, digits, label):
@@ -226,8 +240,15 @@ def fetch_demo_daily_history(*, client_id, client_secret, access_token, account_
                             finish(value=received)
             except CTraderAuthError as exc:
                 finish(error=exc)
-            except Exception:
-                finish(error=CTraderAuthError("cTrader returned malformed DEMO daily-history data."))
+            except Exception as exc:
+                payload_type = getattr(message, "payloadType", None)
+                stage_name = stage.get("value", "unknown")
+                payload_id = payload_type if isinstance(payload_type, int) and not isinstance(payload_type, bool) else "unknown"
+                logger.warning(
+                    "CTRADER_DAILY_HISTORY_PARSE_FAILURE stage=%s payload_type=%s error_type=%s",
+                    stage_name, payload_id, type(exc).__name__,
+                )
+                finish(error=_daily_history_parse_error(stage_name, payload_type, exc))
 
         client.setConnectedCallback(on_connected)
         client.setMessageReceivedCallback(on_message)

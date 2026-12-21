@@ -172,3 +172,24 @@ def test_daily_history_reuses_account_list_but_refreshes_permission_metadata(mon
     assert authorization["permission_scope"] == "trading"
     assert authorization["trade_permission_confirmed"] is True
     assert len(calls) == 1
+
+
+def test_daily_history_parse_error_exposes_safe_diagnostics_only():
+    from ctrader_daily_loss import _daily_history_parse_error
+
+    error = _daily_history_parse_error("history", 2127, ValueError("sensitive broker payload"))
+    assert isinstance(error, CTraderAuthError)
+    assert "stage=history" in str(error)
+    assert "payload_type=2127" in str(error)
+    assert "error_type=ValueError" in str(error)
+    assert "sensitive broker payload" not in str(error)
+
+
+def test_daily_history_parse_error_sanitizes_unknown_metadata():
+    from ctrader_daily_loss import _daily_history_parse_error
+
+    error = _daily_history_parse_error("unexpected", "not-an-id", TypeError("private detail"))
+    assert "stage=unknown" in str(error)
+    assert "payload_type=unknown" in str(error)
+    assert "error_type=TypeError" in str(error)
+    assert "private detail" not in str(error)
