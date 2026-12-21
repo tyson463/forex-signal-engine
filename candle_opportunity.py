@@ -132,16 +132,17 @@ def evaluate_candle_opportunity(
     else:
         return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "reason": "Candle direction did not finish near its directional extreme."}
 
-    # Keep directional candle quality visible for research, but never promote a
-    # cost-blocked setup to an executable signal. The existing hard cost gate
-    # remains unchanged until broker-spread outcomes validate another limit.
-    if spread_pips > max_spread_pips or spread_to_atr > max_spread_to_atr:
+    # FX M1 spread is assessed in broker pips, not as a fraction of M1 ATR.
+    # ATR-normalised spread collapses on quiet one-minute bars and can reject
+    # otherwise tradable setups. Keep the ratio diagnostic-only; the absolute
+    # broker spread cap remains a hard execution filter.
+    if spread_pips > max_spread_pips:
         return {
             **common,
             "signal": "WAIT",
             "pre_cost_signal": side,
             "cost_status": "BLOCKED",
-            "reason": "Directional candle found, but Spread is too expensive relative to the candle and ATR.",
+            "reason": "Directional candle found, but broker spread exceeds the permitted pip cost.",
         }
 
     return {
