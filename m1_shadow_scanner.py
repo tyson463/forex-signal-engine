@@ -62,6 +62,37 @@ def _persist_decision(conn, decision):
     return row is not None
 
 
+def _persist_execution_result(conn, decision, execution_result):
+    """Attach the real execution outcome to the saved candle decision for audit."""
+    if not isinstance(execution_result, dict):
+        return
+    allowed = {
+        "status", "error_type", "reason", "orders_submitted",
+        "submission_state", "retry_allowed", "broker_error",
+        "order_id", "position_id", "entry_order_id", "entry_position_id",
+        "closing_order_id", "margin_sizing",
+    }
+    safe_result = {
+        key: value for key, value in execution_result.items()
+        if key in allowed
+    }
+    audit = {
+        "execution": safe_result,
+        "execution_enabled": True,
+        "execution_recorded_at": datetime.now(timezone.utc).isoformat(),
+    }
+    conn.execute("""
+        UPDATE candle_shadow_decisions
+        SET decision = decision || %s::jsonb
+        WHERE symbol = %s AND candle_timestamp = %s AND strategy_version = %s
+    """, (
+        json.dumps(audit, default=str),
+        str(decision["symbol"]).upper(),
+        int(decision["candle_timestamp"]),
+        str(decision.get("strategy_version") or "single-candle-impulse-0.1"),
+    ))
+
+
 def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                        now_timestamp=None, symbols=EXECUTION_SYMBOLS,
                        execute_signal=None, candle_period="M1"):
@@ -231,6 +262,11 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
             decision.pop("_atr", None)
             if execution_result is not None:
                 decision["execution"] = execution_result
+                # The initial decision is saved before broker work so a crash
+                # cannot lose the signal. Persist the broker outcome separately
+                # after the callback so every attempted signal is diagnosable.
+                with connect() as conn:
+                    _persist_execution_result(conn, decision, execution_result)
             decisions.append(decision)
 
             if candle_period == "M1" and len(candles) >= 40:
