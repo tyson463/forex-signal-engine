@@ -66,7 +66,7 @@ def verify_demo_execution_event(event, *, account_id, client_order_id,
     missing = [field for field in ("price", "stopLoss", "takeProfit") if not _has(position, field)]
     if missing:
         raise ExecutionVerificationError(
-            "Broker position is missing protection fields: " + ",".join(missing)
+            "Broker position is missing protective protection fields: " + ",".join(missing)
         )
     entry = float(position.price)
     stop = float(position.stopLoss)
@@ -132,7 +132,7 @@ def verify_demo_reconciled_position(position, *, symbol_id, side, requested_volu
     missing = [field for field in ("price", "stopLoss", "takeProfit") if not _has(position, field)]
     if missing:
         raise ExecutionVerificationError(
-            "Reconciled position is missing protection fields: " + ",".join(missing)
+            "Reconciled position is missing protective protection fields: " + ",".join(missing)
         )
     entry, stop, target = (float(position.price), float(position.stopLoss), float(position.takeProfit))
     if not all(isfinite(value) and value > 0 for value in (entry, stop, target)):
