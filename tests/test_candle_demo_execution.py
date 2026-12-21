@@ -40,3 +40,27 @@ def test_no_candidate_result_preserves_fresh_quote_rejection_reason():
     assert result["submission_state"] == "NOT_SENT"
     assert result["retry_allowed"] is True
     assert result["spread_pips"] == 2.4
+
+
+
+def test_independent_broker_reads_are_fetched_concurrently():
+    from threading import Barrier
+    from candle_demo_execution import _fetch_concurrently
+
+    barrier = Barrier(3)
+
+    def first():
+        barrier.wait(timeout=2)
+        return "account"
+
+    def second():
+        barrier.wait(timeout=2)
+        return "contract"
+
+    def third():
+        barrier.wait(timeout=2)
+        return "daily_history"
+
+    assert _fetch_concurrently(first, second, third) == (
+        "account", "contract", "daily_history",
+    )
