@@ -106,6 +106,26 @@ def _no_candidate_execution_result(symbol, candidate):
     }
 
 
+def _execution_signal_audit_fields(decision, candidate):
+    """Bind the persisted signal to the freshly rebuilt broker-order side."""
+    signal = candidate.get("signal") if isinstance(candidate, dict) else None
+    side = candidate.get("side") if isinstance(candidate, dict) else None
+    if signal not in {"BUY", "SELL"} or side != signal:
+        raise CandleExecutionPipelineError(
+            "Fresh candidate signal and execution side disagree; no order may be sent."
+        )
+    return {
+        "signal": signal,
+        "side": side,
+        "scan_signal": decision.get("signal") if isinstance(decision, dict) else None,
+        "scan_candle_timestamp": (
+            decision.get("candle_timestamp") if isinstance(decision, dict) else None
+        ),
+        "executed_candle_timestamp": candidate.get("candle_timestamp"),
+        "direction_selection": candidate.get("direction_selection"),
+    }
+
+
 def _fresh_completed_m1_context(
     history_result, *, now_timestamp, max_age_seconds=90,
     preferred_candle_timestamp=None,
@@ -314,6 +334,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
     )
     if not candidate.get("candidate"):
         return _no_candidate_execution_result(symbol, candidate)
+    candidate_audit = _execution_signal_audit_fields(decision, candidate)
 
     # Broker margin is checked before reserving or sending an order. Stop-loss
     # sizing remains the upper risk bound; margin may only reduce that volume.
@@ -453,8 +474,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
                 # Preserve the exact signal context that led to this broker
                 # attempt alongside the eventual broker-confirmed PnL. This is
                 # audit/learning metadata only; it never changes order decisions.
-                "signal": decision.get("signal"),
-                "direction_selection": candidate.get("direction_selection"),
+                **candidate_audit,
                 "direction_assessment": (
                     decision.get("direction_assessment")
                     if isinstance(decision.get("direction_assessment"), dict) else None
@@ -505,6 +525,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
             )
         raise
 
+    result.update(candidate_audit)
     result["margin_sizing"] = margin_sizing
     status = result.get("status")
     if status == "FILLED_AND_PROTECTED" and result.get("protection_verified") is True:
