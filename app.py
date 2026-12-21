@@ -29,12 +29,14 @@ from multi_timeframe import score_multi_timeframe_setup
 from candidate_engine import CandidateError, build_demo_candidate
 from ctrader_historical_data import fetch_demo_historical_candles, fetch_demo_historical_candles_batch
 from oauth_security import generate_oauth_state, validate_redirect_uri
-from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
+from demo_execution import DemoExecutionError, DemoExecutionNotSentError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
 from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
     transition_order_intent, order_fingerprint, count_unresolved_order_intents,
+    has_unresolved_order_intent_for_symbol,
 )
 from ctrader_session import build_demo_market_order_request
+from ctrader_expected_margin import candidate_margin_volumes, select_margin_compatible_volume, fetch_demo_expected_margin
 from ctrader_auth import select_demo_account
 from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
 from m1_shadow_scanner import run_m1_shadow_scan
@@ -264,14 +266,269 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
 
 
+def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
+    """Reconcile ambiguous DEMO intents from broker history at most every ten minutes."""
+    if not isinstance(account_id, int) or account_id <= 0:
+        return {"status": "SKIPPED", "reason": "verified_demo_account_missing"}
+    lock_key = 2026122101
+    with _connect() as lock_conn:
+        acquired = lock_conn.execute(
+            "SELECT pg_try_advisory_lock(%s)", (lock_key,)
+        ).fetchone()[0]
+        if not acquired:
+            return {"status": "SKIPPED", "reason": "reconciliation_already_running"}
+        try:
+            lock_conn.execute("""
+                CREATE TABLE IF NOT EXISTS demo_order_reconciliation_schedule (
+                    id SMALLINT PRIMARY KEY CHECK (id = 1),
+                    last_run_at TIMESTAMPTZ
+                )
+            """)
+            lock_conn.execute("""
+                INSERT INTO demo_order_reconciliation_schedule (id, last_run_at)
+                VALUES (1, NULL) ON CONFLICT (id) DO NOTHING
+            """)
+            last_run = lock_conn.execute("""
+                SELECT last_run_at FROM demo_order_reconciliation_schedule
+                WHERE id = 1 FOR UPDATE
+            """).fetchone()[0]
+            if last_run is not None:
+                elapsed = lock_conn.execute(
+                    "SELECT EXTRACT(EPOCH FROM (NOW() - %s))", (last_run,)
+                ).fetchone()[0]
+                if float(elapsed) < interval_minutes * 60:
+                    return {"status": "SKIPPED", "reason": "interval_not_due"}
+            lock_conn.execute("""
+                UPDATE demo_order_reconciliation_schedule
+                SET last_run_at = NOW() WHERE id = 1
+            """)
+            with _connect() as conn:
+                intents = conn.execute("""
+                    SELECT client_order_id, signal_key, state, order_id,
+                           position_id, result_json, created_at
+                    FROM demo_order_intents
+                    WHERE account_id = %s
+                      AND state IN ('SENT','ACCEPTED','FILLED_UNVERIFIED','PARTIAL','UNKNOWN')
+                    ORDER BY created_at ASC
+                """, (account_id,)).fetchall()
+            if not intents:
+                return {"status": "COMPLETE", "checked": 0, "updated": 0}
+
+            with _connect() as conn:
+                credentials = conn.execute("""
+                    SELECT access_token_enc, refresh_token_enc, expires_at
+                    FROM ctrader_credentials WHERE id = 1
+                """).fetchone()
+            if not credentials:
+                return {"status": "UNAVAILABLE", "reason": "credentials_missing"}
+            access_enc, refresh_enc, expires_at = credentials
+            cipher = _cipher()
+            access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
+            refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
+            expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
+                tokens = refresh_access_token(
+                    client_id=_required("CTRADER_CLIENT_ID"),
+                    client_secret=_required("CTRADER_CLIENT_SECRET"),
+                    refresh_token=refresh_token,
+                )
+                access_token, refresh_token = tokens.access_token, tokens.refresh_token
+                expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+                with _connect() as conn:
+                    conn.execute("""
+                        UPDATE ctrader_credentials
+                        SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
+                            expires_at=%s, updated_at=NOW()
+                        WHERE id=1
+                    """, (
+                        cipher.encrypt(access_token.encode()).decode(),
+                        cipher.encrypt(refresh_token.encode()).decode(),
+                        tokens.token_type, expiry,
+                    ))
+
+            client_id = _required("CTRADER_CLIENT_ID")
+            client_secret = _required("CTRADER_CLIENT_SECRET")
+            oldest = min(row[6] for row in intents)
+            oldest = oldest if oldest.tzinfo else oldest.replace(tzinfo=timezone.utc)
+            now = datetime.now(timezone.utc)
+            history_start = max(oldest.timestamp() - 60, now.timestamp() - 7 * 86400)
+            from_ms, to_ms = int(history_start * 1000), int(now.timestamp() * 1000)
+            orders_response = fetch_demo_order_history(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                from_timestamp=from_ms, to_timestamp=to_ms,
+            )
+            if bool(getattr(orders_response, "hasMore", False)):
+                return {"status": "INCOMPLETE", "reason": "broker_order_history_has_more",
+                        "checked": len(intents), "updated": 0}
+            account = fetch_demo_account_state(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+            )
+            utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            deals_history = fetch_demo_daily_history(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                from_timestamp=int(utc_start.timestamp() * 1000),
+                to_timestamp=to_ms,
+            )
+            orders_by_client = {
+                str(getattr(order, "clientOrderId", "") or ""): order
+                for order in getattr(orders_response, "order", [])
+                if str(getattr(order, "clientOrderId", "") or "")
+            }
+            closed_positions = set()
+            if not bool(getattr(deals_history.get("deals"), "hasMore", False)):
+                for deal in getattr(deals_history.get("deals"), "deal", []):
+                    try:
+                        if deal.HasField("closePositionDetail"):
+                            detail = deal.closePositionDetail
+                            position_id = int(
+                                getattr(detail, "positionId", 0)
+                                or getattr(deal, "positionId", 0)
+                            )
+                            closed_volume = int(
+                                getattr(detail, "closedVolume", 0)
+                                or getattr(deal, "filledVolume", 0)
+                            )
+                            if position_id > 0 and closed_volume > 0:
+                                closed_positions.add(position_id)
+                    except (AttributeError, TypeError, ValueError):
+                        continue
+
+            updated = 0
+            for client_order_id, signal_key, current_state, old_order_id, old_position_id, old_details, created_at in intents:
+                order = orders_by_client.get(str(client_order_id))
+                if order is None:
+                    continue
+                status = int(getattr(order, "orderStatus", 0) or 0)
+                order_id = int(getattr(order, "orderId", 0) or 0) or None
+                trade = getattr(order, "tradeData", None)
+                symbol_id = int(getattr(trade, "symbolId", 0) or 0) if trade is not None else 0
+                side_code = int(getattr(trade, "tradeSide", 0) or 0) if trade is not None else 0
+                side = "BUY" if side_code == 1 else "SELL" if side_code == 2 else None
+                requested_volume = int(getattr(trade, "volume", 0) or 0) if trade is not None else 0
+                executed_volume = int(getattr(order, "executedVolume", 0) or 0)
+                position_id = int(getattr(order, "positionId", 0) or 0) or old_position_id
+                details = {
+                    "broker_reconciliation_complete": True,
+                    "reconciled_from_broker_history": True,
+                    "reconciled_at": now.isoformat(),
+                    "broker_order_status": status,
+                    "order_id": order_id,
+                    "position_id": position_id,
+                    "symbol_id": symbol_id or None,
+                    "side": side,
+                    "requested_volume": requested_volume or None,
+                    "executed_volume": executed_volume or None,
+                    "orders_submitted": True,
+                }
+                target = None
+                if status == 1:
+                    target = "ACCEPTED"
+                elif status == 3 and executed_volume <= 0:
+                    target = "REJECTED"
+                    details["orders_submitted"] = True
+                elif status == 6 or (0 < executed_volume < requested_volume):
+                    target = "PARTIAL"
+                elif status == 2:
+                    target = "FILLED_UNVERIFIED"
+                    positions = [
+                        p for p in account.get("open_positions", [])
+                        if symbol_id and p.get("symbol_id") == symbol_id
+                        and (side is None or p.get("side") == side)
+                        and (not executed_volume or p.get("volume_protocol_units") == executed_volume)
+                    ]
+                    if position_id:
+                        positions = [p for p in positions if p.get("position_id") == position_id]
+                    if len(positions) == 1:
+                        position = positions[0]
+                        position_id = position["position_id"]
+                        details["position_id"] = position_id
+                        details["protection_verified"] = (
+                            position.get("stop_loss") is not None
+                            and position.get("take_profit") is not None
+                            and float(position["stop_loss"]) > 0
+                            and float(position["take_profit"]) > 0
+                        )
+                        if details["protection_verified"]:
+                            target = "PROTECTED"
+                    elif position_id and position_id in closed_positions:
+                        target = "CLOSED"
+                        details["broker_close_deal_confirmed"] = True
+                if (target is None or target == current_state
+                        or (current_state == "PROTECTED" and target == "FILLED_UNVERIFIED")):
+                    continue
+                with _connect() as conn:
+                    if current_state in {"UNKNOWN", "SENT", "ACCEPTED"} and target == "PROTECTED":
+                        transition_order_intent(
+                            conn, account_id=account_id, client_order_id=client_order_id,
+                            target_state="FILLED_UNVERIFIED", details=details,
+                        )
+                        transition_order_intent(
+                            conn, account_id=account_id, client_order_id=client_order_id,
+                            target_state="PROTECTED", details=details,
+                        )
+                    elif current_state in {"UNKNOWN", "SENT", "ACCEPTED"} and target == "CLOSED":
+                        transition_order_intent(
+                            conn, account_id=account_id, client_order_id=client_order_id,
+                            target_state="FILLED_UNVERIFIED", details=details,
+                        )
+                        transition_order_intent(
+                            conn, account_id=account_id, client_order_id=client_order_id,
+                            target_state="CLOSED", details=details,
+                        )
+                    else:
+                        transition_order_intent(
+                            conn, account_id=account_id, client_order_id=client_order_id,
+                            target_state=target, details=details,
+                        )
+                updated += 1
+            return {
+                "status": "COMPLETE", "checked": len(intents), "updated": updated,
+                "broker_history_complete": True,
+            }
+        except Exception as exc:
+            logger.exception(
+                "Periodic DEMO order reconciliation failed; exception_type=%s",
+                type(exc).__name__,
+            )
+            return {"status": "UNAVAILABLE", "reason": type(exc).__name__}
+        finally:
+            lock_conn.execute("SELECT pg_advisory_unlock(%s)", (lock_key,))
+
+
 def _should_run_mtf_demo_fallback(m1_result, gate, unresolved_intents, *, enabled):
-    """Use the separately risk-gated MTF engine only when M1 found no entry."""
-    if not enabled or gate != "ALLOW_DEMO" or unresolved_intents != 0:
+    """Use MTF when M1 found no signal or every M1 signal definitively failed."""
+    if not enabled or gate != "ALLOW_DEMO" or not isinstance(m1_result, dict):
         return False
     try:
-        return int(m1_result.get("signals", -1)) == 0
-    except (AttributeError, TypeError, ValueError):
+        signal_count = int(m1_result.get("signals", -1))
+    except (TypeError, ValueError):
         return False
+    if signal_count == 0:
+        return True
+    if signal_count < 0:
+        return False
+    decisions = [
+        item for item in m1_result.get("decisions", [])
+        if isinstance(item, dict)
+        and item.get("signal") in {"BUY", "SELL"}
+        and not item.get("duplicate")
+    ]
+    if len(decisions) != signal_count:
+        return False
+    for decision in decisions:
+        execution = decision.get("execution")
+        if not isinstance(execution, dict):
+            return False
+        submitted = execution.get("orders_submitted")
+        status = str(execution.get("status") or "")
+        # A broker-confirmed rejection is terminal; an ambiguous send or any
+        # actual fill must stop the fallback for this cycle.
+        if submitted is None or (submitted is True and status != "REJECTED"):
+            return False
+    return True
 
 
 def _profit_manager_scan_gate(result):
@@ -354,6 +611,16 @@ def _run_m1_shadow_scan_job(x_start_key: str):
             "entry_scan_started": False,
         }
 
+    # Broker order-history reconciliation is throttled independently to
+    # once every ten minutes; it is never downloaded on every M1 scan.
+    reconciliation_result = _run_periodic_demo_order_reconciliation(
+        manager_result.get("account_id") if isinstance(manager_result, dict) else None,
+    )
+    logger.info(
+        "M1_WORKER_SCAN stage=order_reconciliation status=%s updated=%s",
+        reconciliation_result.get("status"), reconciliation_result.get("updated", 0),
+    )
+
     # Keep only one full M1 scan active across Render instances. The
     # Cloudflare trigger runs every minute; a slow seven-pair scan must not
     # create a queue of overlapping cTrader sessions.
@@ -404,12 +671,12 @@ def _run_m1_shadow_scan_job(x_start_key: str):
             result["profit_manager"] = manager_result
             result["profit_manager_gate"] = gate
             result["unresolved_order_intents"] = unresolved_intents
+            result["order_reconciliation"] = reconciliation_result
 
-            # M1 remains the primary entry strategy. If it produces no signal,
-            # allow one rotating MTF candidate through the existing full DEMO
-            # risk/preflight/ledger pipeline. Never use this fallback when the
-            # profit manager blocks, an order intent is unresolved, or M1 has
-            # already produced an entry signal.
+            # M1 remains primary. If it produces no entry signal, allow one
+            # rotating MTF candidate through the same DEMO risk pipeline.
+            # Ambiguous intents are isolated by symbol inside each executor;
+            # they must not disable unrelated pairs account-wide.
             mtf_fallback_result = None
             mtf_fallback_enabled = (
                 os.getenv("ENABLE_MTF_DEMO_FALLBACK", "false").strip().lower() == "true"
@@ -483,25 +750,22 @@ def _run_m1_shadow_scan_job(x_start_key: str):
                 elif gate != "ALLOW_DEMO":
                     fallback_audit_status = "SKIPPED_GATE"
                     fallback_audit_reason = "profit_manager_gate_not_allow_demo"
-                elif unresolved_intents > 0:
-                    fallback_audit_status = "SKIPPED_UNRESOLVED_INTENT"
-                    fallback_audit_reason = "unresolved_order_intent_requires_reconciliation"
-                elif m1_signal_count != 0:
-                    fallback_audit_status = "SKIPPED_M1_HAS_SIGNAL"
-                    fallback_audit_reason = "M1_signal_count_not_zero"
-                elif not fallback_should_run:
-                    fallback_audit_status = "SKIPPED_INVALID_SCAN"
-                    fallback_audit_reason = "M1 scan result failed fallback eligibility validation"
-                elif isinstance(mtf_fallback_result, dict):
+                elif fallback_should_run and isinstance(mtf_fallback_result, dict):
                     fallback_audit_status = str(mtf_fallback_result.get("status") or "UNKNOWN")[:48]
                     fallback_audit_reason = str(
                         mtf_fallback_result.get("reason")
                         or "; ".join(mtf_fallback_result.get("reasons", [])[:4])
                         or ""
                     )[:500]
+                elif m1_signal_count == 0:
+                    fallback_audit_status = "SKIPPED_INVALID_SCAN"
+                    fallback_audit_reason = "M1 scan result failed fallback eligibility validation"
+                elif m1_signal_count > 0:
+                    fallback_audit_status = "SKIPPED_M1_EXECUTION_NOT_TERMINAL"
+                    fallback_audit_reason = "M1 execution was filled or its broker outcome remains ambiguous"
                 else:
                     fallback_audit_status = "UNKNOWN"
-                    fallback_audit_reason = "fallback result missing"
+                    fallback_audit_reason = "M1 signal count unavailable"
                 with _connect() as audit_conn:
                     audit_conn.execute("""
                         INSERT INTO mtf_fallback_runs
@@ -1446,24 +1710,16 @@ def ctrader_execute_demo_candidate(
                 "orders_submitted": False, "candidate": candidate,
             }
         account_state = evaluated["verified_account"]
+        with _connect() as conn:
+            if has_unresolved_order_intent_for_symbol(
+                conn, account_id=account_id, symbol=symbol,
+            ):
+                return {
+                    "mode": "DEMO", "status": "BLOCKED_UNRESOLVED_SYMBOL_INTENT",
+                    "symbol": symbol, "orders_submitted": False,
+                    "reason": "A prior submission for this symbol still requires broker reconciliation.",
+                }
         _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
-        request = build_demo_market_order_request(
-            account_id=account_id,
-            symbol_id=int(candidate["symbol_id"]),
-            side=candidate["side"],
-            volume=int(candidate["volume_protocol_units"]),
-            entry_price=candidate["entry_price"],
-            stop_loss=candidate["stop_loss"],
-            take_profit=candidate["take_profit"],
-            client_order_id=candidate["client_order_id"],
-        )
-        fingerprint = order_fingerprint(
-            account_id=account_id, symbol_id=int(candidate["symbol_id"]),
-            side=candidate["side"], volume=int(candidate["volume_protocol_units"]),
-            relative_stop_loss=int(request.relativeStopLoss),
-            relative_take_profit=int(request.relativeTakeProfit),
-            client_order_id=candidate["client_order_id"],
-        )
         with _connect() as conn:
             token_row = conn.execute("""
                 SELECT access_token_enc, expires_at
@@ -1479,6 +1735,93 @@ def ctrader_execute_demo_candidate(
         access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
         client_id = _required("CTRADER_CLIENT_ID")
         client_secret = _required("CTRADER_CLIENT_SECRET")
+
+        # Broker-calculated margin caps MTF volume before any order intent is sent.
+        contract_response = fetch_demo_symbol_contract(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id, symbol=symbol,
+        )
+        contract = contract_response.get("contract", {})
+        if int(account_state.get("pending_orders_count", 0)) > 0:
+            return {
+                "mode": "DEMO", "status": "BLOCKED_PENDING_ORDER_MARGIN",
+                "symbol": symbol, "orders_submitted": False,
+                "reason": "Existing pending orders make available margin uncertain.",
+            }
+        free_margin = account_state.get("free_margin")
+        if (contract_response.get("mode") != "DEMO"
+                or contract_response.get("account_id") != account_id
+                or not account_state.get("used_margin_verified")
+                or free_margin is None or float(free_margin) <= 0):
+            return {
+                "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
+                "symbol": symbol, "orders_submitted": False,
+                "reason": "Broker contract or available margin could not be verified.",
+            }
+        trial_volumes = candidate_margin_volumes(
+            int(candidate["volume_protocol_units"]),
+            int(contract["min_volume"]), int(contract["step_volume"]),
+        )
+        margin_snapshot = fetch_demo_expected_margin(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            symbol_id=int(candidate["symbol_id"]), volumes=trial_volumes,
+            fallback_money_digits=int(account_state["money_digits"]),
+        )
+        if (margin_snapshot.get("mode") != "DEMO"
+                or margin_snapshot.get("account_id") != account_id
+                or margin_snapshot.get("symbol_id") != int(candidate["symbol_id"])
+                or margin_snapshot.get("orders_submitted") is not False):
+            return {
+                "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
+                "symbol": symbol, "orders_submitted": False,
+                "reason": "Broker expected-margin response failed account/symbol verification.",
+            }
+        margin_choice = select_margin_compatible_volume(
+            margins=margin_snapshot["margins"], side=candidate["side"],
+            free_margin=float(free_margin), reserve_fraction=0.50,
+        )
+        if margin_choice is None:
+            return {
+                "mode": "DEMO", "status": "BLOCKED_INSUFFICIENT_MARGIN",
+                "symbol": symbol, "orders_submitted": False,
+                "reason": "Broker minimum volume exceeds the reserved free-margin limit.",
+                "free_margin": float(free_margin),
+            }
+        original_volume = int(candidate["volume_protocol_units"])
+        selected_volume = int(margin_choice["volume"])
+        if selected_volume > original_volume:
+            raise DemoExecutionError("Broker margin selector exceeded risk-sized volume.")
+        scale = selected_volume / original_volume
+        candidate["expected_margin"] = float(margin_choice["required_margin"])
+        candidate["margin_reserve_fraction"] = 0.50
+        candidate["volume_protocol_units"] = selected_volume
+        candidate["volume_underlying_units"] = selected_volume / 100
+        if candidate.get("risk_budget") is not None:
+            candidate["risk_budget"] = float(candidate["risk_budget"]) * scale
+        if candidate.get("estimated_stop_loss") is not None:
+            candidate["estimated_stop_loss"] = float(candidate["estimated_stop_loss"]) * scale
+        margin_sizing = {
+            **margin_choice, "original_risk_sized_volume": original_volume,
+            "selected_volume": selected_volume,
+            "volume_reduced_for_margin": selected_volume < original_volume,
+            "broker_expected_margin_verified": True,
+        }
+        _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        request = build_demo_market_order_request(
+            account_id=account_id, symbol_id=int(candidate["symbol_id"]),
+            side=candidate["side"], volume=selected_volume,
+            entry_price=candidate["entry_price"], stop_loss=candidate["stop_loss"],
+            take_profit=candidate["take_profit"],
+            client_order_id=candidate["client_order_id"],
+        )
+        fingerprint = order_fingerprint(
+            account_id=account_id, symbol_id=int(candidate["symbol_id"]),
+            side=candidate["side"], volume=selected_volume,
+            relative_stop_loss=int(request.relativeStopLoss),
+            relative_take_profit=int(request.relativeTakeProfit),
+            client_order_id=candidate["client_order_id"],
+        )
         with _connect() as conn:
             reservation = reserve_order_intent(
                 conn, account_id=account_id,
@@ -1511,25 +1854,46 @@ def ctrader_execute_demo_candidate(
                 account_state=account_state,
                 intent_state="SENT",
             )
-        except (DemoExecutionError, CTraderAuthError, RuntimeError, ValueError) as exc:
-            # Preserve the precise, non-secret safety reason for operational diagnosis.
+        except DemoExecutionNotSentError as exc:
             reason = str(exc)[:240] or type(exc).__name__
-            logger.warning("DEMO execution blocked for %s: %s", candidate.get("symbol"), reason)
-            unknown = isinstance(exc, DemoExecutionError) and "unknown" in reason.lower()
-            target = "UNKNOWN" if unknown else "ABORTED"
             with _connect() as conn:
                 transition_order_intent(
                     conn, account_id=account_id,
                     client_order_id=candidate["client_order_id"],
-                    target_state=target,
-                    details={"error": type(exc).__name__, "reason": reason},
+                    target_state="ABORTED",
+                    details={
+                        "error": type(exc).__name__, "reason": reason,
+                        "orders_submitted": False, "submission_state": "NOT_SENT",
+                        "retry_allowed": True,
+                    },
                 )
             return {
-                "mode": "DEMO", "status": target,
-                "orders_submitted": unknown,
+                "mode": "DEMO", "status": "NOT_SENT",
+                "orders_submitted": False,
                 "client_order_id": candidate["client_order_id"],
-                "block_reason": reason,
-                "retry_allowed": False,
+                "block_reason": reason, "retry_allowed": True,
+            }
+        except (DemoExecutionError, CTraderAuthError, RuntimeError, ValueError) as exc:
+            # Any exception not explicitly classified as pre-send may have
+            # happened after transmission. Preserve ambiguity; never auto-retry.
+            reason = str(exc)[:240] or type(exc).__name__
+            logger.warning("DEMO execution outcome unresolved for %s: %s", candidate.get("symbol"), reason)
+            with _connect() as conn:
+                transition_order_intent(
+                    conn, account_id=account_id,
+                    client_order_id=candidate["client_order_id"],
+                    target_state="UNKNOWN",
+                    details={
+                        "error": type(exc).__name__, "reason": reason,
+                        "orders_submitted": None, "submission_state": "UNKNOWN",
+                        "retry_allowed": False,
+                    },
+                )
+            return {
+                "mode": "DEMO", "status": "UNKNOWN",
+                "orders_submitted": None,
+                "client_order_id": candidate["client_order_id"],
+                "block_reason": reason, "retry_allowed": False,
             }
 
         status = result.get("status")
@@ -1561,6 +1925,7 @@ def ctrader_execute_demo_candidate(
             "client_order_id": candidate["client_order_id"],
             "ledger_state": transitions[-1],
             "result": result,
+            "margin_sizing": margin_sizing,
             "retry_allowed": False,
         }
     except HTTPException:
