@@ -587,6 +587,16 @@ def _run_m1_shadow_scan_job(x_start_key: str):
             "entry_scan_started": False,
         }
 
+    # Broker order-history reconciliation is throttled independently to
+    # once every ten minutes; it is never downloaded on every M1 scan.
+    reconciliation_result = _run_periodic_demo_order_reconciliation(
+        manager_result.get("account_id") if isinstance(manager_result, dict) else None,
+    )
+    logger.info(
+        "M1_WORKER_SCAN stage=order_reconciliation status=%s updated=%s",
+        reconciliation_result.get("status"), reconciliation_result.get("updated", 0),
+    )
+
     # Keep only one full M1 scan active across Render instances. The
     # Cloudflare trigger runs every minute; a slow seven-pair scan must not
     # create a queue of overlapping cTrader sessions.
@@ -637,6 +647,7 @@ def _run_m1_shadow_scan_job(x_start_key: str):
             result["profit_manager"] = manager_result
             result["profit_manager_gate"] = gate
             result["unresolved_order_intents"] = unresolved_intents
+            result["order_reconciliation"] = reconciliation_result
 
             # M1 remains primary. If it produces no entry signal, allow one
             # rotating MTF candidate through the same DEMO risk pipeline.
