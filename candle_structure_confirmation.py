@@ -66,11 +66,14 @@ def evaluate_candle_with_structure(
         min_close_location=min_close_location,
     )
     raw_signal = candle_result.get("signal", "WAIT")
+    pre_cost_signal = candle_result.get("pre_cost_signal", raw_signal)
     wanted = "BULLISH" if raw_signal == "BUY" else "BEARISH" if raw_signal == "SELL" else None
     aligned = wanted is not None and structure == wanted
+    pre_cost_wanted = "BULLISH" if pre_cost_signal == "BUY" else "BEARISH" if pre_cost_signal == "SELL" else None
+    pre_cost_aligned = pre_cost_wanted is not None and structure == pre_cost_wanted
     hybrid_signal = raw_signal if aligned else "WAIT"
     if raw_signal not in {"BUY", "SELL"}:
-        reason = "Candle impulse filter did not produce a directional signal."
+        reason = "Candle impulse filter did not produce an executable-quality directional signal."
     elif structure == "UNCONFIRMED":
         reason = "Not enough confirmed swing points to validate market structure."
     elif structure == "RANGE":
@@ -84,6 +87,8 @@ def evaluate_candle_with_structure(
         "strategy_version": VERSION,
         "signal": hybrid_signal,
         "candle_only_signal": raw_signal,
+        "pre_cost_signal": pre_cost_signal,
+        "pre_cost_structure_aligned": pre_cost_aligned,
         "structure": structure,
         "structure_aligned": aligned,
         "candle_decision": candle_result,
