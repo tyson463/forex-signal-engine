@@ -33,7 +33,7 @@ def test_directional_intelligence_detects_opposite_direction_evidence():
 
 
 def test_close_score_keeps_original_direction_as_research_default():
-    rows = features(h4=(1.1, 1.0), h1=(1.0, 1.1), m15=(1.1, 1.0), rsi=50, structure="RANGE")
+    rows = features(h4=(1.0, 1.0), h1=(1.0, 1.0), m15=(1.0, 1.0), rsi=50, structure="RANGE", close=1.0)
     result = evaluate_directional_intelligence(rows, current_signal="SELL")
     assert result["directional_edge"] == "CLOSE"
     assert result["preferred_direction"] == "SELL"
