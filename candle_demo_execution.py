@@ -18,6 +18,7 @@ from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_spot_prices import fetch_demo_spot_prices
 from demo_execution import (
     execute_reserved_demo_market_order, _preflight, DemoExecutionError,
+    DemoExecutionNotSentError,
 )
 from order_ledger import (
     order_fingerprint, reserve_order_intent, transition_order_intent,
@@ -195,8 +196,23 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
             **common, account_id=account_id, candidate=candidate,
             account_state=verified_account, intent_state="SENT",
         )
+    except DemoExecutionNotSentError as exc:
+        # The broker request was never transmitted. Mark this as a proven
+        # pre-send abort so a later fresh quote/candidate may safely retry.
+        with db_connect() as conn:
+            transition_order_intent(
+                conn, account_id=account_id,
+                client_order_id=candidate["client_order_id"],
+                target_state="ABORTED",
+                details={"reason": str(exc)[:240], "orders_submitted": False,
+                         "submission_state": "NOT_SENT", "retry_allowed": True},
+            )
+        logger.info("CANDLE_EXECUTION symbol=%s status=NOT_SENT reason=%s",
+                    symbol, str(exc)[:160])
+        return {"status": "NOT_SENT", "symbol": symbol, "orders_submitted": False,
+                "retry_allowed": True, "reason": str(exc)[:240]}
     except Exception as exc:
-        # Once SENT is persisted, any exception is ambiguous: the broker may
+        # Once the actual broker send may have happened, ambiguity is preserved.
         # have accepted the request before the transport failed. Never retry.
         with db_connect() as conn:
             transition_order_intent(
