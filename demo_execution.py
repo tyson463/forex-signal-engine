@@ -491,6 +491,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                 if position_id <= 0:
                     raise DemoExecutionError("Protection repair position ID is invalid.")
                 repair_position["id"] = position_id
+                repair_position["object"] = position
                 stage["value"] = "amend_protection"
                 logger.error("DEMO_PROTECTION_REPAIR_ATTEMPT symbol=%s position_id=%s", candidate.get("symbol"), position_id)
                 client.send(build_demo_amend_position_sltp_request(
@@ -518,7 +519,9 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         def on_message(_client, message):
             try:
                 if message.payloadType == ProtoOAErrorRes().payloadType:
-                    if stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
+                    if stage["value"] == "amend_protection":
+                        emergency_close(repair_position["object"])
+                    elif stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
                         finish({
                             "status": "PARTIAL_CANCEL_UNCONFIRMED",
                             "orders_submitted": True,
@@ -562,7 +565,9 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                         return
                     if stage["value"] != "emergency_close" and known_order["id"] is not None and error.HasField("orderId") and int(error.orderId) != known_order["id"]:
                         return
-                    if stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
+                    if stage["value"] == "amend_protection":
+                        emergency_close(repair_position["object"])
+                    elif stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
                         finish({
                             "status": "PARTIAL_CANCEL_UNCONFIRMED",
                             "orders_submitted": True,
