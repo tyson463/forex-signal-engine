@@ -93,18 +93,21 @@ def build_demo_candle_candidate(
     # A 2R target is derived from the actual rounded stop distance.
     if side == "BUY":
         stop = min(float(candle["low"]) - 0.10 * atr_value, entry - 0.50 * atr_value)
-        take = entry + 2.0 * (entry - stop)
     else:
         stop = max(float(candle["high"]) + 0.10 * atr_value, entry + 0.50 * atr_value)
-        take = entry - 2.0 * (stop - entry)
     step = Decimal(1).scaleb(-digits)
-    stop_d, take_d = Decimal(str(stop)), Decimal(str(take))
+    entry_d, stop_d = Decimal(str(entry)), Decimal(str(stop))
     if side == "BUY":
-        stop = float((stop_d / step).to_integral_value(rounding=ROUND_FLOOR) * step)
-        take = float((take_d / step).to_integral_value(rounding=ROUND_CEILING) * step)
+        stop_d = (stop_d / step).to_integral_value(rounding=ROUND_FLOOR) * step
+        rounded_risk = entry_d - stop_d
+        take_d = entry_d + Decimal("2") * rounded_risk
+        take_d = (take_d / step).to_integral_value(rounding=ROUND_CEILING) * step
     else:
-        stop = float((stop_d / step).to_integral_value(rounding=ROUND_CEILING) * step)
-        take = float((take_d / step).to_integral_value(rounding=ROUND_FLOOR) * step)
+        stop_d = (stop_d / step).to_integral_value(rounding=ROUND_CEILING) * step
+        rounded_risk = stop_d - entry_d
+        take_d = entry_d - Decimal("2") * rounded_risk
+        take_d = (take_d / step).to_integral_value(rounding=ROUND_FLOOR) * step
+    stop, take = float(stop_d), float(take_d)
     spread_pips = (ask - bid) / pip_size
     try:
         sizing = size_verified_demo_trade(
