@@ -267,6 +267,18 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
 
 
+def _position_has_verified_protection(position):
+    """Require positive broker-reported stop-loss AND take-profit values."""
+    if not isinstance(position, dict):
+        return False
+    try:
+        stop_loss = float(position.get("stop_loss") or 0)
+        take_profit = float(position.get("take_profit") or 0)
+    except (TypeError, ValueError):
+        return False
+    return stop_loss > 0 and take_profit > 0
+
+
 def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
     """Reconcile ambiguous DEMO intents from broker history at most every ten minutes."""
     if not isinstance(account_id, int) or account_id <= 0:
@@ -448,12 +460,7 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                         position = positions[0]
                         position_id = position["position_id"]
                         details["position_id"] = position_id
-                        details["protection_verified"] = (
-                            position.get("stop_loss") is not None
-                            and position.get("take_profit") is not None
-                            and float(position["stop_loss"]) > 0
-                            and float(position["take_profit"]) > 0
-                        )
+                        details["protection_verified"] = _position_has_verified_protection(position)
                         if details["protection_verified"]:
                             target = "PROTECTED"
                         else:
@@ -462,7 +469,36 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                             # matched by broker order identity, symbol, side and volume.
                             details["protection_failure_detected"] = True
                             details["protection_failure_reason"] = "missing_or_invalid_stop_loss_or_take_profit"
+                            prior_close_attempted = (
+                                isinstance(old_details, dict)
+                                and old_details.get("unprotected_position_close_attempted") is True
+                            )
+                            if prior_close_attempted:
+                                details["unprotected_position_close_attempted"] = True
+                                details["unprotected_position_close_result"] = old_details.get(
+                                    "unprotected_position_close_result"
+                                )
+                                details["requires_manual_intervention"] = True
+                                target = "UNKNOWN"
+                            else:
+                                # Persist the one-shot marker BEFORE network I/O so a
+                                # timeout/restart cannot blindly submit a second close.
+                                with _connect() as conn:
+                                    conn.execute("""
+                                        UPDATE demo_order_intents
+                                        SET result_json = result_json || %s::jsonb,
+                                            updated_at = NOW()
+                                        WHERE account_id = %s AND client_order_id = %s
+                                    """, (
+                                        json.dumps({
+                                            "unprotected_position_close_attempted": True,
+                                            "unprotected_position_close_started_at": now.isoformat(),
+                                        }),
+                                        account_id, client_order_id,
+                                    ))
                             try:
+                                if prior_close_attempted:
+                                    raise RuntimeError("unprotected_position_close_already_attempted")
                                 close_volume = int(position.get("volume_protocol_units") or 0)
                                 if close_volume <= 0:
                                     raise ValueError("matched_position_volume_invalid")
@@ -500,8 +536,19 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                         target = "CLOSED"
                         details["broker_close_deal_confirmed"] = True
                         details["broker_confirmed_closed_volume"] = closed_volume_by_position[position_id]
-                if (target is None or target == current_state
+                if (target is None
+                        or (target == current_state and target != "UNKNOWN")
                         or (current_state == "PROTECTED" and target == "FILLED_UNVERIFIED")):
+                    continue
+                if target == current_state == "UNKNOWN":
+                    with _connect() as conn:
+                        conn.execute("""
+                            UPDATE demo_order_intents
+                            SET result_json = result_json || %s::jsonb,
+                                updated_at = NOW()
+                            WHERE account_id = %s AND client_order_id = %s
+                        """, (json.dumps(details, sort_keys=True), account_id, client_order_id))
+                    updated += 1
                     continue
                 with _connect() as conn:
                     if current_state in {"UNKNOWN", "SENT", "ACCEPTED"} and target == "PROTECTED":
