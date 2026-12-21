@@ -1709,8 +1709,16 @@ def ctrader_execute_demo_candidate(
         )
         candidate = evaluated["candidate"]
         if not candidate.get("candidate"):
+            candidate_decision = candidate.get("decision")
+            candidate_reason = (
+                candidate_decision.get("reason")
+                if isinstance(candidate_decision, dict) else None
+            ) or candidate.get("reason")
+            if not candidate_reason and isinstance(candidate.get("reasons"), list):
+                candidate_reason = "; ".join(str(item) for item in candidate["reasons"][:4])
             return {
-                "mode": "DEMO", "status": "NO_TRADE",
+                "mode": "DEMO", "status": "NO_TRADE", "symbol": symbol,
+                "reason": str(candidate_reason or "MTF candidate checks did not produce an eligible setup.")[:240],
                 "orders_submitted": False, "candidate": candidate,
             }
         account_state = evaluated["verified_account"]
