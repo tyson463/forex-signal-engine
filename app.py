@@ -2466,40 +2466,47 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 """, (account_id, int(fresh_target["position_id"]),
                       int(fresh_keeper["position_id"]) if fresh_keeper else None)).fetchone()
             if not reserved:
-                return {
-                    "mode": "DEMO", "status": "PROFIT_EXIT_ALREADY_ATTEMPTED", "account_id": account_id,
-                    "position_id": int(fresh_target["position_id"]),
-                    "orders_submitted": False, "retry_allowed": False,
-                    "live_trading_enabled": False,
+                # The durable one-shot close intent prevents a duplicate close,
+                # but it must not starve independent entry opportunities.
+                logger.info(
+                    "DEMO profit close already attempted position_id=%s; continuing entry scan without retry",
+                    int(fresh_target["position_id"]),
+                )
+                decision = {
+                    **decision,
+                    "action": "HOLD_ALREADY_ATTEMPTED",
+                    "hold_reason": "durable_profit_exit_intent_exists",
                 }
-            logger.warning(
-                "DEMO profit manager submitting protected close position_id=%s trigger=%s pnl=%.4f",
-                int(fresh_target["position_id"]), decision.get("exit_trigger"),
-                fresh_target_pnl,
-            )
-            exit_result = close_demo_position_for_profit(
-                client_id=client_id, client_secret=client_secret,
-                access_token=access_token, account_id=account_id,
-                target_position_id=int(fresh_target["position_id"]),
-                target_volume=int(fresh_target["volume_protocol_units"]),
-                keep_position_id=int(fresh_keeper["position_id"]) if fresh_keeper else None,
-                expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
-                expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
-            )
-            with _connect() as conn:
-                conn.execute("""
-                    UPDATE profit_exit_intents
-                    SET state = %s, result = %s::jsonb
-                    WHERE account_id = %s AND position_id = %s
-                """, (str(exit_result.get("status", "UNKNOWN")),
-                      json.dumps(exit_result, default=str),
-                      account_id, int(fresh_target["position_id"])))
-            return {
-                "mode": "DEMO", "status": exit_result.get("status"), "account_id": account_id,
-                "profit_manager": decision, "result": exit_result,
-                "orders_submitted": bool(exit_result.get("orders_submitted")),
-                "live_trading_enabled": False, "retry_allowed": False,
-            }
+            else:
+                logger.warning(
+                    "DEMO profit manager submitting protected close position_id=%s trigger=%s pnl=%.4f",
+                    int(fresh_target["position_id"]), decision.get("exit_trigger"),
+                    fresh_target_pnl,
+                )
+                exit_result = close_demo_position_for_profit(
+                    client_id=client_id, client_secret=client_secret,
+                    access_token=access_token, account_id=account_id,
+                    target_position_id=int(fresh_target["position_id"]),
+                    target_volume=int(fresh_target["volume_protocol_units"]),
+                    keep_position_id=int(fresh_keeper["position_id"]) if fresh_keeper else None,
+                    expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
+                    expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
+                )
+                with _connect() as conn:
+                    conn.execute("""
+                        UPDATE profit_exit_intents
+                        SET state = %s, result = %s::jsonb
+                        WHERE account_id = %s AND position_id = %s
+                    """, (str(exit_result.get("status", "UNKNOWN")),
+                          json.dumps(exit_result, default=str),
+                          account_id, int(fresh_target["position_id"])))
+                return {
+                    "mode": "DEMO", "status": exit_result.get("status"), "account_id": account_id,
+                    "profit_manager": decision, "result": exit_result,
+                    "orders_submitted": bool(exit_result.get("orders_submitted")),
+                    "live_trading_enabled": False, "retry_allowed": False,
+                }
+
 
         # The dedicated manager-only route never opens trades. The unified
         # scheduler calls /autonomous-tick every five minutes; protection above
