@@ -45,12 +45,17 @@ def _common_credentials(token):
     }
 
 
-def _fetch_pair_concurrently(first, second):
+def _fetch_concurrently(*calls):
     """Run independent broker reads together without changing their results."""
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first_future = pool.submit(first)
-        second_future = pool.submit(second)
-        return first_future.result(), second_future.result()
+    if not calls:
+        return ()
+    with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+        futures = [pool.submit(call) for call in calls]
+        return tuple(future.result() for future in futures)
+
+
+def _fetch_pair_concurrently(first, second):
+    return _fetch_concurrently(first, second)
 
 
 def _no_candidate_execution_result(symbol, candidate):
@@ -122,35 +127,50 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
 
     token = token_provider()
     common = _common_credentials(token)
-    # Account and symbol contract are independent broker reads. Fetch them
-    # together so the one-minute signal does not age while waiting on serial
-    # cTrader round trips.
-    before, contract = _fetch_pair_concurrently(
+    # Capture the daily-history window once. The initial account snapshot,
+    # symbol contract and daily history are independent reads and can start
+    # together. The second account snapshot must happen only AFTER daily
+    # history completes, preserving the original balance-version consistency
+    # check across the risk-history read.
+    now = datetime.now(timezone.utc)
+    utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    from_ms, to_ms = int(utc_start.timestamp() * 1000), int(now.timestamp() * 1000)
+    before, contract, daily_history = _fetch_concurrently(
         lambda: fetch_demo_account_state(**common, account_id=account_id),
         lambda: fetch_demo_symbol_contract(**common, account_id=account_id, symbol=symbol),
+        lambda: fetch_demo_daily_history(
+            **common, account_id=account_id,
+            from_timestamp=from_ms, to_timestamp=to_ms,
+        ),
     )
     if before.get("mode") != "DEMO" or before.get("account_id") != account_id:
         raise CandleExecutionPipelineError("Selected account is not verified DEMO.")
     if before.get("balance_version") is None:
         raise CandleExecutionPipelineError("Broker balance version is missing.")
+    if before.get("deposit_asset_id") is None:
+        raise CandleExecutionPipelineError("Broker deposit asset is missing.")
 
-    now = datetime.now(timezone.utc)
-    utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    from_ms, to_ms = int(utc_start.timestamp() * 1000), int(now.timestamp() * 1000)
-    # Daily history and the post-history account snapshot are independent.
-    # Keep both checks; only overlap their network wait.
-    daily_history, after = _fetch_pair_concurrently(
-        lambda: fetch_demo_daily_history(
-            **common, account_id=account_id,
-            from_timestamp=from_ms, to_timestamp=to_ms,
-        ),
+    # Only after the daily-history response is complete, fetch the second
+    # account snapshot. Spot and conversion quotes are independent of it and
+    # can share the same network wait. Conversion uses the first snapshot's
+    # deposit asset; equality is verified before the candidate can proceed.
+    after, spot, conversion = _fetch_concurrently(
         lambda: fetch_demo_account_state(**common, account_id=account_id),
+        lambda: fetch_demo_spot_prices(
+            **common, account_id=account_id, symbols=(symbol,),
+        ),
+        lambda: fetch_demo_conversion_quotes(
+            **common, account_id=account_id,
+            source_asset_id=contract["contract"]["quote_asset_id"],
+            deposit_asset_id=before["deposit_asset_id"],
+        ),
     )
     if (
         after.get("balance_version") != before.get("balance_version")
         or after.get("balance") != before.get("balance")
         or after.get("mode") != "DEMO"
         or after.get("account_id") != account_id
+        or after.get("deposit_asset_id") != before.get("deposit_asset_id")
     ):
         raise CandleExecutionPipelineError("Account changed during daily-risk reconciliation; candidate discarded.")
     daily = summarise_daily_loss(
@@ -175,19 +195,6 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
         "as_of_utc": datetime.now(timezone.utc).isoformat(),
     }
 
-    # The executable quote and conversion quote are also independent once
-    # the contract's quote asset is known. Fetch them together, then timestamp
-    # candidate freshness only after both broker snapshots have arrived.
-    spot, conversion = _fetch_pair_concurrently(
-        lambda: fetch_demo_spot_prices(
-            **common, account_id=account_id, symbols=(symbol,),
-        ),
-        lambda: fetch_demo_conversion_quotes(
-            **common, account_id=account_id,
-            source_asset_id=contract["contract"]["quote_asset_id"],
-            deposit_asset_id=verified_account["deposit_asset_id"],
-        ),
-    )
     candidate = build_demo_candle_candidate(
         symbol=symbol, candle=candle, atr=atr,
         quote_snapshot=spot, contract_response=contract,
