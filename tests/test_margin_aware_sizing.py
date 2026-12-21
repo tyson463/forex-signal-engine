@@ -63,3 +63,20 @@ def test_margin_selector_blocks_when_minimum_does_not_fit():
 def test_candidate_margin_volumes_reject_invalid_broker_steps():
     with pytest.raises(ValueError):
         candidate_margin_volumes(9500, 1000, 1000)
+
+
+
+def test_margin_selector_preserves_half_of_free_margin_when_configured():
+    result = select_margin_compatible_volume(
+        margins=[
+            {"volume": 10000, "buy_margin": 60, "sell_margin": 60},
+            {"volume": 7000, "buy_margin": 40, "sell_margin": 40},
+            {"volume": 4000, "buy_margin": 20, "sell_margin": 20},
+        ],
+        side="BUY",
+        free_margin=80,
+        reserve_fraction=0.50,
+    )
+    assert result["volume"] == 7000
+    assert result["required_margin"] == 40
+    assert result["margin_limit"] == 40
