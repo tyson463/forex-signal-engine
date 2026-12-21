@@ -102,12 +102,14 @@ def validate_trade(
 
     if not _finite_nonnegative(quote.age_seconds) or quote.age_seconds > limits.max_quote_age_seconds:
         reasons.append("Market quote is stale or has an invalid timestamp.")
-    if quote.spread_to_atr is None:
-        if not _finite_nonnegative(quote.spread_pips) or quote.spread_pips > limits.max_spread_pips:
-            reasons.append("Spread is invalid or exceeds the configured FX-pip limit.")
-    elif (not _finite_nonnegative(quote.spread_to_atr)
-          or quote.spread_to_atr > limits.max_spread_to_atr):
-        reasons.append("Spread is invalid or exceeds the configured spread-to-ATR limit.")
+    is_gold = isinstance(intent.symbol, str) and intent.symbol.upper().replace("/", "") == "XAUUSD"
+    if is_gold:
+        if (not _finite_nonnegative(quote.spread_to_atr)
+                or quote.spread_to_atr > limits.max_spread_to_atr):
+            reasons.append("Spread is invalid or exceeds the configured gold spread-to-ATR limit.")
+    elif (not _finite_nonnegative(quote.spread_pips)
+          or quote.spread_pips > limits.max_spread_pips):
+        reasons.append("Spread is invalid or exceeds the configured FX-pip limit.")
     if _finite_positive(quote.bid) and _finite_positive(quote.ask) and quote.ask < quote.bid:
         reasons.append("Quote is crossed: ask is below bid.")
 
