@@ -116,29 +116,41 @@ def evaluate_candle_opportunity(
         "ask_age_seconds": round(ask_age, 3),
     }
 
-    if spread_pips > max_spread_pips or spread_to_atr > max_spread_to_atr:
-        return {**common, "signal": "WAIT", "reason": "Spread is too expensive relative to the candle and ATR."}
     if range_to_atr < min_range_to_atr:
-        return {**common, "signal": "WAIT", "reason": "Candle impulse is too small relative to ATR."}
+        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "reason": "Candle impulse is too small relative to ATR."}
     if range_to_atr > max_range_to_atr:
-        return {**common, "signal": "WAIT", "reason": "Candle is overextended; avoid chasing the move."}
+        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "reason": "Candle is overextended; avoid chasing the move."}
     if body_ratio < min_body_ratio:
-        return {**common, "signal": "WAIT", "reason": "Candle body is too weak relative to its range."}
+        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "reason": "Candle body is too weak relative to its range."}
 
     if close > open_price and close_location >= min_close_location:
         side, entry = "BUY", ask_value
-        reason = "One completed bullish impulse candle closed near its high; quote and cost filters passed."
+        reason = "Completed bullish impulse candle closed near its high."
     elif close < open_price and close_location <= (1.0 - min_close_location):
         side, entry = "SELL", bid_value
-        reason = "One completed bearish impulse candle closed near its low; quote and cost filters passed."
+        reason = "Completed bearish impulse candle closed near its low."
     else:
-        return {**common, "signal": "WAIT", "reason": "Candle direction did not finish near its directional extreme."}
+        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "reason": "Candle direction did not finish near its directional extreme."}
+
+    # Keep directional candle quality visible for research, but never promote a
+    # cost-blocked setup to an executable signal. The existing hard cost gate
+    # remains unchanged until broker-spread outcomes validate another limit.
+    if spread_pips > max_spread_pips or spread_to_atr > max_spread_to_atr:
+        return {
+            **common,
+            "signal": "WAIT",
+            "pre_cost_signal": side,
+            "cost_status": "BLOCKED",
+            "reason": "Directional candle found, but spread is too expensive relative to the candle and ATR.",
+        }
 
     return {
         **common,
         "signal": side,
+        "pre_cost_signal": side,
+        "cost_status": "PASSED",
         "entry_reference": entry,
-        "reason": reason,
+        "reason": reason + " Quote and cost filters passed.",
     }
 
 
