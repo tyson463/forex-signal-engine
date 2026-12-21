@@ -85,7 +85,24 @@ def _persist_execution_result(conn, decision, execution_result):
     }
     audit = {
         "execution": safe_result,
+        # This row began as a research-style candle decision. Once the guarded
+        # execution callback has actually run, make the persisted state explicit
+        # so downstream analytics do not misclassify a broker attempt as research.
+        "research_only": False,
         "execution_enabled": True,
+        "execution_attempted": True,
+        "signal": decision.get("signal"),
+        "strategy_version": decision.get("strategy_version"),
+        "direction_assessment": decision.get("direction_assessment"),
+        "candle_context": {
+            key: decision.get(key)
+            for key in (
+                "reason", "pre_cost_signal", "body_ratio", "close_location",
+                "range_to_atr", "atr_pips", "spread_pips", "spread_to_atr",
+                "cost_status", "candle_timestamp",
+            )
+            if decision.get(key) is not None
+        },
         "execution_recorded_at": datetime.now(timezone.utc).isoformat(),
     }
     conn.execute("""
