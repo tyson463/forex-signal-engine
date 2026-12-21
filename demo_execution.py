@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from ctrader_accounts import _configure_response_timeout, _get_reactor, discover_authorized_accounts
 from ctrader_account_state import fetch_demo_account_state
-from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
+from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss, nairobi_daily_history_window
 from ctrader_spot_prices import fetch_demo_spot_prices
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_auth import CTraderAuthError, select_demo_account
@@ -163,12 +163,10 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             daily_history_snapshot=daily_history_snapshot, timeout=timeout,
         )
         account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
-        # Both the legacy and reused-snapshot paths need the same UTC daily
-        # accounting window when recalculating the final loss percentage.
+        # Both the legacy and reused-snapshot paths use the same Nairobi
+        # calendar-day window when recalculating the final loss percentage.
         now = datetime.now(timezone.utc)
-        utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        from_ms = int(utc_start.timestamp() * 1000)
-        to_ms = int(now.timestamp() * 1000)
+        from_ms, to_ms = nairobi_daily_history_window(now)
 
         if daily_history_snapshot is None:
             # Legacy callers retain the full independent final risk reconciliation.
