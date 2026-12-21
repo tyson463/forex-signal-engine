@@ -125,3 +125,51 @@ def test_pre_send_validation_failure_is_classified_as_not_sent(monkeypatch):
             account_id=99, candidate=candidate, account_state=account,
             intent_state="SENT",
         )
+
+
+def test_reused_m1_account_context_skips_duplicate_account_discovery(monkeypatch):
+    from demo_execution import _resolve_execution_accounts
+
+    accounts = [{"ctidTraderAccountId": 99, "isLive": False, "classification_confirmed": True}]
+    monkeypatch.setattr(
+        "demo_execution.discover_authorized_accounts",
+        lambda **kwargs: pytest.fail("M1 path should reuse its verified account list"),
+    )
+    monkeypatch.setattr(
+        "demo_execution.select_demo_account",
+        lambda selected, account_id: (
+            selected == accounts and account_id == 99
+        ) or pytest.fail("wrong DEMO account selection"),
+    )
+    result = _resolve_execution_accounts(
+        client_id="client", client_secret="secret", access_token="token",
+        account_id=99,
+        account_state={"token_trade_permission_confirmed": True},
+        authorized_accounts=accounts,
+        daily_history_snapshot={"trade_permission_confirmed": True},
+        timeout=20,
+    )
+    assert result == accounts
+
+
+def test_reused_m1_context_requires_fresh_token_trade_scope(monkeypatch):
+    from demo_execution import _resolve_execution_accounts
+
+    with pytest.raises(DemoExecutionError, match="token trade scope"):
+        _resolve_execution_accounts(
+            client_id="client", client_secret="secret", access_token="token",
+            account_id=99,
+            account_state={"token_trade_permission_confirmed": False},
+            authorized_accounts=[{"ctidTraderAccountId": 99}],
+            daily_history_snapshot={"trade_permission_confirmed": True},
+            timeout=20,
+        )
+    with pytest.raises(DemoExecutionError, match="daily-history"):
+        _resolve_execution_accounts(
+            client_id="client", client_secret="secret", access_token="token",
+            account_id=99,
+            account_state={"token_trade_permission_confirmed": True},
+            authorized_accounts=[{"ctidTraderAccountId": 99}],
+            daily_history_snapshot={"trade_permission_confirmed": False},
+            timeout=20,
+        )
