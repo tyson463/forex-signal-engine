@@ -188,3 +188,22 @@ def test_snapshot_availability_rechecks_freshness_after_collection():
     quote["bid_received_at"] = 995
     quote["ask_received_at"] = 996
     assert _quote_is_snapshot_available(quote, now_timestamp=1000) is True
+
+
+def test_partial_transport_can_keep_only_complete_fresh_symbol_quotes():
+    from ctrader_spot_prices import _has_any_fresh_quote
+
+    fresh = {
+        "bid": 1.1, "ask": 1.1001,
+        "bid_timestamp": 1, "ask_timestamp": 1,
+        "bid_received_at": 999, "ask_received_at": 999,
+    }
+    stale = {
+        "bid": 1.2, "ask": 1.2001,
+        "bid_timestamp": 1, "ask_timestamp": 1,
+        "bid_received_at": 970, "ask_received_at": 970,
+    }
+
+    assert _has_any_fresh_quote({"EURUSD": fresh, "GBPUSD": stale}, now_timestamp=1000) is True
+    assert _has_any_fresh_quote({"GBPUSD": stale}, now_timestamp=1000) is False
+    assert _has_any_fresh_quote({}, now_timestamp=1000) is False
