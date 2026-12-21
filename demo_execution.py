@@ -114,167 +114,172 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
     The caller must persist the intent as SENT before invoking this function.
     This function never uses the LIVE endpoint and never changes the live flag.
     """
-    _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
-    if intent_state != "SENT":
-        raise DemoExecutionError("Persistent order intent must be marked SENT before network submission.")
-    if not all((client_id, client_secret, access_token)):
-        raise DemoExecutionError("cTrader application credentials and access token are required.")
-    if timeout <= 0 or timeout > 60:
-        raise DemoExecutionError("Execution timeout must be between 0 and 60 seconds.")
-
-    authorised = discover_authorized_accounts(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, timeout=timeout,
-    )
-    if not authorised.get("trade_permission_confirmed"):
-        raise DemoExecutionError("cTrader access token is not granted trade scope.")
-    accounts = authorised.get("accounts", [])
-    select_demo_account(accounts, account_id)
-    account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
-
-    # Re-check broker access rights and open-position limits immediately before send.
-    fresh_account_before = fetch_demo_account_state(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, account_id=account_id, timeout=timeout,
-    )
-    if fresh_account_before.get("balance_version") is None:
-        raise DemoExecutionError("Broker balance version is unavailable for final risk reconciliation.")
-    now = datetime.now(timezone.utc)
-    utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    from_ms = int(utc_start.timestamp() * 1000)
-    to_ms = int(now.timestamp() * 1000)
-    daily_history = fetch_demo_daily_history(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, account_id=account_id,
-        from_timestamp=from_ms, to_timestamp=to_ms, timeout=timeout,
-    )
-    if not daily_history.get("trade_permission_confirmed"):
-        raise DemoExecutionError("Fresh cTrader token trade permission is unconfirmed.")
-    fresh_account = fetch_demo_account_state(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, account_id=account_id, timeout=timeout,
-    )
-    if (
-        fresh_account.get("balance_version") != fresh_account_before.get("balance_version")
-        or fresh_account.get("balance") != fresh_account_before.get("balance")
-    ):
-        raise DemoExecutionError("Account balance changed during final daily-risk reconciliation.")
-    if not fresh_account.get("account_classification_confirmed") or not fresh_account.get("trading_permission_confirmed"):
-        raise DemoExecutionError("Broker DEMO classification or FULL_ACCESS permission is no longer confirmed.")
-    if fresh_account.get("account_id") != account_id or fresh_account.get("mode") != "DEMO":
-        raise DemoExecutionError("Fresh broker account snapshot does not match the selected DEMO account.")
-    if fresh_account.get("is_limited_risk") or fresh_account.get("swap_free"):
-        raise DemoExecutionError("Fresh broker account has unsupported limited-risk or swap-free settings.")
     try:
-        old_equity = float(candidate["account_equity"])
-        fresh_equity = float(fresh_account["equity"])
-        if abs(fresh_equity - old_equity) > max(0.01, old_equity * 0.001):
-            raise DemoExecutionError("Account equity changed; regenerate the position size before execution.")
-    except (KeyError, TypeError, ValueError):
-        raise DemoExecutionError("Candidate equity basis is unavailable.")
-    fresh_total_exposure = int(fresh_account.get("open_positions_count", 999)) + int(fresh_account.get("pending_orders_count", 999))
-    if fresh_total_exposure >= DEFAULT_RISK_LIMITS.max_open_positions:
-        raise DemoExecutionError("Maximum open positions or pending orders reached before execution.")
-    if any(row.get("symbol_id") == int(candidate["symbol_id"])
-           for row in fresh_account.get("open_positions", [])):
-        raise DemoExecutionError("A position for this symbol appeared before execution.")
-    fresh_daily = summarise_daily_loss(
-        account_id=account_id,
-        deals_response=daily_history["deals"],
-        cashflow_response=daily_history["cashflows"],
-        current_balance=fresh_account["balance"],
-        current_equity=fresh_account["equity"],
-        net_unrealized_pnl=fresh_account["net_unrealized_pnl"],
-        money_digits=fresh_account["money_digits"],
-        bonus_balances={
-            "manager_bonus": fresh_account["manager_bonus"],
-            "ib_bonus": fresh_account["ib_bonus"],
-            "non_withdrawable_bonus": fresh_account["non_withdrawable_bonus"],
-        },
-        from_timestamp=from_ms, to_timestamp=to_ms,
-    )
-    if fresh_daily["daily_loss_status"] != "VERIFIED" or fresh_daily["daily_loss_pct"] >= DEFAULT_RISK_LIMITS.max_daily_loss_pct:
-        raise DemoExecutionError("Fresh daily-loss verification blocks DEMO execution.")
-    # Recheck both executable price sides and the account-currency conversion immediately before send.
-    spot_snapshot = fetch_demo_spot_prices(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, account_id=account_id,
-        symbols=(candidate["symbol"],), timeout=timeout,
-    )
-    if spot_snapshot.get("mode") != "DEMO" or spot_snapshot.get("account_id") != account_id:
-        raise DemoExecutionError("Fresh market quote snapshot is not from the selected DEMO account.")
-    symbol_key = "".join(ch for ch in str(candidate["symbol"]).upper() if ch.isalpha())
-    price_rows = [
-        item for item in spot_snapshot.get("prices", [])
-        if "".join(ch for ch in str(item.get("symbol", "")).upper() if ch.isalpha()) == symbol_key
-        and item.get("status") == "available"
-    ]
-    if len(price_rows) != 1:
-        raise DemoExecutionError("Fresh executable bid/ask is unavailable.")
-    price_row = price_rows[0]
-    quote_now = datetime.now(timezone.utc).timestamp()
-    try:
-        bid, ask = float(price_row["bid"]), float(price_row["ask"])
-        bid_timestamp = float(price_row["bid_timestamp"])
-        ask_timestamp = float(price_row["ask_timestamp"])
-        bid_age = quote_now - bid_timestamp / 1000.0
-        ask_age = quote_now - ask_timestamp / 1000.0
-        pip_position = int(candidate["pip_position"])
-        pip_size = 10 ** (-pip_position)
-        spread_pips = (ask - bid) / pip_size
-        current_entry = ask if candidate["side"] == "BUY" else bid
-        deviation_pips = abs(current_entry - float(candidate["entry_price"])) / pip_size
-    except (KeyError, TypeError, ValueError, ZeroDivisionError) as exc:
-        raise DemoExecutionError("Fresh executable quote fields are incomplete.") from exc
-    if any(not 0 <= age <= DEFAULT_RISK_LIMITS.max_quote_age_seconds for age in (bid_age, ask_age)):
-        raise DemoExecutionError("Fresh executable bid or ask is stale.")
-    if spread_pips > DEFAULT_RISK_LIMITS.max_spread_pips:
-        raise DemoExecutionError("Fresh executable spread exceeds the configured limit.")
-    # Market orders attach SL/TP as relative distances, so modest quote drift
-    # does not increase the configured per-trade cash risk. Replace the old
-    # fixed one-pip cutoff with a limit tied to the protected stop distance.
-    max_deviation_pips = _max_entry_deviation_pips(candidate, pip_size)
-    if deviation_pips > max_deviation_pips:
-        raise DemoExecutionError(
-            "Price moved beyond the risk-relative repricing limit; regenerate the candidate."
+        _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        if intent_state != "SENT":
+            raise DemoExecutionError("Persistent order intent must be marked SENT before network submission.")
+        if not all((client_id, client_secret, access_token)):
+            raise DemoExecutionError("cTrader application credentials and access token are required.")
+        if timeout <= 0 or timeout > 60:
+            raise DemoExecutionError("Execution timeout must be between 0 and 60 seconds.")
+    
+        authorised = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
         )
-    if int(candidate["quote_asset_id"]) != int(candidate["deposit_asset_id"]):
-        fresh_conversion = fetch_demo_conversion_quotes(
+        if not authorised.get("trade_permission_confirmed"):
+            raise DemoExecutionError("cTrader access token is not granted trade scope.")
+        accounts = authorised.get("accounts", [])
+        select_demo_account(accounts, account_id)
+        account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
+    
+        # Re-check broker access rights and open-position limits immediately before send.
+        fresh_account_before = fetch_demo_account_state(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id, timeout=timeout,
+        )
+        if fresh_account_before.get("balance_version") is None:
+            raise DemoExecutionError("Broker balance version is unavailable for final risk reconciliation.")
+        now = datetime.now(timezone.utc)
+        utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        from_ms = int(utc_start.timestamp() * 1000)
+        to_ms = int(now.timestamp() * 1000)
+        daily_history = fetch_demo_daily_history(
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
-            source_asset_id=int(candidate["quote_asset_id"]),
-            deposit_asset_id=int(candidate["deposit_asset_id"]),
-            timeout=timeout,
+            from_timestamp=from_ms, to_timestamp=to_ms, timeout=timeout,
         )
-        old_rate = float(candidate["conversion_rate"])
-        new_rate = float(fresh_conversion["conversion_rate"])
-        if fresh_conversion.get("mode") != "DEMO" or fresh_conversion.get("account_id") != account_id:
-            raise DemoExecutionError("Fresh account-currency conversion is not verified.")
-        if old_rate <= 0 or abs(new_rate / old_rate - 1.0) > 0.001:
-            raise DemoExecutionError("Account-currency conversion moved; regenerate position sizing.")
-    send_time = datetime.now(timezone.utc).timestamp()
-    if any(
-        not 0 <= send_time - stamp / 1000.0 <= DEFAULT_RISK_LIMITS.max_quote_age_seconds
-        for stamp in (bid_timestamp, ask_timestamp)
-    ):
-        raise DemoExecutionError("Executable bid/ask expired before order submission.")
-    fresh_total_exposure = int(fresh_account.get("open_positions_count", 999)) + int(fresh_account.get("pending_orders_count", 999))
-    if fresh_total_exposure >= DEFAULT_RISK_LIMITS.max_open_positions:
-        raise DemoExecutionError("Maximum open positions or pending orders reached before execution.")
-    if any(row.get("symbol_id") == int(candidate["symbol_id"])
-           for row in fresh_account.get("open_positions", [])):
-        raise DemoExecutionError("A position for this symbol appeared before execution.")
+        if not daily_history.get("trade_permission_confirmed"):
+            raise DemoExecutionError("Fresh cTrader token trade permission is unconfirmed.")
+        fresh_account = fetch_demo_account_state(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id, timeout=timeout,
+        )
+        if (
+            fresh_account.get("balance_version") != fresh_account_before.get("balance_version")
+            or fresh_account.get("balance") != fresh_account_before.get("balance")
+        ):
+            raise DemoExecutionError("Account balance changed during final daily-risk reconciliation.")
+        if not fresh_account.get("account_classification_confirmed") or not fresh_account.get("trading_permission_confirmed"):
+            raise DemoExecutionError("Broker DEMO classification or FULL_ACCESS permission is no longer confirmed.")
+        if fresh_account.get("account_id") != account_id or fresh_account.get("mode") != "DEMO":
+            raise DemoExecutionError("Fresh broker account snapshot does not match the selected DEMO account.")
+        if fresh_account.get("is_limited_risk") or fresh_account.get("swap_free"):
+            raise DemoExecutionError("Fresh broker account has unsupported limited-risk or swap-free settings.")
+        try:
+            old_equity = float(candidate["account_equity"])
+            fresh_equity = float(fresh_account["equity"])
+            if abs(fresh_equity - old_equity) > max(0.01, old_equity * 0.001):
+                raise DemoExecutionError("Account equity changed; regenerate the position size before execution.")
+        except (KeyError, TypeError, ValueError):
+            raise DemoExecutionError("Candidate equity basis is unavailable.")
+        fresh_total_exposure = int(fresh_account.get("open_positions_count", 999)) + int(fresh_account.get("pending_orders_count", 999))
+        if fresh_total_exposure >= DEFAULT_RISK_LIMITS.max_open_positions:
+            raise DemoExecutionError("Maximum open positions or pending orders reached before execution.")
+        if any(row.get("symbol_id") == int(candidate["symbol_id"])
+               for row in fresh_account.get("open_positions", [])):
+            raise DemoExecutionError("A position for this symbol appeared before execution.")
+        fresh_daily = summarise_daily_loss(
+            account_id=account_id,
+            deals_response=daily_history["deals"],
+            cashflow_response=daily_history["cashflows"],
+            current_balance=fresh_account["balance"],
+            current_equity=fresh_account["equity"],
+            net_unrealized_pnl=fresh_account["net_unrealized_pnl"],
+            money_digits=fresh_account["money_digits"],
+            bonus_balances={
+                "manager_bonus": fresh_account["manager_bonus"],
+                "ib_bonus": fresh_account["ib_bonus"],
+                "non_withdrawable_bonus": fresh_account["non_withdrawable_bonus"],
+            },
+            from_timestamp=from_ms, to_timestamp=to_ms,
+        )
+        if fresh_daily["daily_loss_status"] != "VERIFIED" or fresh_daily["daily_loss_pct"] >= DEFAULT_RISK_LIMITS.max_daily_loss_pct:
+            raise DemoExecutionError("Fresh daily-loss verification blocks DEMO execution.")
+        # Recheck both executable price sides and the account-currency conversion immediately before send.
+        spot_snapshot = fetch_demo_spot_prices(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            symbols=(candidate["symbol"],), timeout=timeout,
+        )
+        if spot_snapshot.get("mode") != "DEMO" or spot_snapshot.get("account_id") != account_id:
+            raise DemoExecutionError("Fresh market quote snapshot is not from the selected DEMO account.")
+        symbol_key = "".join(ch for ch in str(candidate["symbol"]).upper() if ch.isalpha())
+        price_rows = [
+            item for item in spot_snapshot.get("prices", [])
+            if "".join(ch for ch in str(item.get("symbol", "")).upper() if ch.isalpha()) == symbol_key
+            and item.get("status") == "available"
+        ]
+        if len(price_rows) != 1:
+            raise DemoExecutionError("Fresh executable bid/ask is unavailable.")
+        price_row = price_rows[0]
+        quote_now = datetime.now(timezone.utc).timestamp()
+        try:
+            bid, ask = float(price_row["bid"]), float(price_row["ask"])
+            bid_timestamp = float(price_row["bid_timestamp"])
+            ask_timestamp = float(price_row["ask_timestamp"])
+            bid_age = quote_now - bid_timestamp / 1000.0
+            ask_age = quote_now - ask_timestamp / 1000.0
+            pip_position = int(candidate["pip_position"])
+            pip_size = 10 ** (-pip_position)
+            spread_pips = (ask - bid) / pip_size
+            current_entry = ask if candidate["side"] == "BUY" else bid
+            deviation_pips = abs(current_entry - float(candidate["entry_price"])) / pip_size
+        except (KeyError, TypeError, ValueError, ZeroDivisionError) as exc:
+            raise DemoExecutionError("Fresh executable quote fields are incomplete.") from exc
+        if any(not 0 <= age <= DEFAULT_RISK_LIMITS.max_quote_age_seconds for age in (bid_age, ask_age)):
+            raise DemoExecutionError("Fresh executable bid or ask is stale.")
+        if spread_pips > DEFAULT_RISK_LIMITS.max_spread_pips:
+            raise DemoExecutionError("Fresh executable spread exceeds the configured limit.")
+        # Market orders attach SL/TP as relative distances, so modest quote drift
+        # does not increase the configured per-trade cash risk. Replace the old
+        # fixed one-pip cutoff with a limit tied to the protected stop distance.
+        max_deviation_pips = _max_entry_deviation_pips(candidate, pip_size)
+        if deviation_pips > max_deviation_pips:
+            raise DemoExecutionError(
+                "Price moved beyond the risk-relative repricing limit; regenerate the candidate."
+            )
+        if int(candidate["quote_asset_id"]) != int(candidate["deposit_asset_id"]):
+            fresh_conversion = fetch_demo_conversion_quotes(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                source_asset_id=int(candidate["quote_asset_id"]),
+                deposit_asset_id=int(candidate["deposit_asset_id"]),
+                timeout=timeout,
+            )
+            old_rate = float(candidate["conversion_rate"])
+            new_rate = float(fresh_conversion["conversion_rate"])
+            if fresh_conversion.get("mode") != "DEMO" or fresh_conversion.get("account_id") != account_id:
+                raise DemoExecutionError("Fresh account-currency conversion is not verified.")
+            if old_rate <= 0 or abs(new_rate / old_rate - 1.0) > 0.001:
+                raise DemoExecutionError("Account-currency conversion moved; regenerate position sizing.")
+        send_time = datetime.now(timezone.utc).timestamp()
+        if any(
+            not 0 <= send_time - stamp / 1000.0 <= DEFAULT_RISK_LIMITS.max_quote_age_seconds
+            for stamp in (bid_timestamp, ask_timestamp)
+        ):
+            raise DemoExecutionError("Executable bid/ask expired before order submission.")
+        fresh_total_exposure = int(fresh_account.get("open_positions_count", 999)) + int(fresh_account.get("pending_orders_count", 999))
+        if fresh_total_exposure >= DEFAULT_RISK_LIMITS.max_open_positions:
+            raise DemoExecutionError("Maximum open positions or pending orders reached before execution.")
+        if any(row.get("symbol_id") == int(candidate["symbol_id"])
+               for row in fresh_account.get("open_positions", [])):
+            raise DemoExecutionError("A position for this symbol appeared before execution.")
+    
+        request = build_demo_market_order_request(
+            account_id=account_id,
+            symbol_id=int(candidate["symbol_id"]),
+            side=candidate["side"],
+            volume=int(candidate["volume_protocol_units"]),
+            entry_price=candidate["entry_price"],
+            stop_loss=candidate["stop_loss"],
+            take_profit=candidate["take_profit"],
+            client_order_id=candidate["client_order_id"],
+        )
+    
+    except Exception as exc:
+        raise DemoExecutionNotSentError(str(exc)[:240]) from exc
 
-    request = build_demo_market_order_request(
-        account_id=account_id,
-        symbol_id=int(candidate["symbol_id"]),
-        side=candidate["side"],
-        volume=int(candidate["volume_protocol_units"]),
-        entry_price=candidate["entry_price"],
-        stop_loss=candidate["stop_loss"],
-        take_profit=candidate["take_profit"],
-        client_order_id=candidate["client_order_id"],
-    )
     reactor = _get_reactor()
     result = Future()
 
