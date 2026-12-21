@@ -64,3 +64,25 @@ def test_m1_trigger_acknowledges_before_background_scan(monkeypatch):
     assert response["accepted"] is True
     assert len(tasks.tasks) == 1
     assert tasks.tasks[0].func is app_module._run_m1_shadow_scan_background
+
+
+
+def test_mtf_fallback_requires_empty_m1_and_healthy_profit_manager(monkeypatch):
+    import app as app_module
+
+    monkeypatch.setenv("ENABLE_MTF_DEMO_FALLBACK", "true")
+    assert app_module._should_run_mtf_demo_fallback(
+        {"signals": 0}, "ALLOW_DEMO", 0, enabled=True,
+    ) is True
+    assert app_module._should_run_mtf_demo_fallback(
+        {"signals": 1}, "ALLOW_DEMO", 0, enabled=True,
+    ) is False
+    assert app_module._should_run_mtf_demo_fallback(
+        {"signals": 0}, "BLOCK", 0, enabled=True,
+    ) is False
+    assert app_module._should_run_mtf_demo_fallback(
+        {"signals": 0}, "ALLOW_DEMO", 1, enabled=True,
+    ) is False
+    assert app_module._should_run_mtf_demo_fallback(
+        {"signals": 0}, "ALLOW_DEMO", 0, enabled=False,
+    ) is False
