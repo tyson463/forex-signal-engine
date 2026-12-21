@@ -175,6 +175,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             fresh_account_before = fetch_demo_account_state(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, account_id=account_id, timeout=timeout,
+                authorized_accounts=authorized_accounts,
             )
             if fresh_account_before.get("balance_version") is None:
                 raise DemoExecutionError("Broker balance version is unavailable for final risk reconciliation.")
@@ -182,6 +183,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, account_id=account_id,
                 from_timestamp=from_ms, to_timestamp=to_ms, timeout=timeout,
+                authorized_accounts=authorized_accounts,
             )
             if not daily_history.get("trade_permission_confirmed"):
                 raise DemoExecutionError("Fresh cTrader token trade permission is unconfirmed.")
@@ -262,6 +264,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
             symbols=(candidate["symbol"],), timeout=timeout,
+            authorized_accounts=authorized_accounts,
         )
         if spot_snapshot.get("mode") != "DEMO" or spot_snapshot.get("account_id") != account_id:
             raise DemoExecutionError("Fresh market quote snapshot is not from the selected DEMO account.")
@@ -306,7 +309,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                 access_token=access_token, account_id=account_id,
                 source_asset_id=int(candidate["quote_asset_id"]),
                 deposit_asset_id=int(candidate["deposit_asset_id"]),
-                timeout=timeout,
+                timeout=timeout, authorized_accounts=authorized_accounts,
             )
             old_rate = float(candidate["conversion_rate"])
             new_rate = float(fresh_conversion["conversion_rate"])
