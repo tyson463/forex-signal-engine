@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 import os
+from math import isfinite
 import time
 from concurrent.futures import ThreadPoolExecutor
 
