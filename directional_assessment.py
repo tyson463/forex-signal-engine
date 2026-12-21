@@ -6,7 +6,6 @@ changes, sizes, or submits production trades.
 from __future__ import annotations
 
 from math import isfinite
-from statistics import median
 
 
 def _ema(values, period):
