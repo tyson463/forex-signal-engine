@@ -504,7 +504,29 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
 
 
 def _should_run_mtf_demo_fallback(m1_result, gate, unresolved_intents, *, enabled, fallback_symbol=None):
-    """Permit fallback unless the selected instrument has an active M1 outcome."""
+    """Gate MTF fallback; legacy callers without a symbol remain conservative.
+
+    The live scan passes a selected fallback_symbol and therefore applies
+    symbol-scoped blocking. Older callers/tests that omit it cannot establish
+    which instrument is being considered, so retain the safe account-wide
+    ambiguity check rather than treating an unknown symbol as unblocked.
+    """
+    if fallback_symbol is None:
+        if not isinstance(m1_result, dict):
+            return False
+        for decision in m1_result.get("decisions", []):
+            if not isinstance(decision, dict) or decision.get("signal") not in {"BUY", "SELL"}:
+                continue
+            if decision.get("duplicate"):
+                continue
+            execution = decision.get("execution")
+            if not isinstance(execution, dict):
+                continue
+            submitted = execution.get("orders_submitted")
+            status = str(execution.get("status") or "").upper()
+            if submitted is None or (submitted is True and status != "REJECTED"):
+                return False
+        fallback_symbol = "LEGACY_UNSPECIFIED"
     return should_run_mtf_fallback(
         m1_result, gate, enabled=enabled, fallback_symbol=fallback_symbol,
     )
