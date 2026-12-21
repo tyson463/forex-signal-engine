@@ -18,6 +18,7 @@ from ctrader_execution_verify import (
 from ctrader_session import (
     build_application_auth_request, build_demo_account_auth_request,
     build_demo_market_order_request, build_demo_close_position_request,
+    build_demo_amend_position_sltp_request,
     build_demo_reconcile_request, build_demo_cancel_order_request,
 )
 from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
@@ -29,6 +30,27 @@ class DemoExecutionError(RuntimeError):
 
 class DemoExecutionNotSentError(DemoExecutionError):
     """A pre-send validation failed; no broker order request was transmitted."""
+
+def _protection_repair_prices(*, entry_price, side, relative_stop_loss, relative_take_profit, digits):
+    """Calculate broker-price SL/TP from cTrader relative price units."""
+    from math import isfinite
+    values = (float(entry_price), int(relative_stop_loss), int(relative_take_profit), int(digits))
+    entry, stop_units, target_units, precision = values
+    if not isfinite(entry) or entry <= 0 or stop_units <= 0 or target_units <= 0 or not 2 <= precision <= 10:
+        raise DemoExecutionError("Protection repair inputs are invalid.")
+    stop_distance, target_distance = stop_units / 100000.0, target_units / 100000.0
+    direction = str(side).upper()
+    if direction == "BUY":
+        stop, target = round(entry - stop_distance, precision), round(entry + target_distance, precision)
+        valid = stop < entry < target
+    elif direction == "SELL":
+        stop, target = round(entry + stop_distance, precision), round(entry - target_distance, precision)
+        valid = target < entry < stop
+    else:
+        raise DemoExecutionError("Protection repair side is invalid.")
+    if not valid or stop <= 0 or target <= 0:
+        raise DemoExecutionError("Calculated protection repair prices are invalid.")
+    return stop, target
 
 def _max_entry_deviation_pips(candidate, pip_size):
     """Allow modest quote drift in proportion to the protected stop distance."""
@@ -359,6 +381,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         stage = {"value": "application_auth"}
         sent = {"value": False}
         close_position = {"id": None}
+        repair_position = {"id": None}
         known_order = {"id": None}
 
         def finish(value):
@@ -447,6 +470,41 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             stage["value"] = "reconcile_after_partial_cancel"
             client.send(build_demo_reconcile_request(account_id)).addErrback(fail_transport)
 
+        def attempt_protection_repair(position):
+            """Attempt one absolute broker SL/TP amendment before risk-closing the fill."""
+            try:
+                if int(position.positionStatus) != 1 or not position.HasField("price"):
+                    emergency_close(position)
+                    return
+                position_id = int(position.positionId)
+                entry = float(position.price)
+                stop, target = _protection_repair_prices(
+                    entry_price=entry, side=candidate["side"],
+                    relative_stop_loss=request.relativeStopLoss,
+                    relative_take_profit=request.relativeTakeProfit,
+                    digits=candidate["digits"],
+                )
+                if position.HasField("stopLoss") and float(position.stopLoss) > 0:
+                    stop = float(position.stopLoss)
+                if position.HasField("takeProfit") and float(position.takeProfit) > 0:
+                    target = float(position.takeProfit)
+                if position_id <= 0:
+                    raise DemoExecutionError("Protection repair position ID is invalid.")
+                repair_position["id"] = position_id
+                repair_position["object"] = position
+                stage["value"] = "amend_protection"
+                logger.error("DEMO_PROTECTION_REPAIR_ATTEMPT symbol=%s position_id=%s", candidate.get("symbol"), position_id)
+                client.send(build_demo_amend_position_sltp_request(
+                    account_id=account_id, position_id=position_id,
+                    stop_loss=stop, take_profit=target,
+                )).addErrback(fail_transport)
+            except Exception as exc:
+                logger.error("DEMO_PROTECTION_REPAIR_PREPARATION_FAILED symbol=%s error_type=%s", candidate.get("symbol"), type(exc).__name__)
+                emergency_close(position)
+
+        def reconcile_after_protection_repair():
+            stage["value"] = "reconcile_after_protection_repair"
+            client.send(build_demo_reconcile_request(account_id)).addErrback(fail_transport)
         def reconcile_for_close():
             stage["value"] = "reconcile_after_fill"
             client.send(build_demo_reconcile_request(account_id)).addErrback(fail_transport)
@@ -461,7 +519,9 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         def on_message(_client, message):
             try:
                 if message.payloadType == ProtoOAErrorRes().payloadType:
-                    if stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
+                    if stage["value"] == "amend_protection":
+                        emergency_close(repair_position["object"])
+                    elif stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
                         finish({
                             "status": "PARTIAL_CANCEL_UNCONFIRMED",
                             "orders_submitted": True,
@@ -503,9 +563,11 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                     error = Protobuf.extract(message)
                     if int(error.ctidTraderAccountId) != account_id:
                         return
-                    if stage["value"] != "emergency_close" and known_order["id"] is not None and error.HasField("orderId") and int(error.orderId) != known_order["id"]:
+                    if stage["value"] not in {"emergency_close", "amend_protection"} and known_order["id"] is not None and error.HasField("orderId") and int(error.orderId) != known_order["id"]:
                         return
-                    if stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
+                    if stage["value"] == "amend_protection":
+                        emergency_close(repair_position["object"])
+                    elif stage["value"] in {"cancel_partial", "reconcile_after_partial_cancel"}:
                         finish({
                             "status": "PARTIAL_CANCEL_UNCONFIRMED",
                             "orders_submitted": True,
@@ -566,6 +628,29 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                             "requires_manual_intervention": True,
                             "retry_allowed": False,
                         })
+                    return
+                if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile_after_protection_repair":
+                    snapshot = Protobuf.extract(message)
+                    if int(snapshot.ctidTraderAccountId) != account_id:
+                        finish({"status": "PROTECTION_REPAIR_UNCONFIRMED", "orders_submitted": True, "position_id": repair_position["id"], "requires_manual_intervention": True, "retry_allowed": False})
+                        return
+                    matches = [p for p in snapshot.position if int(p.positionId) == repair_position["id"] and int(p.positionStatus) == 1]
+                    if len(matches) == 1:
+                        try:
+                            verified = verify_demo_reconciled_position(
+                                matches[0], symbol_id=int(candidate["symbol_id"]),
+                                side=candidate["side"], requested_volume=int(candidate["volume_protocol_units"]),
+                                relative_stop_loss=int(request.relativeStopLoss),
+                                relative_take_profit=int(request.relativeTakeProfit),
+                                price_tolerance=(0.5 * (10 ** -int(candidate["digits"]))) + 1e-8,
+                            )
+                            verified["protection_repaired"] = True
+                            finish(verified)
+                        except ExecutionVerificationError as exc:
+                            logger.error("DEMO_PROTECTION_REPAIR_VERIFY_FAILED symbol=%s position_id=%s reason=%s", candidate.get("symbol"), repair_position["id"], str(exc)[:160])
+                            emergency_close(matches[0])
+                    else:
+                        finish({"status": "PROTECTION_REPAIR_POSITION_NOT_FOUND", "orders_submitted": True, "position_id": repair_position["id"], "matching_positions": len(matches), "requires_manual_intervention": True, "retry_allowed": False})
                     return
                 if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile_after_close":
                     snapshot = Protobuf.extract(message)
@@ -635,7 +720,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                                 "DEMO reconciled position failed protection verification for %s: %s",
                                 candidate.get("symbol"), str(exc)[:200],
                             )
-                            emergency_close(matches[0])
+                            attempt_protection_repair(matches[0])
                     else:
                         finish({
                             "status": "UNVERIFIED_POSITION",
@@ -688,6 +773,10 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                                 "requires_manual_intervention": True,
                                 "retry_allowed": False,
                             })
+                        return
+                    if stage["value"] == "amend_protection":
+                        if event.HasField("position") and int(event.position.positionId) == repair_position["id"]:
+                            reconcile_after_protection_repair()
                         return
                     if stage["value"] == "emergency_close":
                         if event.HasField("position") and int(event.position.positionId) == close_position["id"]:
@@ -743,7 +832,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                         except ExecutionVerificationError as exc:
                             logger.warning("DEMO fill verification failed for %s: %s", candidate.get("symbol"), str(exc)[:200])
                             if event.HasField("position"):
-                                emergency_close(event.position)
+                                attempt_protection_repair(event.position)
                             else:
                                 reconcile_for_close()
             except Exception:

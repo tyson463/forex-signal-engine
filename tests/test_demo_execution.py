@@ -173,3 +173,28 @@ def test_reused_m1_context_requires_fresh_token_trade_scope(monkeypatch):
             daily_history_snapshot={"trade_permission_confirmed": False},
             timeout=20,
         )
+
+
+def test_protection_repair_prices_use_cTrader_price_units_for_fx_and_jpy():
+    from demo_execution import _protection_repair_prices
+
+    assert _protection_repair_prices(
+        entry_price=1.10000, side="BUY",
+        relative_stop_loss=500, relative_take_profit=1000, digits=5,
+    ) == (1.095, 1.11)
+    assert _protection_repair_prices(
+        entry_price=150.125, side="SELL",
+        relative_stop_loss=5000, relative_take_profit=10000, digits=3,
+    ) == (150.175, 150.025)
+
+
+def test_protection_repair_prices_reject_invalid_or_wrong_side_values():
+    from demo_execution import DemoExecutionError, _protection_repair_prices
+
+    for values in (
+        dict(entry_price=1.1, side="BUY", relative_stop_loss=0, relative_take_profit=1000, digits=5),
+        dict(entry_price=1.1, side="HOLD", relative_stop_loss=500, relative_take_profit=1000, digits=5),
+        dict(entry_price=1.1, side="BUY", relative_stop_loss=500, relative_take_profit=1000, digits=1),
+    ):
+        with pytest.raises(DemoExecutionError):
+            _protection_repair_prices(**values)

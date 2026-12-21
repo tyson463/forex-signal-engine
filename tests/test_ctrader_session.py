@@ -221,3 +221,30 @@ def test_demo_cancel_order_request_rejects_invalid_identifiers():
         build_demo_cancel_order_request(account_id=0, order_id=1)
     with pytest.raises(CTraderAuthError):
         build_demo_cancel_order_request(account_id=1, order_id=0)
+
+
+
+def test_demo_amend_position_sltp_request_is_account_scoped():
+    from ctrader_session import build_demo_amend_position_sltp_request
+
+    request = build_demo_amend_position_sltp_request(
+        account_id=49889986, position_id=1234,
+        stop_loss="1.09500", take_profit="1.11000",
+    )
+    assert request.ctidTraderAccountId == 49889986
+    assert request.positionId == 1234
+    assert request.stopLoss == 1.095
+    assert request.takeProfit == 1.11
+
+
+def test_demo_amend_position_sltp_request_rejects_invalid_inputs():
+    from ctrader_session import build_demo_amend_position_sltp_request
+
+    for values in (
+        dict(account_id=0, position_id=1234, stop_loss=1.09, take_profit=1.11),
+        dict(account_id=49889986, position_id=0, stop_loss=1.09, take_profit=1.11),
+        dict(account_id=49889986, position_id=1234, stop_loss=0, take_profit=1.11),
+        dict(account_id=49889986, position_id=1234, stop_loss=1.09, take_profit=float("nan")),
+    ):
+        with pytest.raises(CTraderAuthError):
+            build_demo_amend_position_sltp_request(**values)
