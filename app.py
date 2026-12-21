@@ -905,6 +905,7 @@ def _run_m1_shadow_scan_job(
                         mtf_research_result = ctrader_demo_candidate(
                             account_id=int(research_account_id),
                             symbol=research_symbol,
+                            research_only=True,
                             x_start_key=x_start_key,
                         )
                         mtf_research_result = {
@@ -1686,6 +1687,7 @@ def ctrader_demo_contract(
 def ctrader_demo_candidate(
     account_id: int = Query(..., gt=0),
     symbol: str = Query(..., min_length=6, max_length=12),
+    research_only: bool = Query(default=False),
     x_start_key: str | None = Header(default=None),
 ):
     """Run a read-only DEMO data/risk pipeline and return a sized candidate, never an order."""
@@ -1713,45 +1715,55 @@ def ctrader_demo_candidate(
         account_before = fetch_demo_account_state(**common)
         if account_before.get("mode") != "DEMO" or not account_before.get("account_classification_confirmed"):
             raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
-        if account_before.get("balance_version") is None:
-            raise HTTPException(status_code=409, detail="Broker balance version is unavailable; daily risk cannot be reconciled.")
         now = datetime.now(timezone.utc)
-        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        from_ms = int(day_start.timestamp() * 1000)
-        to_ms = int(now.timestamp() * 1000)
-        history = fetch_demo_daily_history(
-            **common, from_timestamp=from_ms, to_timestamp=to_ms,
-        )
         account_after = fetch_demo_account_state(**common)
-        if (
-            account_after.get("balance_version") != account_before.get("balance_version")
-            or account_after.get("balance") != account_before.get("balance")
-        ):
-            raise HTTPException(status_code=409, detail="Account balance changed during daily-history reconciliation; retry with a fresh candidate.")
         if account_after.get("mode") != "DEMO" or not account_after.get("account_classification_confirmed"):
             raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
-        daily = summarise_daily_loss(
-            account_id=account_id,
-            deals_response=history["deals"],
-            cashflow_response=history["cashflows"],
-            current_balance=account_after["balance"],
-            current_equity=account_after["equity"],
-            net_unrealized_pnl=account_after["net_unrealized_pnl"],
-            money_digits=account_after["money_digits"],
-            bonus_balances={
-                "manager_bonus": account_after["manager_bonus"],
-                "ib_bonus": account_after["ib_bonus"],
-                "non_withdrawable_bonus": account_after["non_withdrawable_bonus"],
-            },
-            from_timestamp=from_ms,
-            to_timestamp=to_ms,
-        )
-        daily["as_of_utc"] = datetime.now(timezone.utc).isoformat()
-        verified_account = {
-            **account_after, **daily,
-            "token_trade_permission_confirmed": history.get("trade_permission_confirmed"),
-            "token_permission_scope": history.get("permission_scope"),
-        }
+        if not research_only:
+            if account_before.get("balance_version") is None:
+                raise HTTPException(status_code=409, detail="Broker balance version is unavailable; daily risk cannot be reconciled.")
+            if (
+                account_after.get("balance_version") != account_before.get("balance_version")
+                or account_after.get("balance") != account_before.get("balance")
+            ):
+                raise HTTPException(status_code=409, detail="Account balance changed during daily-history reconciliation; retry with a fresh candidate.")
+            day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            from_ms = int(day_start.timestamp() * 1000)
+            to_ms = int(now.timestamp() * 1000)
+            history = fetch_demo_daily_history(
+                **common, from_timestamp=from_ms, to_timestamp=to_ms,
+            )
+            daily = summarise_daily_loss(
+                account_id=account_id,
+                deals_response=history["deals"],
+                cashflow_response=history["cashflows"],
+                current_balance=account_after["balance"],
+                current_equity=account_after["equity"],
+                net_unrealized_pnl=account_after["net_unrealized_pnl"],
+                money_digits=account_after["money_digits"],
+                bonus_balances={
+                    "manager_bonus": account_after["manager_bonus"],
+                    "ib_bonus": account_after["ib_bonus"],
+                    "non_withdrawable_bonus": account_after["non_withdrawable_bonus"],
+                },
+                from_timestamp=from_ms,
+                to_timestamp=to_ms,
+            )
+            daily["as_of_utc"] = datetime.now(timezone.utc).isoformat()
+            verified_account = {
+                **account_after, **daily,
+                "token_trade_permission_confirmed": history.get("trade_permission_confirmed"),
+                "token_permission_scope": history.get("permission_scope"),
+            }
+        else:
+            # Directional research remains available during risk pauses. This
+            # branch is read-only and deliberately does not size or authorize orders.
+            daily = {"status": "SKIPPED_RESEARCH_ONLY"}
+            verified_account = {
+                **account_after,
+                "token_trade_permission_confirmed": False,
+                "research_only": True,
+            }
         contract_response = fetch_demo_symbol_contract(
             **common, symbol=symbol,
         )
@@ -1767,7 +1779,7 @@ def ctrader_demo_candidate(
         for quote_attempt in range(2):
             try:
                 spot_snapshot = fetch_demo_spot_prices(**common, symbols=(symbol,))
-                conversion = fetch_demo_conversion_quotes(
+                conversion = None if research_only else fetch_demo_conversion_quotes(
                     **common,
                     source_asset_id=contract_response["contract"]["quote_asset_id"],
                     deposit_asset_id=account_after["deposit_asset_id"],
@@ -1781,6 +1793,7 @@ def ctrader_demo_candidate(
                     conversion_snapshot=conversion,
                     account_state=verified_account,
                     now_timestamp=candidate_now.timestamp(),
+                    research_only=research_only,
                 )
                 break
             except (CandidateError, CTraderAuthError) as exc:
