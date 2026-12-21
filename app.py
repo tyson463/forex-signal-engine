@@ -407,8 +407,20 @@ def _run_m1_shadow_scan_job(x_start_key: str):
                     fallback_symbol,
                 )
                 try:
+                    fallback_account_id = manager_result.get("account_id")
+                    if fallback_account_id is None:
+                        fallback_account_id = next(
+                            (
+                                item.get("account_id")
+                                for item in result.get("decisions", [])
+                                if isinstance(item, dict) and item.get("account_id") is not None
+                            ),
+                            None,
+                        )
+                    if fallback_account_id is None:
+                        raise RuntimeError("Verified DEMO account ID is missing from the scan snapshot.")
                     mtf_fallback_result = ctrader_execute_demo_candidate(
-                        account_id=int(manager_result["account_id"]),
+                        account_id=int(fallback_account_id),
                         symbol=fallback_symbol,
                         x_start_key=x_start_key,
                     )
