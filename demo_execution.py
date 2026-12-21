@@ -110,6 +110,29 @@ def _preflight(*, candidate, account_state, account_id):
             raise DemoExecutionError(f"Candidate field {key} is missing.")
 
 
+def _resolve_execution_accounts(*, client_id, client_secret, access_token,
+                                account_id, account_state, authorized_accounts,
+                                daily_history_snapshot, timeout):
+    """Reuse an already verified DEMO account list, or perform legacy discovery."""
+    if authorized_accounts is None:
+        authorised = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
+        )
+        if not authorised.get("trade_permission_confirmed"):
+            raise DemoExecutionError("cTrader access token is not granted trade scope.")
+        accounts = authorised.get("accounts", [])
+    else:
+        if not account_state.get("token_trade_permission_confirmed"):
+            raise DemoExecutionError("Verified M1 context lacks cTrader token trade scope.")
+        if (not isinstance(daily_history_snapshot, dict)
+                or not daily_history_snapshot.get("trade_permission_confirmed")):
+            raise DemoExecutionError("Reused daily-history snapshot does not confirm token trade scope.")
+        accounts = authorized_accounts
+    select_demo_account(accounts, account_id)
+    return accounts
+
+
 def execute_reserved_demo_market_order(*, client_id, client_secret, access_token,
                                         account_id, candidate, account_state,
                                         intent_state, authorized_accounts=None,
@@ -131,23 +154,14 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         raise DemoExecutionNotSentError(str(exc)) from exc
 
     try:
-        if authorized_accounts is None:
-            authorised = discover_authorized_accounts(
-                client_id=client_id, client_secret=client_secret,
-                access_token=access_token, timeout=timeout,
-            )
-            if not authorised.get("trade_permission_confirmed"):
-                raise DemoExecutionError("cTrader access token is not granted trade scope.")
-            accounts = authorised.get("accounts", [])
-        else:
-            # The M1 scanner already discovered and classified this exact DEMO
-            # account using the same access token. Its daily-history read also
-            # confirms the token's trade scope; reuse both rather than opening
-            # another discovery session before the order.
-            accounts = authorized_accounts
-            if not account_state.get("token_trade_permission_confirmed"):
-                raise DemoExecutionError("Verified M1 context lacks cTrader token trade scope.")
-        select_demo_account(accounts, account_id)
+        # The M1 path reuses its just-verified account list and trade-scope
+        # evidence; other callers retain the independent discovery flow.
+        accounts = _resolve_execution_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            account_state=account_state, authorized_accounts=authorized_accounts,
+            daily_history_snapshot=daily_history_snapshot, timeout=timeout,
+        )
         account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
 
         if daily_history_snapshot is None:
