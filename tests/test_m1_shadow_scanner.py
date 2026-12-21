@@ -535,7 +535,7 @@ def test_signal_skill_uses_same_candle_chosen_vs_opposite_and_stays_research_onl
         strategy_version="test-v1", regime="TRENDING_UP",
     )
     assert "JOIN directional_outcome_observations AS sell" in conn.sql
-    assert "buy.engine_signal = sell.engine_signal" in conn.sql
+    assert "sell.engine_signal = buy.engine_signal" in conn.sql
     assert "buy.engine_signal IN ('BUY', 'SELL')" in conn.sql
     assert result["status"] == "CLEAR_POSITIVE_MODEL_EDGE"
     assert result["signals"] == 300
