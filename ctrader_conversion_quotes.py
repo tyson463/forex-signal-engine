@@ -25,6 +25,7 @@ from currency_conversion import ConversionQuote, conversion_rate
 def fetch_demo_conversion_quotes(
     *, client_id: str, client_secret: str, access_token: str, account_id: int,
     source_asset_id: int, deposit_asset_id: int, timeout: float = 15.0,
+    authorized_accounts: list[dict] | None = None,
 ) -> dict:
     """Fetch cTrader's ordered quote-asset->deposit-asset route and fresh bid/ask."""
     if not all((client_id, client_secret, access_token)):
@@ -36,11 +37,13 @@ def fetch_demo_conversion_quotes(
         raise CTraderAuthError("Conversion asset IDs must be positive integers.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Conversion quote timeout must be between 0 and 60 seconds.")
-    authorised = discover_authorized_accounts(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, timeout=timeout,
-    )
-    accounts = authorised.get("accounts", [])
+    accounts = authorized_accounts
+    if accounts is None:
+        authorised = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
+        )
+        accounts = authorised.get("accounts", [])
     select_demo_account(accounts, account_id)
     account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
     if source_asset_id == deposit_asset_id:

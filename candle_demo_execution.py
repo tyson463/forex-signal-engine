@@ -137,11 +137,12 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
     utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     from_ms, to_ms = int(utc_start.timestamp() * 1000), int(now.timestamp() * 1000)
     before, contract, daily_history = _fetch_concurrently(
-        lambda: fetch_demo_account_state(**common, account_id=account_id),
-        lambda: fetch_demo_symbol_contract(**common, account_id=account_id, symbol=symbol),
+        lambda: fetch_demo_account_state(**common, account_id=account_id, authorized_accounts=authorized_accounts),
+        lambda: fetch_demo_symbol_contract(**common, account_id=account_id, symbol=symbol, authorized_accounts=authorized_accounts),
         lambda: fetch_demo_daily_history(
             **common, account_id=account_id,
             from_timestamp=from_ms, to_timestamp=to_ms,
+            authorized_accounts=authorized_accounts,
         ),
     )
     if before.get("mode") != "DEMO" or before.get("account_id") != account_id:
@@ -156,14 +157,15 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
     # can share the same network wait. Conversion uses the first snapshot's
     # deposit asset; equality is verified before the candidate can proceed.
     after, spot, conversion = _fetch_concurrently(
-        lambda: fetch_demo_account_state(**common, account_id=account_id),
+        lambda: fetch_demo_account_state(**common, account_id=account_id, authorized_accounts=authorized_accounts),
         lambda: fetch_demo_spot_prices(
-            **common, account_id=account_id, symbols=(symbol,),
+            **common, account_id=account_id, symbols=(symbol,), authorized_accounts=authorized_accounts,
         ),
         lambda: fetch_demo_conversion_quotes(
             **common, account_id=account_id,
             source_asset_id=contract["contract"]["quote_asset_id"],
             deposit_asset_id=before["deposit_asset_id"],
+            authorized_accounts=authorized_accounts,
         ),
     )
     if (
@@ -236,6 +238,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
             **common, account_id=account_id,
             symbol_id=int(candidate["symbol_id"]), volumes=trial_volumes,
             fallback_money_digits=int(verified_account["money_digits"]),
+            authorized_accounts=authorized_accounts,
         )
         if (margin_snapshot.get("mode") != "DEMO"
                 or margin_snapshot.get("account_id") != account_id
