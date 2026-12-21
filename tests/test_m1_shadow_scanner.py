@@ -4,10 +4,13 @@ from m1_shadow_scanner import run_m1_shadow_scan
 
 
 class Cursor:
+    rowcount = 0
     def __init__(self, row=None):
         self.row = row
     def fetchone(self):
         return self.row
+    def fetchall(self):
+        return []
 
 
 class FakeConnection:
