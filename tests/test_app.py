@@ -8,6 +8,9 @@ def test_health_is_demo_only():
         "status": "ok",
         "mode": "DEMO",
         "live_trading_enabled": False,
+        "candle_engine_primary": False,
+        "demo_autonomous_trading_enabled": False,
+        "m1_demo_execution_enabled": False,
     }
 
 
