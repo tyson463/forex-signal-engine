@@ -252,6 +252,86 @@ def test_same_candle_strong_direction_consensus_corrects_impulse_side(monkeypatc
     assert result["orders_submitted"] is False
 
 
+def test_strong_sell_consensus_can_correct_buy_impulse_symmetrically(monkeypatch):
+    monkeypatch.setattr(
+        "candle_candidate_engine.evaluate_candle_opportunity",
+        lambda **kwargs: {"signal": "BUY", "strategy_version": "single-candle-direction-consensus-0.2"},
+    )
+    monkeypatch.setattr(
+        "candle_candidate_engine.size_verified_demo_trade",
+        lambda **kwargs: {
+            "mode": "DEMO", "symbol": "EURUSD", "symbol_id": 1,
+            "digits": 5, "pip_position": 4, "quote_asset_id": 2,
+            "deposit_asset_id": 2, "volume_protocol_units": 100,
+            "risk_budget": 5.0, "estimated_stop_loss": 4.5,
+            "risk_pct": 0.5, "orders_submitted": False,
+        },
+    )
+    candle, quote, contract, conversion, account = _base()
+    assessment = {
+        "status": "ASSESSED", "preferred_side": "SELL", "score": -74,
+        "structure": "BEARISH", "market_regime": "TRENDING_DOWN",
+        "components": {"ema_trend": -25, "short_momentum": -20, "market_structure": -25},
+    }
+    result = build_demo_candle_candidate(
+        symbol="EURUSD", candle=candle, atr=0.001,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1_800_000_001,
+        direction_assessment=assessment,
+        assessment_candle_timestamp=candle["timestamp"],
+    )
+    assert result["candidate"] is True
+    assert result["side"] == "SELL"
+    assert result["direction_selection"]["override_applied"] is True
+    assert result["direction_selection"]["assessment_score"] == -74
+
+
+def test_material_opposing_directional_evidence_blocks_conflicted_impulse(monkeypatch):
+    monkeypatch.setattr(
+        "candle_candidate_engine.evaluate_candle_opportunity",
+        lambda **kwargs: {"signal": "BUY", "strategy_version": "single-candle-direction-consensus-0.2"},
+    )
+    candle, quote, contract, conversion, account = _base()
+    assessment = {
+        "status": "ASSESSED", "preferred_side": "SELL", "score": -48,
+        "structure": "BEARISH", "market_regime": "TRENDING_DOWN",
+        "components": {"ema_trend": -18, "short_momentum": -15, "market_structure": -15},
+    }
+    result = build_demo_candle_candidate(
+        symbol="EURUSD", candle=candle, atr=0.001,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1_800_000_001,
+        direction_assessment=assessment,
+        assessment_candle_timestamp=candle["timestamp"],
+    )
+    assert result["candidate"] is False
+    assert result["signal"] == "WAIT"
+    assert result["decision"]["direction_selection"]["reason"] == "material_opposing_directional_evidence"
+    assert result["orders_submitted"] is False
+
+
+def test_entry_does_not_chase_price_more_than_point_three_five_atr_from_signal_close(monkeypatch):
+    monkeypatch.setattr(
+        "candle_candidate_engine.evaluate_candle_opportunity",
+        lambda **kwargs: {"signal": "BUY", "strategy_version": "single-candle-direction-consensus-0.2"},
+    )
+    candle, quote, contract, conversion, account = _base()
+    quote["prices"][0]["bid"] = 1.1022
+    quote["prices"][0]["ask"] = 1.1023
+    result = build_demo_candle_candidate(
+        symbol="EURUSD", candle=candle, atr=0.001,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1_800_000_001,
+    )
+    assert result["candidate"] is False
+    assert result["signal"] == "WAIT"
+    assert result["decision"]["entry_distance_atr"] == pytest.approx(0.5)
+    assert result["orders_submitted"] is False
+
+
 def test_direction_consensus_must_match_candidate_candle_timestamp(monkeypatch):
     monkeypatch.setattr(
         "candle_candidate_engine.evaluate_candle_opportunity",
