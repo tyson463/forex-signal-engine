@@ -108,7 +108,18 @@ def build_demo_candle_candidate(
             risk_pct=risk_pct,
         )
     except DemoRiskError as exc:
-        raise CandleCandidateError(str(exc)) from exc
+        detail = str(exc)
+        if "Reward-to-risk ratio is below the configured minimum." in detail:
+            risk_distance = abs(entry - stop)
+            reward_distance = abs(take - entry)
+            observed_rr = reward_distance / risk_distance if risk_distance > 0 else 0.0
+            detail += (
+                f" [candidate_geometry side={side} entry={entry:.10f} "
+                f"stop={stop:.10f} target={take:.10f} "
+                f"observed_rr={observed_rr:.8f} "
+                f"required_rr={DEFAULT_RISK_LIMITS.min_reward_risk_ratio:.4f}]"
+            )
+        raise CandleCandidateError(detail) from exc
 
     stamp = candle["timestamp"]
     signal_key = make_signal_key(
