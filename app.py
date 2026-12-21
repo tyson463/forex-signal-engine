@@ -499,13 +499,36 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
 
 
 def _should_run_mtf_demo_fallback(m1_result, gate, unresolved_intents, *, enabled):
-    """Use the separately risk-gated MTF engine only when M1 found no entry."""
-    if not enabled or gate != "ALLOW_DEMO":
+    """Use MTF when M1 found no signal or every M1 signal definitively failed."""
+    if not enabled or gate != "ALLOW_DEMO" or not isinstance(m1_result, dict):
         return False
     try:
-        return int(m1_result.get("signals", -1)) == 0
-    except (AttributeError, TypeError, ValueError):
+        signal_count = int(m1_result.get("signals", -1))
+    except (TypeError, ValueError):
         return False
+    if signal_count == 0:
+        return True
+    if signal_count < 0:
+        return False
+    decisions = [
+        item for item in m1_result.get("decisions", [])
+        if isinstance(item, dict)
+        and item.get("signal") in {"BUY", "SELL"}
+        and not item.get("duplicate")
+    ]
+    if len(decisions) != signal_count:
+        return False
+    for decision in decisions:
+        execution = decision.get("execution")
+        if not isinstance(execution, dict):
+            return False
+        submitted = execution.get("orders_submitted")
+        status = str(execution.get("status") or "")
+        # A broker-confirmed rejection is terminal; an ambiguous send or any
+        # actual fill must stop the fallback for this cycle.
+        if submitted is None or (submitted is True and status != "REJECTED"):
+            return False
+    return True
 
 
 def _profit_manager_scan_gate(result):
