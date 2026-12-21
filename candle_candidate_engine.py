@@ -107,14 +107,17 @@ def build_demo_candle_candidate(
             score = float(direction_assessment.get("score"))
             components = direction_assessment.get("components") or {}
             structure = str(direction_assessment.get("structure", "")).upper()
+            regime = str(direction_assessment.get("market_regime", "")).upper()
             ema = float(components.get("ema_trend"))
             momentum = float(components.get("short_momentum"))
             market_structure = float(components.get("market_structure"))
             aligned = (
                 preferred == "BUY" and structure == "BULLISH"
+                and regime == "TRENDING_UP"
                 and ema > 0 and momentum > 0 and market_structure > 0
             ) or (
                 preferred == "SELL" and structure == "BEARISH"
+                and regime == "TRENDING_DOWN"
                 and ema < 0 and momentum < 0 and market_structure < 0
             )
             if (direction_assessment.get("status") == "ASSESSED"
@@ -126,6 +129,7 @@ def build_demo_candle_candidate(
                     "override_applied": True,
                     "reason": "same_candle_high_conviction_trend_momentum_structure_consensus",
                     "assessment_score": score, "structure": structure,
+                    "market_regime": regime,
                     "ema_trend": ema, "short_momentum": momentum,
                     "market_structure": market_structure,
                 }
@@ -134,7 +138,7 @@ def build_demo_candle_candidate(
                     "impulse_side": signal["signal"], "selected_side": side,
                     "override_applied": False,
                     "reason": "consensus_not_strong_or_not_aligned",
-                    "assessment_score": score,
+                    "assessment_score": score, "market_regime": regime,
                 }
         except (TypeError, ValueError, OverflowError):
             direction_selection["reason"] = "invalid_direction_assessment"
