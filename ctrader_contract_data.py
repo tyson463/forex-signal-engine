@@ -20,7 +20,7 @@ def _normalise(name):
 
 @serialize_ctrader_connection
 def fetch_demo_symbol_contract(*, client_id, client_secret, access_token,
-                               account_id, symbol, timeout=20.0):
+                               account_id, symbol, timeout=20.0, authorized_accounts=None):
     """Return matched light/full contract metadata; read-only DEMO only."""
     wanted = _normalise(symbol)
     if wanted not in {_normalise(symbol) for symbol in WATCH_SYMBOLS}:
@@ -29,11 +29,13 @@ def fetch_demo_symbol_contract(*, client_id, client_secret, access_token,
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Contract metadata timeout must be between 0 and 60 seconds.")
-    authorised = discover_authorized_accounts(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, timeout=timeout,
-    )
-    accounts = authorised.get("accounts", [])
+    accounts = authorized_accounts
+    if accounts is None:
+        authorised = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
+        )
+        accounts = authorised.get("accounts", [])
     select_demo_account(accounts, account_id)
     account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
     reactor = _get_reactor()
