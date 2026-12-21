@@ -309,12 +309,23 @@ def _run_profit_manager_tick(x_start_key):
 
 
 @app.post("/ctrader/m1-shadow-scan", status_code=202)
-def ctrader_m1_shadow_scan(background_tasks: BackgroundTasks, x_start_key: str | None = Header(default=None)):
-    """Acknowledge quickly; run the long broker scan after the HTTP response."""
+def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
+    """Return immediately and detach the long M1 scan from the HTTP request lifecycle."""
     _require_start_key(x_start_key)
     if _M1_BACKGROUND_LOCK.locked():
         return {"mode": "DEMO", "status": "M1_SCAN_ALREADY_RUNNING", "accepted": False, "live_trading_enabled": False}
-    background_tasks.add_task(_run_m1_shadow_scan_background, x_start_key)
+    worker = threading.Thread(
+        target=_run_m1_shadow_scan_background,
+        args=(x_start_key,),
+        name="m1-shadow-scan",
+        daemon=True,
+    )
+    try:
+        worker.start()
+    except RuntimeError as exc:
+        logger.exception("M1_WORKER_SCAN stage=thread_start_failed")
+        raise HTTPException(status_code=503, detail="M1 scan worker could not be started.") from exc
+    logger.info("M1_WORKER_SCAN stage=thread_dispatched")
     return {"mode": "DEMO", "status": "M1_SCAN_ACCEPTED", "accepted": True, "live_trading_enabled": False}
 
 
