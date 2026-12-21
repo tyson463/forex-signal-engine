@@ -1,4 +1,7 @@
-from candle_candidate_engine import build_demo_candle_candidate
+import pytest
+
+from candle_candidate_engine import build_demo_candle_candidate, CandleCandidateError
+from demo_risk import DemoRiskError
 
 
 def _base(signal="BUY"):
@@ -94,3 +97,27 @@ def test_strong_single_candle_builds_stably_identified_demo_candidate(monkeypatc
     assert result["client_order_id"].startswith("FSE-")
     assert result["orders_submitted"] is False
     assert result["execution_enabled"] is False
+
+
+def test_reward_risk_rejection_includes_exact_candidate_geometry(monkeypatch):
+    monkeypatch.setattr(
+        "candle_candidate_engine.evaluate_candle_opportunity",
+        lambda **kwargs: {"signal": "SELL", "strategy_version": "single-candle-impulse-0.1"},
+    )
+    monkeypatch.setattr(
+        "candle_candidate_engine.size_verified_demo_trade",
+        lambda **kwargs: (_ for _ in ()).throw(
+            DemoRiskError("Risk checks rejected the setup: Reward-to-risk ratio is below the configured minimum.")
+        ),
+    )
+    candle, quote, contract, conversion, account = _base()
+    with pytest.raises(CandleCandidateError, match=r"observed_rr=.*required_rr=2\.0000") as error:
+        build_demo_candle_candidate(
+            symbol="EURUSD", candle=candle, atr=0.001,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=1_800_000_001,
+        )
+    assert "entry=" in str(error.value)
+    assert "stop=" in str(error.value)
+    assert "target=" in str(error.value)
