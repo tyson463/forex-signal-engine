@@ -1947,6 +1947,13 @@ def ctrader_execute_demo_candidate(
         raise HTTPException(status_code=503, detail="DEMO execution was blocked by a safety check.") from exc
 
 
+def _run_scheduled_m1_demo_scan(x_start_key):
+    """Run the primary M1 scanner with its guarded DEMO execution path armed."""
+    return _run_ctrader_candle_shadow_scan(
+        x_start_key, "M1", force_research_only=False,
+    )
+
+
 @app.post("/ctrader/scheduled-deep-scan")
 @app.post("/ctrader/profit-manager-tick")
 @app.post("/ctrader/autonomous-tick")
@@ -2192,15 +2199,11 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 "orders_submitted": False, "live_trading_enabled": False,
             }
 
-        # M1 cutover: run the candle scanner after profit protection. The
-        # scheduler path is deliberately research-only: no entry execution
-        # callback is armed, even if the standalone M1 route is configured for
-        # guarded DEMO execution. The hybrid candle+structure decision is also
-        # persisted separately by the scanner and can never reach execution.
+        # M1 cutover: after profit protection passes, the scheduled primary
+        # scanner may submit only through the existing guarded DEMO callback.
+        # The hybrid candle+structure decision remains research-only.
         if os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true":
-            m1_scan = _run_ctrader_candle_shadow_scan(
-                x_start_key, "M1", force_research_only=True,
-            )
+            m1_scan = _run_scheduled_m1_demo_scan(x_start_key)
             logger.info(
                 "Autonomous DEMO M1 shadow scan completed evaluated=%s signals=%s hybrid_evaluated=%s hybrid_signals=%s",
                 m1_scan.get("evaluated_symbols"), m1_scan.get("signals"),
