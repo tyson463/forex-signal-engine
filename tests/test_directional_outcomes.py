@@ -34,10 +34,14 @@ def test_records_both_executable_sides_even_when_engine_signal_is_wait():
     inserted = record_two_sided_observation(
         conn, account_id=7, symbol="eurusd", strategy_version="m1-v1",
         candle_timestamp=123456, bid=1.1000, ask=1.1002,
-        pip_size=0.0001, observed_at=now,
+        pip_size=0.0001, observed_at=now, engine_signal="BUY",
+        decision_context={"body_ratio": 0.8, "close_location": 0.9},
     )
     assert inserted == 2
     assert [call[1][5] for call in conn.calls] == ["BUY", "SELL"]
+    assert [call[1][11] for call in conn.calls] == ["BUY", "BUY"]
+    import json
+    assert json.loads(conn.calls[0][1][12]) == {"body_ratio": 0.8, "close_location": 0.9}
     assert [call[1][6] for call in conn.calls] == [1.1002, 1.1000]
     assert all("ON CONFLICT" in call[0] for call in conn.calls)
 

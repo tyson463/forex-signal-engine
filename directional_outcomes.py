@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from math import isfinite
+import json
 
 
 HORIZONS = (("5m", 300), ("15m", 900), ("1h", 3600), ("4h", 14400))
@@ -22,6 +23,8 @@ def ensure_directional_outcome_schema(conn):
             candle_timestamp BIGINT NOT NULL,
             observed_at TIMESTAMPTZ NOT NULL,
             side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+            engine_signal TEXT NOT NULL DEFAULT 'WAIT' CHECK (engine_signal IN ('BUY', 'SELL', 'WAIT')),
+            decision_context JSONB NOT NULL DEFAULT '{}'::jsonb,
             entry_price DOUBLE PRECISION NOT NULL,
             bid DOUBLE PRECISION NOT NULL,
             ask DOUBLE PRECISION NOT NULL,
@@ -42,6 +45,8 @@ def ensure_directional_outcome_schema(conn):
             UNIQUE (account_id, symbol, strategy_version, candle_timestamp, side)
         )
     """)
+    conn.execute("ALTER TABLE directional_outcome_observations ADD COLUMN IF NOT EXISTS engine_signal TEXT NOT NULL DEFAULT 'WAIT'")
+    conn.execute("ALTER TABLE directional_outcome_observations ADD COLUMN IF NOT EXISTS decision_context JSONB NOT NULL DEFAULT '{}'::jsonb")
     conn.execute("""
         CREATE INDEX IF NOT EXISTS directional_outcomes_pending_idx
         ON directional_outcome_observations (account_id, symbol, observed_at)
@@ -49,13 +54,16 @@ def ensure_directional_outcome_schema(conn):
 
 
 def record_two_sided_observation(conn, *, account_id, symbol, strategy_version,
-                                 candle_timestamp, bid, ask, pip_size, observed_at=None):
+                                 candle_timestamp, bid, ask, pip_size, observed_at=None,
+                                 engine_signal="WAIT", decision_context=None):
     """Record both sides regardless of the engine's chosen signal, including WAIT."""
     bid, ask, pip_size = float(bid), float(ask), float(pip_size)
     if (isinstance(account_id, bool) or int(account_id) <= 0
             or not symbol or not strategy_version
             or not isfinite(bid) or not isfinite(ask) or bid <= 0 or ask < bid
-            or not isfinite(pip_size) or pip_size <= 0):
+            or not isfinite(pip_size) or pip_size <= 0
+            or engine_signal not in {"BUY", "SELL", "WAIT"}
+            or (decision_context is not None and not isinstance(decision_context, dict))):
         raise ValueError("Valid account, symbol, strategy, bid/ask and pip size are required.")
     stamp = int(candle_timestamp)
     if stamp <= 0:
@@ -66,12 +74,14 @@ def record_two_sided_observation(conn, *, account_id, symbol, strategy_version,
         result = conn.execute("""
             INSERT INTO directional_outcome_observations (
                 account_id, symbol, strategy_version, candle_timestamp,
-                observed_at, side, entry_price, bid, ask, spread_price, pip_size
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                observed_at, side, entry_price, bid, ask, spread_price, pip_size,
+                engine_signal, decision_context
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (account_id, symbol, strategy_version, candle_timestamp, side)
             DO NOTHING
         """, (int(account_id), str(symbol).upper(), str(strategy_version),
-              stamp, now, side, entry, bid, ask, ask - bid, pip_size))
+              stamp, now, side, entry, bid, ask, ask - bid, pip_size,
+              engine_signal, json.dumps(decision_context or {}, default=str)))
         inserted += max(int(getattr(result, "rowcount", 0)), 0)
     return inserted
 

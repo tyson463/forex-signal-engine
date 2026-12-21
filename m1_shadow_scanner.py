@@ -275,6 +275,22 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                                 bid=float(q["bid"]), ask=float(q["ask"]),
                                 pip_size=PIP_SIZES[symbol],
                                 observed_at=datetime.fromtimestamp(evaluation_now, timezone.utc),
+                                engine_signal=decision.get("signal", "WAIT"),
+                                decision_context={
+                                    "candle": {
+                                        key: candle.get(key)
+                                        for key in ("open", "high", "low", "close", "timestamp")
+                                    },
+                                    **{
+                                        key: decision.get(key)
+                                        for key in (
+                                            "reason", "pre_cost_signal", "body_ratio",
+                                            "close_location", "range_to_atr", "atr_pips",
+                                            "spread_pips", "spread_to_atr", "cost_status",
+                                        )
+                                        if decision.get(key) is not None
+                                    },
+                                },
                             )
                     except Exception as exc:
                         errors.append({
