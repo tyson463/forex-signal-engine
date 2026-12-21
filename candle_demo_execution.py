@@ -18,7 +18,7 @@ from candle_shadow_evaluator import calculate_atr
 from ctrader_account_state import fetch_demo_account_state
 from ctrader_contract_data import fetch_demo_symbol_contract
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
-from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
+from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss, nairobi_daily_history_window
 from ctrader_spot_prices import fetch_demo_spot_prices
 from ctrader_expected_margin import (
     candidate_margin_volumes, select_margin_compatible_volume,
@@ -196,8 +196,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
     # history completes, preserving the original balance-version consistency
     # check across the risk-history read.
     now = datetime.now(timezone.utc)
-    utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    from_ms, to_ms = int(utc_start.timestamp() * 1000), int(now.timestamp() * 1000)
+    from_ms, to_ms = nairobi_daily_history_window(now)
     stage_started = time.perf_counter()
     before, contract, daily_history = _fetch_concurrently(
         lambda: fetch_demo_account_state(**common, account_id=account_id, authorized_accounts=authorized_accounts),
