@@ -124,6 +124,18 @@ def summarise_daily_loss(*, account_id, deals_response, cashflow_response,
     }
 
 
+def _resolve_daily_history_authorization(*, client_id, client_secret, access_token,
+                                         account_id, timeout, authorized_accounts=None):
+    """Keep fresh permission metadata even when reusing a verified account list."""
+    authorised = discover_authorized_accounts(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, timeout=timeout,
+    )
+    accounts = authorized_accounts if authorized_accounts is not None else authorised.get("accounts", [])
+    select_demo_account(accounts, account_id)
+    return accounts, authorised
+
+
 @serialize_ctrader_connection
 def fetch_demo_daily_history(*, client_id, client_secret, access_token, account_id,
                              from_timestamp, to_timestamp, timeout=20.0, authorized_accounts=None):
@@ -132,14 +144,11 @@ def fetch_demo_daily_history(*, client_id, client_secret, access_token, account_
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Daily history timeout must be between 0 and 60 seconds.")
-    accounts = authorized_accounts
-    if accounts is None:
-        authorised = discover_authorized_accounts(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, timeout=timeout,
-        )
-        accounts = authorised.get("accounts", [])
-    select_demo_account(accounts, account_id)
+    accounts, authorised = _resolve_daily_history_authorization(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, account_id=account_id,
+        timeout=timeout, authorized_accounts=authorized_accounts,
+    )
     account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
     reactor = _get_reactor()
     result = Future()
