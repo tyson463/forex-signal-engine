@@ -249,6 +249,16 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
 
 
+def _should_run_mtf_demo_fallback(m1_result, gate, unresolved_intents, *, enabled):
+    """Use the separately risk-gated MTF engine only when M1 found no entry."""
+    if not enabled or gate != "ALLOW_DEMO" or unresolved_intents != 0:
+        return False
+    try:
+        return int(m1_result.get("signals", -1)) == 0
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 def _profit_manager_scan_gate(result):
     """Only permit M1 DEMO entry execution after profit protection is healthy."""
     if not isinstance(result, dict):
@@ -377,6 +387,56 @@ def _run_m1_shadow_scan_job(x_start_key: str):
             result["profit_manager"] = manager_result
             result["profit_manager_gate"] = gate
             result["unresolved_order_intents"] = unresolved_intents
+
+            # M1 remains the primary entry strategy. If it produces no signal,
+            # allow one rotating MTF candidate through the existing full DEMO
+            # risk/preflight/ledger pipeline. Never use this fallback when the
+            # profit manager blocks, an order intent is unresolved, or M1 has
+            # already produced an entry signal.
+            mtf_fallback_result = None
+            mtf_fallback_enabled = (
+                os.getenv("ENABLE_MTF_DEMO_FALLBACK", "false").strip().lower() == "true"
+            )
+            if _should_run_mtf_demo_fallback(
+                result, gate, unresolved_intents, enabled=mtf_fallback_enabled,
+            ):
+                fallback_tick = int(datetime.now(timezone.utc).timestamp() // 60)
+                fallback_symbol = execution_symbol_for_tick(fallback_tick)
+                logger.info(
+                    "M1_WORKER_SCAN stage=mtf_fallback_start symbol=%s",
+                    fallback_symbol,
+                )
+                try:
+                    mtf_fallback_result = ctrader_execute_demo_candidate(
+                        account_id=int(manager_result["account_id"]),
+                        symbol=fallback_symbol,
+                        x_start_key=x_start_key,
+                    )
+                except HTTPException as exc:
+                    mtf_fallback_result = {
+                        "status": "BLOCKED", "symbol": fallback_symbol,
+                        "http_status": exc.status_code,
+                        "reason": str(exc.detail)[:240],
+                        "orders_submitted": False,
+                    }
+                except Exception as exc:
+                    logger.exception(
+                        "M1_WORKER_SCAN stage=mtf_fallback_failed symbol=%s",
+                        fallback_symbol,
+                    )
+                    mtf_fallback_result = {
+                        "status": "UNKNOWN", "symbol": fallback_symbol,
+                        "reason": type(exc).__name__,
+                        "orders_submitted": None,
+                        "retry_allowed": False,
+                    }
+                result["mtf_fallback"] = mtf_fallback_result
+                logger.info(
+                    "M1_WORKER_SCAN stage=mtf_fallback_complete symbol=%s status=%s submitted=%s",
+                    fallback_symbol, mtf_fallback_result.get("status"),
+                    mtf_fallback_result.get("orders_submitted"),
+                )
+
             actual_execution_enabled = bool(result.get("execution_enabled", False))
             result["entry_execution_gate"] = (
                 "BLOCK_UNRESOLVED_ORDER" if unresolved_intents > 0
@@ -389,9 +449,16 @@ def _run_m1_shadow_scan_job(x_start_key: str):
                 result["entry_execution_block_reason"] = "demo_entry_execution_disabled_by_environment_or_schedule"
             m1_orders_submitted = result.get("orders_submitted")
             manager_orders_submitted = manager_result.get("orders_submitted")
+            fallback_orders_submitted = (
+                mtf_fallback_result.get("orders_submitted", False)
+                if isinstance(mtf_fallback_result, dict) else False
+            )
+            order_submission_states = (
+                m1_orders_submitted, manager_orders_submitted, fallback_orders_submitted,
+            )
             result["orders_submitted"] = (
-                None if m1_orders_submitted is None or manager_orders_submitted is None
-                else bool(m1_orders_submitted or manager_orders_submitted)
+                None if any(value is None for value in order_submission_states)
+                else any(value is True for value in order_submission_states)
             )
             research_scans = {}
             logger.info("Higher-timeframe research scans due from database clock: %s", due_periods)
@@ -1268,7 +1335,8 @@ def ctrader_execute_demo_candidate(
 ):
     """Evaluate and, only when explicitly enabled, submit one idempotent DEMO candidate."""
     _require_start_key(x_start_key)
-    if os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true":
+    if (os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
+            and os.getenv("ENABLE_MTF_DEMO_FALLBACK", "false").strip().lower() != "true"):
         raise HTTPException(status_code=409, detail="Legacy MTF entries are disabled; the M1 candle engine is primary.")
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
         raise HTTPException(status_code=409, detail="Autonomous DEMO execution is disabled.")
