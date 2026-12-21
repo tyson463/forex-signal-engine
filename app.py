@@ -46,6 +46,7 @@ from shadow_scan_schedule import due_research_timeframes
 from candle_demo_execution import execute_completed_candle
 from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid, managed_position_snapshot
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
+from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
 
 logger = logging.getLogger(__name__)
@@ -1770,6 +1771,28 @@ def ctrader_demo_candidate(
                 bid=quote_row["bid"], ask=quote_row["ask"],
                 observed_at=candidate_now,
                 pip_position=int(contract_response["contract"]["pip_position"]),
+            )
+        # Record paired MTF BUY/SELL forward outcomes independently of
+        # candidate eligibility. A journal failure must never block this
+        # read-only candidate or its separately guarded DEMO execution path.
+        try:
+            with _connect() as journal_conn:
+                mtf_journal = record_mtf_candidate_observation(
+                    journal_conn, account_id=account_id, symbol=symbol,
+                    candidate=candidate,
+                    features_by_timeframe=feature_sets,
+                    bid=quote_row["bid"], ask=quote_row["ask"],
+                    pip_position=int(contract_response["contract"]["pip_position"]),
+                    observed_at=candidate_now,
+                )
+            logger.info(
+                "MTF_DIRECTIONAL_JOURNAL symbol=%s inserted=%s signal=%s timestamp=%s",
+                symbol, mtf_journal.get("inserted"), mtf_journal.get("engine_signal"),
+                mtf_journal.get("candle_timestamp"),
+            )
+        except Exception:
+            logger.exception(
+                "MTF directional outcome capture failed; candidate evaluation remains unchanged."
             )
         return {
             "mode": "DEMO",
