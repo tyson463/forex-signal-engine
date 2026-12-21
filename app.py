@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code, refresh_access_token
@@ -765,12 +765,25 @@ def _reconcile_before_profit_manager_gate(manager_result):
 
 
 @app.post("/ctrader/m1-shadow-scan", status_code=202)
-def ctrader_m1_shadow_scan(background_tasks: BackgroundTasks, x_start_key: str | None = Header(default=None)):
-    """Acknowledge quickly; run the long broker scan after the HTTP response."""
+def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
+    """Return immediately and detach the long broker scan from the HTTP request lifecycle."""
     _require_start_key(x_start_key)
-    # Always schedule the profit manager, even while an earlier market scan is
-    # still running. The worker serializes profit ticks separately from M1 scans.
-    background_tasks.add_task(_run_m1_shadow_scan_background, x_start_key)
+    # FastAPI BackgroundTasks run inside the response-serving process lifecycle.
+    # Dispatch a daemon worker explicitly so a short-lived proxy/request cannot
+    # interrupt broker I/O after the 202 acknowledgement. The worker's own
+    # locks still serialize profit protection and the full M1 scan independently.
+    worker = threading.Thread(
+        target=_run_m1_shadow_scan_background,
+        args=(x_start_key,),
+        name="m1-shadow-scan",
+        daemon=True,
+    )
+    try:
+        worker.start()
+    except RuntimeError as exc:
+        logger.exception("M1_WORKER_SCAN stage=thread_start_failed")
+        raise HTTPException(status_code=503, detail="M1 scan worker could not be started.") from exc
+    logger.info("M1_WORKER_SCAN stage=thread_dispatched")
     return {
         "mode": "DEMO", "status": "M1_SCAN_ACCEPTED", "accepted": True,
         "profit_manager_scheduled": True, "live_trading_enabled": False,
