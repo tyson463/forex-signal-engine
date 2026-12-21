@@ -22,6 +22,7 @@ class CandleCandidateError(ValueError):
 def build_demo_candle_candidate(
     *, symbol, candle, atr, quote_snapshot, contract_response,
     conversion_snapshot, account_state, now_timestamp=None, risk_pct=0.5,
+    direction_assessment=None, assessment_candle_timestamp=None,
 ):
     """Return a fully sized, not-submitted DEMO candidate from one M1 candle."""
     wanted = "".join(ch for ch in str(symbol).upper() if ch.isalpha())
@@ -85,6 +86,62 @@ def build_demo_candle_candidate(
         }
 
     side = signal["signal"]
+    direction_selection = {
+        "impulse_side": side, "selected_side": side,
+        "override_applied": False, "reason": "impulse_only_no_fresh_consensus",
+    }
+    # A same-candle, high-conviction consensus may correct the impulse direction.
+    # This changes side, not candidate eligibility, so it does not suppress trade count.
+    assessment_matches_candle = False
+    try:
+        assessment_matches_candle = (
+            isinstance(direction_assessment, dict)
+            and assessment_candle_timestamp is not None
+            and float(assessment_candle_timestamp) == float(candle["timestamp"])
+        )
+    except (TypeError, ValueError, OverflowError):
+        assessment_matches_candle = False
+    if assessment_matches_candle:
+        try:
+            preferred = str(direction_assessment.get("preferred_side", "")).upper()
+            score = float(direction_assessment.get("score"))
+            components = direction_assessment.get("components") or {}
+            structure = str(direction_assessment.get("structure", "")).upper()
+            regime = str(direction_assessment.get("market_regime", "")).upper()
+            ema = float(components.get("ema_trend"))
+            momentum = float(components.get("short_momentum"))
+            market_structure = float(components.get("market_structure"))
+            aligned = (
+                preferred == "BUY" and structure == "BULLISH"
+                and regime == "TRENDING_UP"
+                and ema > 0 and momentum > 0 and market_structure > 0
+            ) or (
+                preferred == "SELL" and structure == "BEARISH"
+                and regime == "TRENDING_DOWN"
+                and ema < 0 and momentum < 0 and market_structure < 0
+            )
+            if (direction_assessment.get("status") == "ASSESSED"
+                    and preferred in {"BUY", "SELL"} and score >= 65
+                    and aligned and preferred != side):
+                side = preferred
+                direction_selection = {
+                    "impulse_side": signal["signal"], "selected_side": side,
+                    "override_applied": True,
+                    "reason": "same_candle_high_conviction_trend_momentum_structure_consensus",
+                    "assessment_score": score, "structure": structure,
+                    "market_regime": regime,
+                    "ema_trend": ema, "short_momentum": momentum,
+                    "market_structure": market_structure,
+                }
+            else:
+                direction_selection = {
+                    "impulse_side": signal["signal"], "selected_side": side,
+                    "override_applied": False,
+                    "reason": "consensus_not_strong_or_not_aligned",
+                    "assessment_score": score, "market_regime": regime,
+                }
+        except (TypeError, ValueError, OverflowError):
+            direction_selection["reason"] = "invalid_direction_assessment"
     entry = ask if side == "BUY" else bid
     atr_value = float(atr)
     if not isfinite(atr_value) or atr_value <= 0:
@@ -148,6 +205,7 @@ def build_demo_candle_candidate(
             account_id=int(account_state["account_id"]), signal_key=signal_key,
         ),
         "strategy_version": STRATEGY_VERSION,
+        "direction_selection": direction_selection,
         "candle_timestamp": int(stamp),
         "quote_age_seconds": max(bid_age, ask_age),
         "orders_submitted": False, "execution_enabled": False,

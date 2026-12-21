@@ -8,7 +8,7 @@ from __future__ import annotations
 from math import isfinite
 
 
-STRATEGY_VERSION = "single-candle-impulse-0.1"
+STRATEGY_VERSION = "single-candle-direction-consensus-0.2"
 
 
 def _finite_positive(value, label):
