@@ -188,7 +188,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
             }
         margin_choice = select_margin_compatible_volume(
             margins=margin_snapshot["margins"], side=candidate["side"],
-            free_margin=float(free_margin), reserve_fraction=0.25,
+            free_margin=float(free_margin), reserve_fraction=0.50,
         )
         if margin_choice is None:
             return {
@@ -198,6 +198,8 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
                 "free_margin": float(free_margin),
             }
         selected_volume = int(margin_choice["volume"])
+        candidate["expected_margin"] = float(margin_choice["required_margin"])
+        candidate["margin_reserve_fraction"] = 0.50
         if selected_volume > original_volume:
             raise CandleExecutionPipelineError("Broker margin selector exceeded the stop-loss-sized volume.")
         scale = selected_volume / original_volume
