@@ -13,6 +13,7 @@ from math import isfinite
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from config import DEFAULT_RISK_LIMITS
 from candle_candidate_engine import build_demo_candle_candidate
 from candle_shadow_evaluator import calculate_atr
 from ctrader_account_state import fetch_demo_account_state
@@ -34,6 +35,19 @@ from order_ledger import (
 )
 
 logger = logging.getLogger("candle-demo-execution")
+
+
+def _log_daily_risk_snapshot(symbol, daily):
+    """Log the verified daily-loss components behind each execution gate."""
+    logger.info(
+        "CANDLE_DAILY_RISK symbol=%s status=%s daily_loss_pct=%.6f "
+        "limit_pct=%.6f daily_pnl=%.2f day_start_balance=%.2f "
+        "realized_pnl=%.2f unrealized_pnl=%.2f cashflow_adjustment=%.2f",
+        symbol, daily["daily_loss_status"], float(daily["daily_loss_pct"]),
+        DEFAULT_RISK_LIMITS.max_daily_loss_pct, float(daily["daily_pnl"]),
+        float(daily["day_start_balance"]), float(daily["realized_pnl"]),
+        float(daily["unrealized_pnl"]), float(daily["cashflow_adjustment"]),
+    )
 
 
 class CandleExecutionPipelineError(RuntimeError):
@@ -276,6 +290,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
         },
         from_timestamp=from_ms, to_timestamp=to_ms,
     )
+    _log_daily_risk_snapshot(symbol, daily)
     verified_account = {
         **after, **daily,
         "token_trade_permission_confirmed": daily_history.get("trade_permission_confirmed"),

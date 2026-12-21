@@ -139,3 +139,29 @@ def test_fresh_refresh_uses_newest_candle_when_original_trigger_is_too_old():
     assert candle["timestamp"] == rows[-1]["timestamp"]
     assert age == 40
     assert atr > 0
+
+
+
+def test_daily_risk_snapshot_logs_verified_breakdown(caplog):
+    import logging
+    from candle_demo_execution import _log_daily_risk_snapshot
+
+    daily = {
+        "daily_loss_status": "VERIFIED",
+        "daily_loss_pct": 1.6,
+        "daily_pnl": -16.0,
+        "day_start_balance": 1000.0,
+        "realized_pnl": -12.0,
+        "unrealized_pnl": -4.0,
+        "cashflow_adjustment": 0.0,
+    }
+    with caplog.at_level(logging.INFO, logger="candle-demo-execution"):
+        _log_daily_risk_snapshot("EURUSD", daily)
+
+    message = caplog.text
+    assert "CANDLE_DAILY_RISK" in message
+    assert "symbol=EURUSD" in message
+    assert "daily_loss_pct=1.600000" in message
+    assert "limit_pct=1.500000" in message
+    assert "realized_pnl=-12.00" in message
+    assert "unrealized_pnl=-4.00" in message
