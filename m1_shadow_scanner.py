@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from candle_shadow_evaluator import CandleShadowEvaluator
 from candle_structure_confirmation import evaluate_candle_with_structure
 from config import EXECUTION_SYMBOLS
+from directional_assessment import assess_direction
 from directional_outcomes import (
     ensure_directional_outcome_schema,
     record_two_sided_observation,
@@ -250,7 +251,20 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 "execution_path_armed": execute_signal is not None,
             })
             directional_outcomes_recorded = 0
+            direction_assessment = None
             if candle_period == "M1":
+                # Keep the existing candle impulse as the execution signal for now.
+                # This independent trend/structure/momentum assessment is research-only;
+                # it is recorded beside two-sided outcomes for forward validation.
+                try:
+                    direction_assessment = assess_direction(candles)
+                    decision["direction_assessment"] = direction_assessment
+                except (TypeError, ValueError, KeyError) as exc:
+                    errors.append({
+                        "symbol": symbol,
+                        "error": "direction_assessment_" + type(exc).__name__,
+                        "reason": str(exc)[:180],
+                    })
                 # The research journal is deliberately independent of the selected
                 # signal: every fresh completed candle records BUY and SELL markouts,
                 # including WAIT decisions. Research failures never gate execution.
@@ -281,6 +295,7 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                                         key: candle.get(key)
                                         for key in ("open", "high", "low", "close", "timestamp")
                                     },
+                                    **({"direction_assessment": direction_assessment} if direction_assessment else {}),
                                     **{
                                         key: decision.get(key)
                                         for key in (
