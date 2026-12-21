@@ -21,6 +21,7 @@ from ctrader_market_data import fetch_demo_symbols
 from ctrader_spot_prices import fetch_demo_spot_prices
 from ctrader_account_state import fetch_demo_account_state
 from ctrader_order_history import fetch_demo_order_history
+from deal_pnl import aggregate_position_deal_pnl
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_contract_data import fetch_demo_symbol_contract
@@ -323,7 +324,8 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                            position_id, result_json, created_at
                     FROM demo_order_intents
                     WHERE account_id = %s
-                      AND state IN ('SENT','ACCEPTED','FILLED_UNVERIFIED','PARTIAL','UNKNOWN','PROTECTED')
+                      AND state IN ('SENT','ACCEPTED','FILLED_UNVERIFIED','PARTIAL','UNKNOWN','PROTECTED','CLOSED')
+                      AND (state <> 'CLOSED' OR result_json->>'realized_pnl_status' IS DISTINCT FROM 'COMPLETE')
                     ORDER BY created_at ASC
                 """, (account_id,)).fetchall()
             if not intents:
@@ -384,7 +386,7 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
             deals_history = fetch_demo_daily_history(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, account_id=account_id,
-                from_timestamp=int(utc_start.timestamp() * 1000),
+                from_timestamp=int(history_start * 1000),
                 to_timestamp=to_ms,
             )
             orders_by_client = {
@@ -393,8 +395,15 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                 if str(getattr(order, "clientOrderId", "") or "")
             }
             closed_volume_by_position = {}
-            if not bool(getattr(deals_history.get("deals"), "hasMore", False)):
-                for deal in getattr(deals_history.get("deals"), "deal", []):
+            deal_pnl_by_position = {}
+            broker_deals = deals_history.get("deals")
+            if not bool(getattr(broker_deals, "hasMore", False)):
+                deal_rows = list(getattr(broker_deals, "deal", []))
+                try:
+                    deal_pnl_by_position = aggregate_position_deal_pnl(deal_rows)
+                except (TypeError, ValueError):
+                    logger.exception("DEMO reconciliation could not aggregate complete deal PnL")
+                for deal in deal_rows:
                     try:
                         if deal.HasField("closePositionDetail"):
                             detail = deal.closePositionDetail
@@ -539,9 +548,43 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                         target = "CLOSED"
                         details["broker_close_deal_confirmed"] = True
                         details["broker_confirmed_closed_volume"] = closed_volume_by_position[position_id]
-                if (target is None
-                        or (target == current_state and target != "UNKNOWN")
+                if target == "CLOSED" and position_id:
+                    pnl = deal_pnl_by_position.get(int(position_id))
+                    expected_closed_volume = executed_volume or requested_volume or 1
+                    if (created_at.timestamp() >= history_start
+                            and isinstance(pnl, dict) and pnl.get("status") == "COMPLETE"
+                            and int(pnl.get("closed_volume", 0) or 0) >= expected_closed_volume
+                            and closed_volume_by_position.get(int(position_id), 0) >= expected_closed_volume):
+                        details.update({
+                            "status": "CLOSED",
+                            "realized_pnl_status": "COMPLETE",
+                            "realized_pnl_account_currency": pnl["net_profit"],
+                            "realized_gross_profit_account_currency": pnl["gross_profit"],
+                            "realized_swap_account_currency": pnl["swap"],
+                            "realized_commission_account_currency": pnl["commission"],
+                            "realized_pnl_conversion_fee_account_currency": pnl["pnl_conversion_fee"],
+                            "realized_pnl_deal_ids": pnl["deal_ids"],
+                            "realized_pnl_recorded_at": now.isoformat(),
+                        })
+                    else:
+                        details["realized_pnl_status"] = "INCOMPLETE"
+                already_terminal = target == current_state and target != "UNKNOWN"
+                pnl_backfill_needed = (
+                    current_state == "CLOSED" and target == "CLOSED"
+                    and details.get("realized_pnl_status") == "COMPLETE"
+                    and (not isinstance(old_details, dict)
+                         or old_details.get("realized_pnl_status") != "COMPLETE")
+                )
+                if (target is None or (already_terminal and not pnl_backfill_needed)
                         or (current_state == "PROTECTED" and target == "FILLED_UNVERIFIED")):
+                    continue
+                if current_state == "CLOSED" and target == "CLOSED" and pnl_backfill_needed:
+                    with _connect() as conn:
+                        merge_order_intent_reconciliation(
+                            conn, account_id=account_id,
+                            client_order_id=client_order_id, details=details,
+                        )
+                    updated += 1
                     continue
                 if target == current_state == "UNKNOWN":
                     with _connect() as conn:
