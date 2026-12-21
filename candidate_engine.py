@@ -9,6 +9,7 @@ from config import DEFAULT_RISK_LIMITS, EXECUTION_SYMBOLS, GOLD_SYMBOL
 from demo_risk import DemoRiskError, size_verified_demo_trade
 from multi_timeframe import score_multi_timeframe_setup
 from strategy_lab import evaluate_strategy_set
+from directional_intelligence import evaluate_directional_intelligence
 from order_ledger import make_signal_key, make_client_order_id
 
 
@@ -86,6 +87,13 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         features_by_timeframe, spread_price=bid_ask_spread,
     )
     strategy_signal = strategy_research.get("selected_signal")
+    # Compare BUY and SELL evidence independently for every MTF candidate.
+    # This is diagnostics only: it never filters or reverses the live candidate.
+    h4_reference_direction = "BUY" if features_by_timeframe["H4"]["ema50"] > features_by_timeframe["H4"]["ema200"] else "SELL" if features_by_timeframe["H4"]["ema50"] < features_by_timeframe["H4"]["ema200"] else "BUY"
+    direction_reference = analysis["direction"] if analysis["direction"] in {"BUY", "SELL"} else strategy_signal if strategy_signal in {"BUY", "SELL"} else h4_reference_direction
+    directional_intelligence = evaluate_directional_intelligence(
+        features_by_timeframe, current_signal=direction_reference,
+    )
 
     # A confirmed breakout is an independent setup, not a trend-continuation
     # setup. Previously it was evaluated here, then silently discarded whenever
@@ -130,6 +138,7 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
             "score": analysis["score"], "classification": analysis["classification"],
             "reasons": analysis["reasons"],
             "strategy_research": strategy_research,
+            "directional_intelligence": directional_intelligence,
             "strategy_gate": {
                 "required_direction": analysis["direction"],
                 "selected_direction": execution_strategy_signal,
@@ -216,5 +225,6 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         "spread_to_atr": spread_to_atr,
         "reasons": analysis["reasons"],
         "strategy_research": strategy_research,
+        "directional_intelligence": directional_intelligence,
         "orders_submitted": False,
     }
