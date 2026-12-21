@@ -49,6 +49,7 @@ from daily_profit_objective import evaluate_daily_profit_objective
 
 logger = logging.getLogger(__name__)
 _M1_BACKGROUND_LOCK = threading.Lock()
+_PROFIT_MANAGER_LOCK = threading.Lock()
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
 @app.on_event("startup")
@@ -689,38 +690,56 @@ def _reconcile_before_profit_manager_gate(manager_result):
 def ctrader_m1_shadow_scan(background_tasks: BackgroundTasks, x_start_key: str | None = Header(default=None)):
     """Acknowledge quickly; run the long broker scan after the HTTP response."""
     _require_start_key(x_start_key)
-    if _M1_BACKGROUND_LOCK.locked():
-        return {"mode": "DEMO", "status": "M1_SCAN_ALREADY_RUNNING", "accepted": False, "live_trading_enabled": False}
+    # Always schedule the profit manager, even while an earlier market scan is
+    # still running. The worker serializes profit ticks separately from M1 scans.
     background_tasks.add_task(_run_m1_shadow_scan_background, x_start_key)
-    return {"mode": "DEMO", "status": "M1_SCAN_ACCEPTED", "accepted": True, "live_trading_enabled": False}
+    return {
+        "mode": "DEMO", "status": "M1_SCAN_ACCEPTED", "accepted": True,
+        "profit_manager_scheduled": True, "live_trading_enabled": False,
+    }
 
 
 def _run_m1_shadow_scan_background(x_start_key: str) -> None:
-    """Serialize background scans in this single-instance Render service."""
-    if not _M1_BACKGROUND_LOCK.acquire(blocking=False):
-        logger.info("M1_WORKER_SCAN stage=background_skipped reason=already_running")
+    """Run profit protection independently; serialize only the market scan."""
+    if not _PROFIT_MANAGER_LOCK.acquire(blocking=False):
+        logger.info("M1_WORKER_SCAN stage=profit_manager_skipped reason=already_running")
         return
     try:
-        _run_m1_shadow_scan_job(x_start_key)
+        logger.info("M1_WORKER_SCAN stage=profit_manager_start")
+        manager_result = _run_profit_manager_tick(x_start_key)
+        reconciliation_result = _reconcile_before_profit_manager_gate(manager_result)
+    except Exception:
+        logger.exception("M1_WORKER_SCAN stage=profit_manager_failed; market scan skipped")
+        return
+    finally:
+        _PROFIT_MANAGER_LOCK.release()
+
+    # A slow seven-symbol scan must never prevent the next scheduled profit
+    # check. If one is already active, this tick has still completed protection.
+    if not _M1_BACKGROUND_LOCK.acquire(blocking=False):
+        logger.info(
+            "M1_WORKER_SCAN stage=scan_skipped reason=already_running "
+            "profit_manager_completed=true"
+        )
+        return
+    try:
+        _run_m1_shadow_scan_job(
+            x_start_key,
+            manager_result=manager_result,
+            reconciliation_result=reconciliation_result,
+        )
     except Exception:
         logger.exception("M1_WORKER_SCAN stage=background_failed")
     finally:
         _M1_BACKGROUND_LOCK.release()
 
 
-def _run_m1_shadow_scan_job(x_start_key: str):
-    """Run profit protection first, then M1 and scheduled M5/M15 research scans."""
+def _run_m1_shadow_scan_job(
+    x_start_key: str, *, manager_result: dict, reconciliation_result: dict,
+):
+    """Run M1 and scheduled M5/M15 research scans after profit protection."""
     _require_start_key(x_start_key)
     logger.info("M1_WORKER_SCAN stage=request_authenticated")
-    # The Cloudflare minute trigger calls this endpoint directly. Reuse the
-    # same profit manager as /autonomous-tick so a protected exit is evaluated
-    # before any new M1 DEMO entry can be considered.
-    logger.info("M1_WORKER_SCAN stage=profit_manager_start")
-    manager_result = _run_profit_manager_tick(x_start_key)
-    # Broker order-history reconciliation is read-only and must run even when
-    # profit protection blocks new entries; otherwise UNKNOWN intents can
-    # remain unresolved indefinitely behind the entry gate.
-    reconciliation_result = _reconcile_before_profit_manager_gate(manager_result)
     gate = _profit_manager_scan_gate(manager_result)
     logger.info("M1_WORKER_SCAN stage=profit_manager_complete gate=%s status=%s", gate, manager_result.get("status") if isinstance(manager_result, dict) else "INVALID_RESULT")
     if gate == "BLOCK":
