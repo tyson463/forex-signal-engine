@@ -40,7 +40,7 @@ from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, exec
 from m1_shadow_scanner import run_m1_shadow_scan
 from shadow_scan_schedule import due_research_timeframes
 from candle_demo_execution import execute_completed_candle
-from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
+from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid, managed_position_snapshot
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from daily_profit_objective import evaluate_daily_profit_objective
 
@@ -1625,6 +1625,9 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 or account_snapshot.get("account_id") != account_id
                 or not account_snapshot.get("trading_permission_confirmed")):
             raise HTTPException(status_code=403, detail="Profit manager requires a verified DEMO account snapshot.")
+        # Exit decisions must be restricted to positions carrying our exact
+        # broker label; manual/third-party positions remain outside this manager.
+        manager_snapshot = managed_position_snapshot(account_snapshot)
         manager_now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         with _connect() as conn:
             conn.execute("""
@@ -1645,7 +1648,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     PRIMARY KEY (account_id, position_id)
                 )
             """)
-            for position in account_snapshot.get("open_positions", []):
+            for position in manager_snapshot.get("open_positions", []):
                 if position.get("net_unrealized_pnl") is None:
                     raise HTTPException(status_code=503, detail="Individual position PnL is unavailable.")
                 conn.execute("""
@@ -1684,15 +1687,15 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
         for position_id in pnl_history:
             pnl_history[position_id].reverse()
         peak_pnl = {int(position_id): float(value) for position_id, value in peak_rows}
-        decision = choose_weaker_position(account_snapshot, pnl_history, manager_now_ms, peak_pnl)
+        decision = choose_weaker_position(manager_snapshot, pnl_history, manager_now_ms, peak_pnl)
         logger.info(
             "DEMO profit manager decision action=%s reason=%s trigger=%s positions=%s combined_pnl=%.4f",
             decision.get("action"), decision.get("reason"), decision.get("exit_trigger"),
-            account_snapshot.get("open_positions_count"),
-            float(account_snapshot.get("net_unrealized_pnl", 0.0)),
+            manager_snapshot.get("open_positions_count"),
+            float(manager_snapshot.get("net_unrealized_pnl", 0.0)),
         )
         if decision.get("action") == "CLOSE_WEAKER":
-            by_id = {int(p["position_id"]): p for p in account_snapshot["open_positions"]}
+            by_id = {int(p["position_id"]): p for p in manager_snapshot["open_positions"]}
             target = by_id.get(int(decision["position_id"]))
             keeper = by_id.get(int(decision["keep_position_id"])) if decision.get("keep_position_id") is not None else None
             if (not target or (decision.get("keep_position_id") is not None and not keeper)
@@ -1709,10 +1712,11 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, account_id=account_id,
             )
-            fresh_by_id = {int(p["position_id"]): p for p in fresh.get("open_positions", [])}
+            fresh_manager_snapshot = managed_position_snapshot(fresh)
+            fresh_by_id = {int(p["position_id"]): p for p in fresh_manager_snapshot["open_positions"]}
             fresh_target = fresh_by_id.get(int(decision["position_id"]))
             fresh_keeper = fresh_by_id.get(int(decision["keep_position_id"])) if decision.get("keep_position_id") is not None else None
-            combined = float(fresh.get("net_unrealized_pnl", 0))
+            combined = float(fresh_manager_snapshot.get("net_unrealized_pnl", 0))
             fresh_target_pnl = float((fresh_target or {}).get("net_unrealized_pnl", 0))
             profit_gate_failed = not fresh_exit_still_valid(
                 decision,
@@ -1806,7 +1810,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             return {
                 "mode": "DEMO", "status": "PROFIT_MANAGER_MONITORED",
                 "account_id": account_id,
-                "open_positions_count": account_snapshot.get("open_positions_count"),
+                "open_positions_count": manager_snapshot.get("open_positions_count"),
                 "profit_manager": decision,
                 "orders_submitted": False, "live_trading_enabled": False,
             }
@@ -1831,7 +1835,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 "entry_engine": "single-candle-m1",
                 "legacy_mtf_entries_enabled": False,
                 "account_id": account_id,
-                "open_positions_count": account_snapshot.get("open_positions_count"),
+                "open_positions_count": manager_snapshot.get("open_positions_count"),
                 "profit_manager": decision,
                 "m1_shadow_scan": m1_scan,
                 "orders_submitted": False, "live_trading_enabled": False,

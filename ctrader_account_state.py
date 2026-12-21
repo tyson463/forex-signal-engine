@@ -94,6 +94,7 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
                 "position_id": int(position.positionId),
                 "symbol_id": int(trade.symbolId),
                 "side": "BUY" if int(trade.tradeSide) == 1 else "SELL",
+                "label": str(getattr(trade, "label", "") or "")[:80],
                 "volume_units": int(trade.volume) / 100,
                 "volume_protocol_units": int(trade.volume),
                 "entry_price": float(position.price) if position.HasField("price") else None,
