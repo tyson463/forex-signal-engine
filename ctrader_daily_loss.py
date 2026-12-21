@@ -126,17 +126,19 @@ def summarise_daily_loss(*, account_id, deals_response, cashflow_response,
 
 @serialize_ctrader_connection
 def fetch_demo_daily_history(*, client_id, client_secret, access_token, account_id,
-                             from_timestamp, to_timestamp, timeout=20.0):
+                             from_timestamp, to_timestamp, timeout=20.0, authorized_accounts=None):
     """Fetch UTC-day deals and cashflows from cTrader DEMO; never sends trade requests."""
     if not all((client_id, client_secret, access_token)):
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Daily history timeout must be between 0 and 60 seconds.")
-    authorised = discover_authorized_accounts(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, timeout=timeout,
-    )
-    accounts = authorised.get("accounts", [])
+    accounts = authorized_accounts
+    if accounts is None:
+        authorised = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
+        )
+        accounts = authorised.get("accounts", [])
     select_demo_account(accounts, account_id)
     account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
     reactor = _get_reactor()
