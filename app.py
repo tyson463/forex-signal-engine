@@ -712,8 +712,38 @@ def _run_profit_manager_tick(x_start_key):
 
 
 def _reconcile_before_profit_manager_gate(manager_result):
-    """Reconcile ambiguous entry intents even when the profit manager blocks new entries."""
+    """Reconcile broker intents independently of entry/exit manager enablement."""
     account_id = manager_result.get("account_id") if isinstance(manager_result, dict) else None
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        # A disabled profit manager deliberately returns no account ID. Recover
+        # the sole account already recorded by the DEMO order ledger; the
+        # reconciliation routine still re-verifies its DEMO classification
+        # against cTrader before reading broker history.
+        try:
+            with _connect() as conn:
+                rows = conn.execute("""
+                    SELECT DISTINCT account_id
+                    FROM demo_order_intents
+                    WHERE state IN ('SENT','ACCEPTED','FILLED_UNVERIFIED','PARTIAL','UNKNOWN','PROTECTED')
+                       OR (state = 'CLOSED'
+                           AND result_json->>'realized_pnl_status' IS DISTINCT FROM 'COMPLETE')
+                    ORDER BY account_id
+                """).fetchall()
+            account_ids = sorted({
+                int(row[0]) for row in rows
+                if row and not isinstance(row[0], bool) and int(row[0]) > 0
+            })
+        except Exception:
+            logger.exception("M1_WORKER_SCAN stage=order_reconciliation_account_lookup_failed")
+            return {"status": "ERROR", "reason": "account_lookup_failed", "updated": 0}
+        if len(account_ids) != 1:
+            return {
+                "status": "SKIPPED",
+                "reason": "verified_demo_account_id_missing_or_ambiguous",
+                "updated": 0,
+            }
+        account_id = account_ids[0]
+
     try:
         result = _run_periodic_demo_order_reconciliation(account_id)
     except Exception:
