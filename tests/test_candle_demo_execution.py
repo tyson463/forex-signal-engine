@@ -108,3 +108,34 @@ def test_fresh_m1_context_fails_closed_when_latest_completed_bar_is_stale():
         _fresh_completed_m1_context(
             {"candles": rows}, now_timestamp=now + 91,
         )
+
+
+def test_fresh_refresh_preserves_original_trigger_candle_when_still_fresh():
+    from candle_demo_execution import _fresh_completed_m1_context
+
+    rows, now = _fresh_history_fixture()
+    original_stamp = rows[-2]["timestamp"]
+    candle, atr, age = _fresh_completed_m1_context(
+        {"candles": rows}, now_timestamp=now,
+        preferred_candle_timestamp=original_stamp,
+    )
+
+    assert candle["timestamp"] == original_stamp
+    assert age == 70
+    assert atr > 0
+
+
+def test_fresh_refresh_uses_newest_candle_when_original_trigger_is_too_old():
+    from candle_demo_execution import _fresh_completed_m1_context
+
+    rows, now = _fresh_history_fixture()
+    now += 30
+    original_stamp = rows[-2]["timestamp"]
+    candle, atr, age = _fresh_completed_m1_context(
+        {"candles": rows}, now_timestamp=now,
+        preferred_candle_timestamp=original_stamp,
+    )
+
+    assert candle["timestamp"] == rows[-1]["timestamp"]
+    assert age == 40
+    assert atr > 0
