@@ -145,3 +145,30 @@ def test_daily_loss_fails_closed_for_active_or_unknown_bonus_balances():
             money_digits=2, bonus_balances=None,
             from_timestamp=1000, to_timestamp=2000,
         )
+
+
+
+def test_daily_history_reuses_account_list_but_refreshes_permission_metadata(monkeypatch):
+    import ctrader_daily_loss
+
+    accounts = [{"ctidTraderAccountId": 99, "isLive": False,
+                 "classification_confirmed": True}]
+    permission = {"accounts": [{"ctidTraderAccountId": 99}],
+                  "permission_scope": "trading",
+                  "trade_permission_confirmed": True}
+    calls = []
+
+    def discover(**kwargs):
+        calls.append(kwargs)
+        return permission
+
+    monkeypatch.setattr(ctrader_daily_loss, "discover_authorized_accounts", discover)
+    monkeypatch.setattr(ctrader_daily_loss, "select_demo_account", lambda values, account_id: values)
+    resolved_accounts, authorization = ctrader_daily_loss._resolve_daily_history_authorization(
+        client_id="client", client_secret="secret", access_token="token",
+        account_id=99, timeout=20, authorized_accounts=accounts,
+    )
+    assert resolved_accounts is accounts
+    assert authorization["permission_scope"] == "trading"
+    assert authorization["trade_permission_confirmed"] is True
+    assert len(calls) == 1
