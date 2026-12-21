@@ -1,4 +1,5 @@
 from directional_assessment import assess_direction
+import math
 import pytest
 
 
@@ -28,21 +29,38 @@ def test_insufficient_history_is_neutral_and_non_executable():
     assert result["research_only"] is True
 
 
-def test_persistent_uptrend_produces_bullish_evidence():
+def test_persistent_uptrend_produces_bullish_evidence_and_trend_regime():
     rows = candles_from_closes([1.1 + i * 0.0001 for i in range(100)])
     result = assess_direction(rows)
     assert result["preferred_side"] == "BUY"
     assert result["components"]["ema_trend"] > 0
     assert result["components"]["market_structure"] == 25.0
+    assert result["adx14"] is not None and result["adx14"] >= 25
+    assert result["market_regime"] == "TRENDING_UP"
     assert result["execution_enabled"] is False
 
 
-def test_persistent_downtrend_produces_bearish_evidence():
+def test_persistent_downtrend_produces_bearish_evidence_and_trend_regime():
     rows = candles_from_closes([1.11 - i * 0.0001 for i in range(100)])
     result = assess_direction(rows)
     assert result["preferred_side"] == "SELL"
     assert result["components"]["ema_trend"] < 0
     assert result["components"]["market_structure"] == -25.0
+    assert result["market_regime"] == "TRENDING_DOWN"
+
+
+def test_sideways_market_is_classified_as_range():
+    closes = [1.1 + 0.0003 * math.sin(i * 0.7) for i in range(120)]
+    result = assess_direction(candles_from_closes(closes))
+    assert result["market_regime"] in {"RANGE", "TRANSITION"}
+    assert 0.0 <= result["efficiency_ratio20"] <= 1.0
+
+
+def test_rsi_component_is_continuous_and_bounded():
+    result = assess_direction(candles_from_closes([1.1 + i * 0.0001 for i in range(100)]))
+    rsi_component = result["components"]["rsi_momentum"]
+    assert -10.0 <= rsi_component <= 10.0
+    assert rsi_component > 0
 
 
 def test_exhausted_impulse_is_flagged_not_automatically_reversed():
