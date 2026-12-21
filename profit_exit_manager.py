@@ -105,7 +105,11 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
             return {"action":"HOLD","reason":"insufficient_or_invalid_position_history"}
     if len({x["position_id"] for x in scored}) != len(scored):
         return {"action":"HOLD","reason":"duplicate_position_id"}
-    protected = [x for x in scored if x["peak_pnl"] > 0 and x["pnl"] > 0 and x["peak_pnl"] - x["pnl"] >= x["peak_pnl"] * PROFIT_PROTECTION_RETRACE_FRACTION]
+    protected = [
+        x for x in scored
+        if x["peak_pnl"] >= min_forward_progress
+        and x["peak_pnl"] - x["pnl"] >= x["peak_pnl"] * PROFIT_PROTECTION_RETRACE_FRACTION
+    ]
     adverse = [x for x in scored if x["velocity"] is not None and x["velocity"] <= -MIN_VELOCITY_GAP]
     stagnant = [x for x in scored if x["age_seconds"] >= STAGNATION_SECONDS and x["delta1h"] is not None and x["delta1h"] < min_forward_progress]
     loss_not_recovering = [
