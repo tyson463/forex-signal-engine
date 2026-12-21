@@ -55,7 +55,7 @@ def ensure_m1_shadow_schema(conn):
 def _persist_decision(conn, decision):
     symbol = str(decision["symbol"]).upper()
     stamp = int(decision["candle_timestamp"])
-    version = str(decision.get("strategy_version") or "single-candle-impulse-0.1")
+    version = str(decision.get("strategy_version") or "single-candle-direction-consensus-0.2")
     safe = {k: v for k, v in decision.items() if not k.startswith("_")}
     row = conn.execute("""
         INSERT INTO candle_shadow_decisions
@@ -77,7 +77,7 @@ def _persist_execution_result(conn, decision, execution_result):
         "submission_state", "retry_allowed", "broker_error",
         "order_id", "position_id", "entry_order_id", "entry_position_id",
         "closing_order_id", "margin_sizing", "candidate_signal",
-        "cost_status", "spread_pips", "candle_age_seconds",
+        "cost_status", "spread_pips", "candle_age_seconds", "direction_selection",
     }
     safe_result = {
         key: value for key, value in execution_result.items()
@@ -113,7 +113,7 @@ def _persist_execution_result(conn, decision, execution_result):
         json.dumps(audit, default=str),
         str(decision["symbol"]).upper(),
         int(decision["candle_timestamp"]),
-        str(decision.get("strategy_version") or "single-candle-impulse-0.1"),
+        str(decision.get("strategy_version") or "single-candle-direction-consensus-0.2"),
     ))
 
 
@@ -128,7 +128,7 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
     if candle_period != "M1" and execute_signal is not None:
         raise ValueError("Higher-timeframe scans are strictly research-only.")
     period_seconds = {"M1": 60, "M5": 300, "M15": 900}[candle_period]
-    strategy_version = "single-candle-impulse-0.1" if candle_period == "M1" else f"single-candle-impulse-0.1-{candle_period}"
+    strategy_version = "single-candle-direction-consensus-0.2" if candle_period == "M1" else f"single-candle-impulse-0.1-{candle_period}"
     selected = tuple(symbols)
     if not selected or len(set(selected)) != len(selected) or any(s not in PIP_SIZES for s in selected):
         raise ValueError("Only unique configured FX major symbols are supported.")
@@ -270,9 +270,9 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
             directional_outcomes_recorded = 0
             direction_assessment = None
             if candle_period == "M1":
-                # Keep the existing candle impulse as the execution signal for now.
-                # This independent trend/structure/momentum assessment is research-only;
-                # it is recorded beside two-sided outcomes for forward validation.
+                # Assess the same completed candle with independent trend, structure
+                # and momentum evidence. The guarded execution builder may use only
+                # a same-candle, high-conviction consensus to correct the impulse side.
                 try:
                     direction_assessment = assess_direction(candles)
                     decision["direction_assessment"] = direction_assessment
