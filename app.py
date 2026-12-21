@@ -876,6 +876,52 @@ def _run_m1_shadow_scan_job(
                 x_start_key, "M1", force_research_only=force_research_only,
             )
             logger.info("M1_WORKER_SCAN stage=m1_scan_complete evaluated=%s signals=%s", result.get("evaluated_symbols"), result.get("signals"))
+
+            # Keep MTF directional learning alive while the profit/risk gate
+            # pauses order submission. This path only evaluates broker data
+            # and writes paired forward observations; it never submits orders.
+            mtf_research_result = None
+            if gate == "RESEARCH_ONLY":
+                research_tick = int(datetime.now(timezone.utc).timestamp() // 60)
+                research_symbol = select_mtf_fallback_symbol(result, research_tick)
+                if research_symbol:
+                    try:
+                        research_account_id = manager_result.get("account_id")
+                        if research_account_id is None:
+                            research_account_id = next(
+                                (
+                                    item.get("account_id")
+                                    for item in result.get("decisions", [])
+                                    if isinstance(item, dict) and item.get("account_id") is not None
+                                ),
+                                None,
+                            )
+                        if research_account_id is None:
+                            raise RuntimeError("Verified DEMO account ID is unavailable for MTF research.")
+                        mtf_research_result = ctrader_demo_candidate(
+                            account_id=int(research_account_id),
+                            symbol=research_symbol,
+                            x_start_key=x_start_key,
+                        )
+                        mtf_research_result = {
+                            "status": "RESEARCH_RECORDED",
+                            "symbol": research_symbol,
+                            "read_only": True,
+                            "orders_submitted": False,
+                            "candidate": mtf_research_result.get("candidate"),
+                        }
+                    except Exception as exc:
+                        logger.exception(
+                            "M1_WORKER_SCAN stage=mtf_research_only_failed symbol=%s",
+                            research_symbol,
+                        )
+                        mtf_research_result = {
+                            "status": "RESEARCH_ERROR",
+                            "symbol": research_symbol,
+                            "reason": type(exc).__name__,
+                            "orders_submitted": False,
+                        }
+                result["mtf_research_only"] = mtf_research_result
             result["profit_manager"] = manager_result
             result["profit_manager_gate"] = gate
             result["unresolved_order_intents"] = unresolved_intents
