@@ -18,6 +18,7 @@ from ctrader_execution_verify import (
 from ctrader_session import (
     build_application_auth_request, build_demo_account_auth_request,
     build_demo_market_order_request, build_demo_close_position_request,
+    build_demo_amend_position_sltp_request,
     build_demo_reconcile_request, build_demo_cancel_order_request,
 )
 from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
@@ -29,6 +30,27 @@ class DemoExecutionError(RuntimeError):
 
 class DemoExecutionNotSentError(DemoExecutionError):
     """A pre-send validation failed; no broker order request was transmitted."""
+
+def _protection_repair_prices(*, entry_price, side, relative_stop_loss, relative_take_profit, digits):
+    """Calculate broker-price SL/TP from cTrader relative price units."""
+    from math import isfinite
+    values = (float(entry_price), int(relative_stop_loss), int(relative_take_profit), int(digits))
+    entry, stop_units, target_units, precision = values
+    if not isfinite(entry) or entry <= 0 or stop_units <= 0 or target_units <= 0 or not 2 <= precision <= 10:
+        raise DemoExecutionError("Protection repair inputs are invalid.")
+    stop_distance, target_distance = stop_units / 100000.0, target_units / 100000.0
+    direction = str(side).upper()
+    if direction == "BUY":
+        stop, target = round(entry - stop_distance, precision), round(entry + target_distance, precision)
+        valid = stop < entry < target
+    elif direction == "SELL":
+        stop, target = round(entry + stop_distance, precision), round(entry - target_distance, precision)
+        valid = target < entry < stop
+    else:
+        raise DemoExecutionError("Protection repair side is invalid.")
+    if not valid or stop <= 0 or target <= 0:
+        raise DemoExecutionError("Calculated protection repair prices are invalid.")
+    return stop, target
 
 def _max_entry_deviation_pips(candidate, pip_size):
     """Allow modest quote drift in proportion to the protected stop distance."""
