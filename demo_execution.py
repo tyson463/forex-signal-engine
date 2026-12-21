@@ -128,7 +128,8 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             raise DemoExecutionError("Execution timeout must be between 0 and 60 seconds.")
     except DemoExecutionError as exc:
         raise DemoExecutionNotSentError(str(exc)) from exc
-    
+
+    try:
         authorised = discover_authorized_accounts(
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, timeout=timeout,
