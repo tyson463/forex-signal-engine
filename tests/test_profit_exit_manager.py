@@ -360,3 +360,25 @@ def test_fresh_exit_recheck_respects_combined_profit_floor():
     assert not fresh_exit_still_valid(
         decision, fresh_target_pnl=1.0, fresh_combined_pnl=6.99,
     )
+
+
+
+def test_material_peak_profit_is_protected_even_after_pnl_crosses_below_zero():
+    data = {
+        "mode": "DEMO", "open_positions_count": 1, "net_unrealized_pnl": -0.10,
+        "balance": 1000.0,
+        "open_positions": [
+            {"position_id": 96, "net_unrealized_pnl": -0.10, "open_timestamp_ms": 1_000}
+        ],
+    }
+    # Only one fresh PnL sample is available. Peak memory must still protect
+    # a material accumulated gain; the ordinary two-minute velocity test
+    # cannot be relied on when an intermediate sample was missed.
+    result = choose_weaker_position(data, {96: [(520_000, -0.10)]}, 530_000, {96: 2.00})
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 96
+    assert result["exit_trigger"] == "EARLY_PROFIT_PROTECTION"
+    assert result["profit_protection_threshold"] == 1.30
+    assert fresh_exit_still_valid(
+        result, fresh_target_pnl=-0.10, fresh_combined_pnl=-0.10,
+    )

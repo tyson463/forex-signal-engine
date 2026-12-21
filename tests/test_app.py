@@ -36,3 +36,36 @@ def test_position_requires_both_positive_protection_levels():
     assert not _position_has_verified_protection({"stop_loss": 0, "take_profit": 1.2})
     assert not _position_has_verified_protection({"stop_loss": "invalid", "take_profit": 1.2})
     assert not _position_has_verified_protection(None)
+
+
+
+def test_profit_manager_runs_even_when_market_scan_is_already_running(monkeypatch):
+    import app as app_module
+
+    calls = []
+    monkeypatch.setattr(
+        app_module, "_run_profit_manager_tick",
+        lambda key: calls.append(("manager", key)) or {
+            "mode": "DEMO", "status": "PROFIT_MANAGER_MONITORED", "account_id": 123,
+        },
+    )
+    monkeypatch.setattr(
+        app_module, "_reconcile_before_profit_manager_gate",
+        lambda result: calls.append(("reconcile", result["account_id"])) or {
+            "status": "COMPLETE",
+        },
+    )
+    monkeypatch.setattr(
+        app_module, "_run_m1_shadow_scan_job",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("a second market scan must not start while one is active")
+        ),
+    )
+
+    assert app_module._M1_BACKGROUND_LOCK.acquire(blocking=False)
+    try:
+        app_module._run_m1_shadow_scan_background("test-start-key")
+    finally:
+        app_module._M1_BACKGROUND_LOCK.release()
+
+    assert calls == [("manager", "test-start-key"), ("reconcile", 123)]
