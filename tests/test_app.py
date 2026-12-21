@@ -25,3 +25,14 @@ def test_fernet_round_trip(monkeypatch):
     monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", key)
     encrypted = _cipher().encrypt(b"private-token")
     assert _cipher().decrypt(encrypted) == b"private-token"
+
+
+
+def test_position_requires_both_positive_protection_levels():
+    from app import _position_has_verified_protection
+
+    assert _position_has_verified_protection({"stop_loss": 1.1, "take_profit": 1.2})
+    assert not _position_has_verified_protection({"stop_loss": 1.1, "take_profit": None})
+    assert not _position_has_verified_protection({"stop_loss": 0, "take_profit": 1.2})
+    assert not _position_has_verified_protection({"stop_loss": "invalid", "take_profit": 1.2})
+    assert not _position_has_verified_protection(None)
