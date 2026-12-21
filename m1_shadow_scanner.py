@@ -460,6 +460,27 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                         "error": "directional_edge_policy_" + type(exc).__name__,
                         "reason": str(exc)[:180],
                     })
+                # Measure the model's chosen side against the opposite outcome
+                # on the exact same signal candle. This remains research-only.
+                try:
+                    with connect() as conn:
+                        decision["signal_skill_policy"] = _load_engine_signal_skill(
+                            conn, account_id=account_id, symbol=symbol,
+                            strategy_version=strategy_version, regime=regime,
+                        )
+                except Exception as exc:
+                    decision["signal_skill_policy"] = {
+                        "status": "UNAVAILABLE",
+                        "skill_assessment": "UNPROVEN",
+                        "execution_enabled": False,
+                        "signal_count_impact": 0,
+                        "research_only": True,
+                    }
+                    errors.append({
+                        "symbol": symbol,
+                        "error": "signal_skill_policy_" + type(exc).__name__,
+                        "reason": str(exc)[:180],
+                    })
             execution_result = None
             if not decision.get("duplicate"):
                 with connect() as conn:
