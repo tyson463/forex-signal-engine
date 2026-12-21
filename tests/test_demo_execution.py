@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import pytest
 
 from demo_execution import (
-    DemoExecutionError, _preflight, execute_reserved_demo_market_order,
+    DemoExecutionError, DemoExecutionNotSentError, _preflight, execute_reserved_demo_market_order,
     _max_entry_deviation_pips,
 )
 
@@ -113,3 +113,15 @@ def test_execution_gate_rejects_limited_risk_and_swap_free_accounts(monkeypatch)
     account["swap_free"] = True
     with pytest.raises(DemoExecutionError, match="Limited-risk or swap-free"):
         _preflight(candidate=candidate, account_state=account, account_id=99)
+
+
+
+def test_pre_send_validation_failure_is_classified_as_not_sent(monkeypatch):
+    candidate, account = fixtures()
+    monkeypatch.delenv("DEMO_AUTONOMOUS_TRADING_ENABLED", raising=False)
+    with pytest.raises(DemoExecutionNotSentError, match="disabled"):
+        execute_reserved_demo_market_order(
+            client_id="client", client_secret="secret", access_token="token",
+            account_id=99, candidate=candidate, account_state=account,
+            intent_state="SENT",
+        )
