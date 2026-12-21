@@ -551,7 +551,8 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                 if target == "CLOSED" and position_id:
                     pnl = deal_pnl_by_position.get(int(position_id))
                     expected_closed_volume = executed_volume or requested_volume or 1
-                    if (isinstance(pnl, dict) and pnl.get("status") == "COMPLETE"
+                    if (created_at.timestamp() >= history_start
+                            and isinstance(pnl, dict) and pnl.get("status") == "COMPLETE"
                             and int(pnl.get("closed_volume", 0) or 0) >= expected_closed_volume
                             and closed_volume_by_position.get(int(position_id), 0) >= expected_closed_volume):
                         details.update({
@@ -571,7 +572,8 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                 pnl_backfill_needed = (
                     current_state == "CLOSED" and target == "CLOSED"
                     and details.get("realized_pnl_status") == "COMPLETE"
-                    and old_details.get("realized_pnl_status") != "COMPLETE"
+                    and (not isinstance(old_details, dict)
+                         or old_details.get("realized_pnl_status") != "COMPLETE")
                 )
                 if (target is None or (already_terminal and not pnl_backfill_needed)
                         or (current_state == "PROTECTED" and target == "FILLED_UNVERIFIED")):
