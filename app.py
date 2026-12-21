@@ -669,6 +669,24 @@ def _run_profit_manager_tick(x_start_key):
     return ctrader_autonomous_demo_tick(Request(scope), x_start_key)
 
 
+def _reconcile_before_profit_manager_gate(manager_result):
+    """Reconcile ambiguous entry intents even when the profit manager blocks new entries."""
+    account_id = manager_result.get("account_id") if isinstance(manager_result, dict) else None
+    try:
+        result = _run_periodic_demo_order_reconciliation(account_id)
+    except Exception:
+        logger.exception(
+            "M1_WORKER_SCAN stage=order_reconciliation_failed account_id=%s",
+            account_id,
+        )
+        return {"status": "ERROR", "reason": "reconciliation_failed", "updated": 0}
+    logger.info(
+        "M1_WORKER_SCAN stage=order_reconciliation status=%s updated=%s account_id=%s",
+        result.get("status"), result.get("updated", 0), account_id,
+    )
+    return result
+
+
 @app.post("/ctrader/m1-shadow-scan", status_code=202)
 def ctrader_m1_shadow_scan(background_tasks: BackgroundTasks, x_start_key: str | None = Header(default=None)):
     """Acknowledge quickly; run the long broker scan after the HTTP response."""
@@ -701,12 +719,17 @@ def _run_m1_shadow_scan_job(x_start_key: str):
     # before any new M1 DEMO entry can be considered.
     logger.info("M1_WORKER_SCAN stage=profit_manager_start")
     manager_result = _run_profit_manager_tick(x_start_key)
+    # Broker order-history reconciliation is read-only and must run even when
+    # profit protection blocks new entries; otherwise UNKNOWN intents can
+    # remain unresolved indefinitely behind the entry gate.
+    reconciliation_result = _reconcile_before_profit_manager_gate(manager_result)
     gate = _profit_manager_scan_gate(manager_result)
     logger.info("M1_WORKER_SCAN stage=profit_manager_complete gate=%s status=%s", gate, manager_result.get("status") if isinstance(manager_result, dict) else "INVALID_RESULT")
     if gate == "BLOCK":
         return {
             "mode": "DEMO", "status": "PROFIT_MANAGER_BLOCKED",
             "profit_manager": manager_result,
+            "order_reconciliation": reconciliation_result,
             "orders_submitted": (
                 bool(manager_result.get("orders_submitted", False))
                 if isinstance(manager_result, dict) else False
@@ -714,16 +737,6 @@ def _run_m1_shadow_scan_job(x_start_key: str):
             "live_trading_enabled": False,
             "entry_scan_started": False,
         }
-
-    # Broker order-history reconciliation is throttled independently to
-    # once every ten minutes; it is never downloaded on every M1 scan.
-    reconciliation_result = _run_periodic_demo_order_reconciliation(
-        manager_result.get("account_id") if isinstance(manager_result, dict) else None,
-    )
-    logger.info(
-        "M1_WORKER_SCAN stage=order_reconciliation status=%s updated=%s",
-        reconciliation_result.get("status"), reconciliation_result.get("updated", 0),
-    )
 
     # Keep only one full M1 scan active across Render instances. The
     # Cloudflare trigger runs every minute; a slow seven-pair scan must not
@@ -2192,7 +2205,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     or target.get("stop_loss") is None or target.get("take_profit") is None
                     or (keeper is not None and (keeper.get("stop_loss") is None or keeper.get("take_profit") is None))):
                 return {
-                    "mode": "DEMO", "status": "PROFIT_EXIT_HELD",
+                    "mode": "DEMO", "status": "PROFIT_EXIT_HELD", "account_id": account_id,
                     "reason": "position_volume_or_retained_protection_unverified",
                     "decision": decision, "orders_submitted": False,
                     "live_trading_enabled": False,
@@ -2229,7 +2242,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     or not fresh_target or keeper_state_invalid
                     or int(fresh_target.get("volume_protocol_units", 0)) != int(target["volume_protocol_units"])):
                 return {
-                    "mode": "DEMO", "status": "PROFIT_EXIT_HELD",
+                    "mode": "DEMO", "status": "PROFIT_EXIT_HELD", "account_id": account_id,
                     "reason": "fresh_broker_recheck_changed_or_left_profit_zone",
                     "orders_submitted": False, "live_trading_enabled": False,
                 }
@@ -2258,7 +2271,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                       int(fresh_keeper["position_id"]) if fresh_keeper else None)).fetchone()
             if not reserved:
                 return {
-                    "mode": "DEMO", "status": "PROFIT_EXIT_ALREADY_ATTEMPTED",
+                    "mode": "DEMO", "status": "PROFIT_EXIT_ALREADY_ATTEMPTED", "account_id": account_id,
                     "position_id": int(fresh_target["position_id"]),
                     "orders_submitted": False, "retry_allowed": False,
                     "live_trading_enabled": False,
@@ -2286,7 +2299,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                       json.dumps(exit_result, default=str),
                       account_id, int(fresh_target["position_id"])))
             return {
-                "mode": "DEMO", "status": exit_result.get("status"),
+                "mode": "DEMO", "status": exit_result.get("status"), "account_id": account_id,
                 "profit_manager": decision, "result": exit_result,
                 "orders_submitted": bool(exit_result.get("orders_submitted")),
                 "live_trading_enabled": False, "retry_allowed": False,
