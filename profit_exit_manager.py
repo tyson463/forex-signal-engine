@@ -107,7 +107,7 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
         return {"action":"HOLD","reason":"duplicate_position_id"}
     protected = [
         x for x in scored
-        if x["peak_pnl"] >= min_forward_progress
+        if x["peak_pnl"] > 0
         and x["peak_pnl"] - x["pnl"] >= x["peak_pnl"] * PROFIT_PROTECTION_RETRACE_FRACTION
     ]
     adverse = [x for x in scored if x["velocity"] is not None and x["velocity"] <= -MIN_VELOCITY_GAP]
