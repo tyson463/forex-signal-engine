@@ -13,10 +13,11 @@ _ALLOWED = {
     "PREPARED": {"SENT", "ABORTED"},
     "SENT": {"ACCEPTED", "FILLED_UNVERIFIED", "REJECTED", "PARTIAL", "UNKNOWN", "ABORTED"},
     "ACCEPTED": {"FILLED_UNVERIFIED", "REJECTED", "PARTIAL", "UNKNOWN"},
-    "FILLED_UNVERIFIED": {"PROTECTED", "UNKNOWN"},
+    "FILLED_UNVERIFIED": {"PROTECTED", "CLOSED", "UNKNOWN"},
     "PARTIAL": {"CLOSED", "UNKNOWN"},
     "PROTECTED": {"CLOSED", "UNKNOWN"},
-    "UNKNOWN": set(),
+    # UNKNOWN can move only to a broker-evidenced state. It can never be resent.
+    "UNKNOWN": {"ACCEPTED", "FILLED_UNVERIFIED", "PARTIAL", "REJECTED", "CLOSED"},
     "REJECTED": set(),
     "ABORTED": set(),
     "CLOSED": set(),
