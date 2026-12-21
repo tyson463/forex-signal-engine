@@ -1,7 +1,7 @@
 """Independent, research-only directional assessment for completed M1 candles.
 
-This is an evidence layer, not an execution gate. It scores trend, structure,
-short momentum and impulse exhaustion without changing the production signal.
+This evidence layer scores direction and labels market regime. It never gates,
+changes, sizes, or submits production trades.
 """
 from __future__ import annotations
 
@@ -16,19 +16,69 @@ def _ema(values, period):
     return value
 
 
-def _atr(rows, period=14):
-    ranges = []
+def _true_ranges(rows):
+    result = []
     previous = None
-    for row in rows[-(period + 1):]:
+    for row in rows:
         high, low, close = (float(row[k]) for k in ("high", "low", "close"))
-        ranges.append(max(high - low, abs(high - previous), abs(low - previous))
-                      if previous is not None else high - low)
+        result.append(
+            max(high - low, abs(high - previous), abs(low - previous))
+            if previous is not None else high - low
+        )
         previous = close
-    return sum(ranges[-period:]) / period
+    return result
+
+
+def _atr(rows, period=14):
+    return sum(_true_ranges(rows)[-(period + 1):][-period:]) / period
+
+
+def _adx(rows, period=14):
+    """Wilder ADX; returns None until two full smoothing windows exist."""
+    if len(rows) < (2 * period + 1):
+        return None
+    tr_values, plus_values, minus_values = [], [], []
+    for previous, current in zip(rows, rows[1:]):
+        up = float(current["high"]) - float(previous["high"])
+        down = float(previous["low"]) - float(current["low"])
+        plus_values.append(up if up > down and up > 0 else 0.0)
+        minus_values.append(down if down > up and down > 0 else 0.0)
+        tr_values.append(max(
+            float(current["high"]) - float(current["low"]),
+            abs(float(current["high"]) - float(previous["close"])),
+            abs(float(current["low"]) - float(previous["close"])),
+        ))
+
+    smooth_tr = sum(tr_values[:period])
+    smooth_plus = sum(plus_values[:period])
+    smooth_minus = sum(minus_values[:period])
+    dx_values = []
+
+    def dx_value():
+        if smooth_tr <= 0:
+            return 0.0
+        plus_di = 100.0 * smooth_plus / smooth_tr
+        minus_di = 100.0 * smooth_minus / smooth_tr
+        total = plus_di + minus_di
+        return 0.0 if total <= 0 else 100.0 * abs(plus_di - minus_di) / total
+
+    dx_values.append(dx_value())
+    for index in range(period, len(tr_values)):
+        smooth_tr = smooth_tr - smooth_tr / period + tr_values[index]
+        smooth_plus = smooth_plus - smooth_plus / period + plus_values[index]
+        smooth_minus = smooth_minus - smooth_minus / period + minus_values[index]
+        dx_values.append(dx_value())
+
+    if len(dx_values) < period:
+        return None
+    adx_value = sum(dx_values[:period]) / period
+    for value in dx_values[period:]:
+        adx_value = ((adx_value * (period - 1)) + value) / period
+    return adx_value
 
 
 def assess_direction(candles):
-    """Return a transparent BUY/SELL/NEUTRAL evidence score from closed bars.
+    """Return transparent directional evidence and regime from completed bars.
 
     At least 60 chronological completed candles are required. No future bars,
     broker orders, risk settings, or external data are accessed.
@@ -92,7 +142,22 @@ def assess_direction(candles):
     rsi = 100.0 if losses == 0 and gains > 0 else (
         50.0 if losses == 0 else 100.0 - 100.0 / (1.0 + gains / losses)
     )
-    rsi_component = 10.0 if rsi >= 55.0 else (-10.0 if rsi <= 45.0 else 0.0)
+    # RSI contributes directionally around 50; a high RSI is not automatically
+    # bullish by a fixed step and a low RSI is not automatically bearish.
+    rsi_component = max(-10.0, min(10.0, (rsi - 50.0) * 0.4))
+
+    adx = _adx(rows)
+    net_change = abs(closes[-1] - closes[-21])
+    path_change = sum(abs(closes[i] - closes[i - 1]) for i in range(len(closes) - 20, len(closes)))
+    efficiency_ratio = net_change / path_change if path_change > 0 else 0.0
+    if adx is not None and adx >= 25.0 and efficiency_ratio >= 0.30:
+        regime = "TRENDING_UP" if ema_fast > ema_slow else (
+            "TRENDING_DOWN" if ema_fast < ema_slow else "TRANSITION"
+        )
+    elif adx is not None and adx <= 18.0 and efficiency_ratio <= 0.25:
+        regime = "RANGE"
+    else:
+        regime = "TRANSITION"
 
     last = rows[-1]
     candle_range = last["high"] - last["low"]
@@ -127,6 +192,9 @@ def assess_direction(candles):
         "ema20": round(ema_fast, 8),
         "ema50": round(ema_slow, 8),
         "rsi14": round(rsi, 2),
+        "adx14": round(adx, 2) if adx is not None else None,
+        "efficiency_ratio20": round(efficiency_ratio, 4),
+        "market_regime": regime,
         "atr": round(atr, 8),
         "structure": structure,
         "exhaustion_warning": exhaustion,
