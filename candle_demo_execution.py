@@ -408,8 +408,28 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
             conn, account_id=account_id,
             client_order_id=candidate["client_order_id"],
             target_state="SENT",
-            details={"strategy_version": candidate["strategy_version"],
-                     "symbol": symbol, "candle_timestamp": candidate["candle_timestamp"]},
+            details={
+                "strategy_version": candidate["strategy_version"],
+                "symbol": symbol,
+                "candle_timestamp": candidate["candle_timestamp"],
+                # Preserve the exact signal context that led to this broker
+                # attempt alongside the eventual broker-confirmed PnL. This is
+                # audit/learning metadata only; it never changes order decisions.
+                "signal": decision.get("signal"),
+                "direction_assessment": (
+                    decision.get("direction_assessment")
+                    if isinstance(decision.get("direction_assessment"), dict) else None
+                ),
+                "candle_context": {
+                    key: decision.get(key)
+                    for key in (
+                        "reason", "pre_cost_signal", "body_ratio",
+                        "close_location", "range_to_atr", "atr_pips",
+                        "spread_pips", "spread_to_atr", "cost_status",
+                    )
+                    if decision.get(key) is not None
+                },
+            },
         )
     try:
         result = execute_reserved_demo_market_order(
