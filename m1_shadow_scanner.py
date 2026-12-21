@@ -12,6 +12,11 @@ from datetime import datetime, timezone
 from candle_shadow_evaluator import CandleShadowEvaluator
 from candle_structure_confirmation import evaluate_candle_with_structure
 from config import EXECUTION_SYMBOLS
+from directional_outcomes import (
+    ensure_directional_outcome_schema,
+    record_two_sided_observation,
+    resolve_two_sided_observations,
+)
 
 PIP_SIZES = {
     "EURUSD": 0.0001, "GBPUSD": 0.0001, "USDJPY": 0.01,
@@ -150,6 +155,14 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
     # callbacks outside transactions, persisting each decision atomically.
     with connect() as conn:
         ensure_m1_shadow_schema(conn)
+        if candle_period == "M1":
+            try:
+                ensure_directional_outcome_schema(conn)
+            except Exception as exc:
+                errors.append({
+                    "error": "directional_outcome_schema_" + type(exc).__name__,
+                    "reason": str(exc)[:180],
+                })
 
     for symbol in selected:
         history_result = histories.get(symbol)
@@ -236,6 +249,40 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 "ask_received_at": q["ask_timestamp"],
                 "execution_path_armed": execute_signal is not None,
             })
+            directional_outcomes_recorded = 0
+            if candle_period == "M1":
+                # The research journal is deliberately independent of the selected
+                # signal: every fresh completed candle records BUY and SELL markouts,
+                # including WAIT decisions. Research failures never gate execution.
+                quote_ages = (
+                    evaluation_now - float(q["bid_timestamp"])
+                    if q.get("bid_timestamp") is not None else float("inf"),
+                    evaluation_now - float(q["ask_timestamp"])
+                    if q.get("ask_timestamp") is not None else float("inf"),
+                )
+                if all(0 <= age <= period_seconds * 1.5 for age in quote_ages):
+                    try:
+                        with connect() as conn:
+                            resolve_two_sided_observations(
+                                conn, account_id=account_id, symbol=symbol,
+                                bid=float(q["bid"]), ask=float(q["ask"]),
+                                now=datetime.fromtimestamp(evaluation_now, timezone.utc),
+                            )
+                            directional_outcomes_recorded = record_two_sided_observation(
+                                conn, account_id=account_id, symbol=symbol,
+                                strategy_version=strategy_version,
+                                candle_timestamp=int(candle_stamp),
+                                bid=float(q["bid"]), ask=float(q["ask"]),
+                                pip_size=PIP_SIZES[symbol],
+                                observed_at=datetime.fromtimestamp(evaluation_now, timezone.utc),
+                            )
+                    except Exception as exc:
+                        errors.append({
+                            "symbol": symbol,
+                            "error": "directional_outcome_capture_" + type(exc).__name__,
+                            "reason": str(exc)[:180],
+                        })
+                decision["directional_outcomes_recorded"] = directional_outcomes_recorded
             execution_result = None
             if not decision.get("duplicate"):
                 with connect() as conn:
@@ -365,6 +412,7 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
         "decisions": decisions,
         "hybrid_decisions": hybrid_decisions,
         "hybrid_signals": sum(1 for d in hybrid_decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"}),
+        "directional_outcomes_recorded": sum(int(d.get("directional_outcomes_recorded", 0)) for d in decisions),
         "errors": errors,
         "research_only": execute_signal is None,
         "execution_enabled": execute_signal is not None,
