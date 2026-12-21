@@ -210,12 +210,15 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                     saved = _persist_decision(conn, decision)
                 inserted += int(saved)
                 if not saved:
+                    # Preserve the BUY/SELL identity. The persistent order ledger
+                    # decides whether this candle's earlier attempt is retryable.
                     decision.update({
-                        "duplicate": True, "signal": "SKIP",
-                        "reason": "This symbol and completed candle were already recorded.",
+                        "duplicate": True,
+                        "reason": "Decision already recorded; checking prior execution retry eligibility.",
                     })
-                elif execute_signal is not None and decision.get("signal") in {"BUY", "SELL"}:
-                    # Broker/network operations must never run inside a DB transaction.
+                if execute_signal is not None and decision.get("signal") in {"BUY", "SELL"}:
+                    # Re-enter the idempotent ledger for duplicates: SENT/UNKNOWN
+                    # remain blocked; only proven NOT_SENT aborts can be re-armed.
                     try:
                         execution_result = execute_signal(decision)
                     except Exception as exc:

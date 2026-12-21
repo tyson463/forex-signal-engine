@@ -56,6 +56,11 @@ def transition_allowed(current, target):
     return target in _ALLOWED.get(current, set())
 
 
+def can_rearm_aborted_intent(state, details):
+    """Only a confirmed pre-send abort may be retried."""
+    return state == "ABORTED" and isinstance(details, dict) and details.get("orders_submitted") is False
+
+
 def can_send_order(state):
     """A network send is permitted only before the first send attempt."""
     return state == "PREPARED"
@@ -97,16 +102,31 @@ def reserve_order_intent(conn, *, account_id, signal_key, client_order_id, reque
     if inserted:
         return {"created": True, "state": "PREPARED", "client_order_id": client_order_id}
     existing = conn.execute("""
-        SELECT state, request_fingerprint, client_order_id
+        SELECT state, request_fingerprint, client_order_id, result_json
         FROM demo_order_intents
         WHERE account_id = %s AND signal_key = %s
         FOR UPDATE
     """, (account_id, signal_key)).fetchone()
     if not existing:
         raise OrderLedgerError("Order intent reservation could not be reconciled.")
-    state, fingerprint, existing_client_id = existing
+    state, fingerprint, existing_client_id, result_json = existing
     if fingerprint != request_fingerprint or existing_client_id != client_order_id:
         raise OrderLedgerError("Signal key already exists with a different order request.")
+    # Never re-arm SENT/UNKNOWN. Retry only when the previous attempt explicitly
+    # recorded orders_submitted=false, proving no broker request was sent.
+    if can_rearm_aborted_intent(state, result_json):
+        conn.execute("""
+            UPDATE demo_order_intents
+            SET state = 'PREPARED',
+                result_json = result_json || jsonb_build_object(
+                    'safe_retry_count', COALESCE((result_json->>'safe_retry_count')::int, 0) + 1,
+                    'last_safe_retry_at', NOW()
+                ),
+                updated_at = NOW()
+            WHERE account_id = %s AND signal_key = %s AND state = 'ABORTED'
+              AND result_json->>'orders_submitted' = 'false'
+        """, (account_id, signal_key))
+        return {"created": True, "state": "PREPARED", "client_order_id": existing_client_id, "rearmed": True}
     return {"created": False, "state": state, "client_order_id": existing_client_id}
 
 

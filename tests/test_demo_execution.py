@@ -2,7 +2,10 @@ from datetime import datetime, timezone
 
 import pytest
 
-from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order
+from demo_execution import (
+    DemoExecutionError, _preflight, execute_reserved_demo_market_order,
+    _max_entry_deviation_pips,
+)
 
 
 def fixtures():
@@ -26,6 +29,13 @@ def fixtures():
         "as_of_utc": datetime.now(timezone.utc).isoformat(),
     }
     return candidate, account
+
+
+def test_price_drift_limit_scales_with_protected_stop_distance():
+    candidate, _ = fixtures()
+    assert _max_entry_deviation_pips(candidate, 0.0001) == 12.5
+    candidate["stop_loss"] = 1.09995
+    assert _max_entry_deviation_pips(candidate, 0.0001) == 1.0
 
 
 def test_execution_gate_is_disabled_by_default(monkeypatch):

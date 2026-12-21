@@ -136,12 +136,13 @@ def test_m1_execution_callback_runs_once_only_for_new_completed_candle(monkeypat
     first = run_m1_shadow_scan(**args)
     second = run_m1_shadow_scan(**args)
 
-    assert len(calls) == 1
+    assert len(calls) == 2
     assert first["decisions"][0]["execution"]["status"] == "NOT_SENT"
     assert first["execution_enabled"] is True
     assert first["execution_path_armed"] is True
     assert first["decisions"][0]["execution_path_armed"] is True
     assert second["decisions"][0]["duplicate"] is True
+    assert second["decisions"][0]["signal"] == "BUY"
 
 
 

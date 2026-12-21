@@ -26,6 +26,17 @@ from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
 class DemoExecutionError(RuntimeError):
     """Raised when autonomous DEMO execution prerequisites are not met."""
 
+def _max_entry_deviation_pips(candidate, pip_size):
+    """Allow modest quote drift in proportion to the protected stop distance."""
+    try:
+        pip = float(pip_size)
+        stop_distance = abs(float(candidate["entry_price"]) - float(candidate["stop_loss"]))
+        if pip <= 0 or stop_distance <= 0:
+            raise ValueError
+    except (KeyError, TypeError, ValueError, ZeroDivisionError) as exc:
+        raise DemoExecutionError("Candidate stop distance is invalid for repricing.") from exc
+    return max(1.0, (stop_distance / pip) * 0.25)
+
 
 def _preflight(*, candidate, account_state, account_id):
     if MODE != "DEMO" or LIVE_TRADING_ENABLED:
@@ -217,8 +228,14 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         raise DemoExecutionError("Fresh executable bid or ask is stale.")
     if spread_pips > DEFAULT_RISK_LIMITS.max_spread_pips:
         raise DemoExecutionError("Fresh executable spread exceeds the configured limit.")
-    if deviation_pips > 1.0:
-        raise DemoExecutionError("Price moved more than one pip; regenerate the candidate and sizing.")
+    # Market orders attach SL/TP as relative distances, so modest quote drift
+    # does not increase the configured per-trade cash risk. Replace the old
+    # fixed one-pip cutoff with a limit tied to the protected stop distance.
+    max_deviation_pips = _max_entry_deviation_pips(candidate, pip_size)
+    if deviation_pips > max_deviation_pips:
+        raise DemoExecutionError(
+            "Price moved beyond the risk-relative repricing limit; regenerate the candidate."
+        )
     if int(candidate["quote_asset_id"]) != int(candidate["deposit_asset_id"]):
         fresh_conversion = fetch_demo_conversion_quotes(
             client_id=client_id, client_secret=client_secret,

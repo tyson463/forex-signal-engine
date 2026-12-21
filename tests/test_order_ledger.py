@@ -3,7 +3,7 @@ import pytest
 from order_ledger import (
     OrderLedgerError, can_send_order, make_client_order_id,
     make_signal_key, order_fingerprint, transition_allowed,
-    count_unresolved_order_intents,
+    count_unresolved_order_intents, can_rearm_aborted_intent,
 )
 
 
@@ -44,6 +44,13 @@ def test_order_state_machine_never_retries_after_send_or_unknown():
     assert not transition_allowed("UNKNOWN", "SENT")
     assert not transition_allowed("PROTECTED", "SENT")
     assert not transition_allowed("REJECTED", "SENT")
+
+
+def test_only_confirmed_not_sent_aborts_can_be_rearmed():
+    assert can_rearm_aborted_intent("ABORTED", {"orders_submitted": False})
+    assert not can_rearm_aborted_intent("ABORTED", {"orders_submitted": True})
+    assert not can_rearm_aborted_intent("ABORTED", {})
+    assert not can_rearm_aborted_intent("UNKNOWN", {"orders_submitted": False})
 
 
 def test_signal_identity_rejects_missing_values():
