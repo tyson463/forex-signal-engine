@@ -246,6 +246,7 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
                 account_id=account_id,
                 token_provider=lambda: access_token,
                 db_connect=_connect,
+                authorized_accounts=accounts,
             )
 
         logger.info("M1_SCAN stage=scanner_start timeframe=%s", candle_period)
