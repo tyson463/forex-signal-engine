@@ -190,6 +190,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             fresh_account = fetch_demo_account_state(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, account_id=account_id, timeout=timeout,
+                authorized_accounts=authorized_accounts,
             )
             if (
                 fresh_account.get("balance_version") != fresh_account_before.get("balance_version")
@@ -208,6 +209,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             fresh_account = fetch_demo_account_state(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, account_id=account_id, timeout=timeout,
+                authorized_accounts=authorized_accounts,
             )
             if (
                 fresh_account.get("balance_version") != account_state.get("balance_version")
