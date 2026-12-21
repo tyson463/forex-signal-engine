@@ -39,6 +39,7 @@ from ctrader_session import build_demo_market_order_request
 from ctrader_expected_margin import candidate_margin_volumes, select_margin_compatible_volume, fetch_demo_expected_margin
 from ctrader_auth import select_demo_account
 from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
+from mtf_fallback_policy import select_mtf_fallback_symbol, should_run_mtf_fallback
 from m1_shadow_scanner import run_m1_shadow_scan
 from shadow_scan_schedule import due_research_timeframes
 from candle_demo_execution import execute_completed_candle
@@ -502,37 +503,11 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
             lock_conn.execute("SELECT pg_advisory_unlock(%s)", (lock_key,))
 
 
-def _should_run_mtf_demo_fallback(m1_result, gate, unresolved_intents, *, enabled):
-    """Use MTF when M1 found no signal or every M1 signal definitively failed."""
-    if not enabled or gate != "ALLOW_DEMO" or not isinstance(m1_result, dict):
-        return False
-    try:
-        signal_count = int(m1_result.get("signals", -1))
-    except (TypeError, ValueError):
-        return False
-    if signal_count == 0:
-        return True
-    if signal_count < 0:
-        return False
-    decisions = [
-        item for item in m1_result.get("decisions", [])
-        if isinstance(item, dict)
-        and item.get("signal") in {"BUY", "SELL"}
-        and not item.get("duplicate")
-    ]
-    if len(decisions) != signal_count:
-        return False
-    for decision in decisions:
-        execution = decision.get("execution")
-        if not isinstance(execution, dict):
-            return False
-        submitted = execution.get("orders_submitted")
-        status = str(execution.get("status") or "")
-        # A broker-confirmed rejection is terminal; an ambiguous send or any
-        # actual fill must stop the fallback for this cycle.
-        if submitted is None or (submitted is True and status != "REJECTED"):
-            return False
-    return True
+def _should_run_mtf_demo_fallback(m1_result, gate, unresolved_intents, *, enabled, fallback_symbol=None):
+    """Permit fallback unless the selected instrument has an active M1 outcome."""
+    return should_run_mtf_fallback(
+        m1_result, gate, enabled=enabled, fallback_symbol=fallback_symbol,
+    )
 
 
 def _profit_manager_scan_gate(result):
@@ -685,11 +660,12 @@ def _run_m1_shadow_scan_job(x_start_key: str):
             mtf_fallback_enabled = (
                 os.getenv("ENABLE_MTF_DEMO_FALLBACK", "false").strip().lower() == "true"
             )
+            fallback_tick = int(datetime.now(timezone.utc).timestamp() // 60)
+            fallback_symbol = select_mtf_fallback_symbol(result, fallback_tick)
             if _should_run_mtf_demo_fallback(
                 result, gate, unresolved_intents, enabled=mtf_fallback_enabled,
+                fallback_symbol=fallback_symbol,
             ):
-                fallback_tick = int(datetime.now(timezone.utc).timestamp() // 60)
-                fallback_symbol = execution_symbol_for_tick(fallback_tick)
                 logger.info(
                     "M1_WORKER_SCAN stage=mtf_fallback_start symbol=%s",
                     fallback_symbol,
@@ -764,9 +740,12 @@ def _run_m1_shadow_scan_job(x_start_key: str):
                 elif m1_signal_count == 0:
                     fallback_audit_status = "SKIPPED_INVALID_SCAN"
                     fallback_audit_reason = "M1 scan result failed fallback eligibility validation"
+                elif m1_signal_count > 0 and fallback_symbol is None:
+                    fallback_audit_status = "SKIPPED_NO_UNBLOCKED_FALLBACK_SYMBOL"
+                    fallback_audit_reason = "All configured execution symbols have a filled or ambiguous M1 outcome in this cycle"
                 elif m1_signal_count > 0:
-                    fallback_audit_status = "SKIPPED_M1_EXECUTION_NOT_TERMINAL"
-                    fallback_audit_reason = "M1 execution was filled or its broker outcome remains ambiguous"
+                    fallback_audit_status = "SKIPPED_INVALID_SCAN"
+                    fallback_audit_reason = "Fallback eligibility validation failed"
                 else:
                     fallback_audit_status = "UNKNOWN"
                     fallback_audit_reason = "M1 signal count unavailable"
