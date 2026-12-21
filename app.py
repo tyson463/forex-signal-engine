@@ -407,11 +407,10 @@ def _run_m1_shadow_scan_job(x_start_key: str):
             result["profit_manager_gate"] = gate
             result["unresolved_order_intents"] = unresolved_intents
 
-            # M1 remains the primary entry strategy. If it produces no signal,
-            # allow one rotating MTF candidate through the existing full DEMO
-            # risk/preflight/ledger pipeline. Never use this fallback when the
-            # profit manager blocks, an order intent is unresolved, or M1 has
-            # already produced an entry signal.
+            # M1 remains primary. If it produces no entry signal, allow one
+            # rotating MTF candidate through the same DEMO risk pipeline.
+            # Ambiguous intents are isolated by symbol inside each executor;
+            # they must not disable unrelated pairs account-wide.
             mtf_fallback_result = None
             mtf_fallback_enabled = (
                 os.getenv("ENABLE_MTF_DEMO_FALLBACK", "false").strip().lower() == "true"
@@ -485,9 +484,6 @@ def _run_m1_shadow_scan_job(x_start_key: str):
                 elif gate != "ALLOW_DEMO":
                     fallback_audit_status = "SKIPPED_GATE"
                     fallback_audit_reason = "profit_manager_gate_not_allow_demo"
-                elif unresolved_intents > 0:
-                    fallback_audit_status = "SKIPPED_UNRESOLVED_INTENT"
-                    fallback_audit_reason = "unresolved_order_intent_requires_reconciliation"
                 elif m1_signal_count != 0:
                     fallback_audit_status = "SKIPPED_M1_HAS_SIGNAL"
                     fallback_audit_reason = "M1_signal_count_not_zero"
@@ -1606,29 +1602,26 @@ def ctrader_execute_demo_candidate(
                 "block_reason": reason, "retry_allowed": True,
             }
         except (DemoExecutionError, CTraderAuthError, RuntimeError, ValueError) as exc:
-            # Only transport ambiguity after a possible send remains UNKNOWN.
+            # Any exception not explicitly classified as pre-send may have
+            # happened after transmission. Preserve ambiguity; never auto-retry.
             reason = str(exc)[:240] or type(exc).__name__
-            logger.warning("DEMO execution blocked for %s: %s", candidate.get("symbol"), reason)
-            unknown = isinstance(exc, DemoExecutionError) and "unknown" in reason.lower()
-            target = "UNKNOWN" if unknown else "ABORTED"
+            logger.warning("DEMO execution outcome unresolved for %s: %s", candidate.get("symbol"), reason)
             with _connect() as conn:
                 transition_order_intent(
                     conn, account_id=account_id,
                     client_order_id=candidate["client_order_id"],
-                    target_state=target,
+                    target_state="UNKNOWN",
                     details={
                         "error": type(exc).__name__, "reason": reason,
-                        "orders_submitted": None if unknown else False,
-                        "submission_state": "UNKNOWN" if unknown else "NOT_SENT",
-                        "retry_allowed": not unknown,
+                        "orders_submitted": None, "submission_state": "UNKNOWN",
+                        "retry_allowed": False,
                     },
                 )
             return {
-                "mode": "DEMO", "status": target,
-                "orders_submitted": None if unknown else False,
+                "mode": "DEMO", "status": "UNKNOWN",
+                "orders_submitted": None,
                 "client_order_id": candidate["client_order_id"],
-                "block_reason": reason,
-                "retry_allowed": not unknown,
+                "block_reason": reason, "retry_allowed": False,
             }
 
         status = result.get("status")
