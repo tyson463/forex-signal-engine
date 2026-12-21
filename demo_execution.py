@@ -163,6 +163,12 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             daily_history_snapshot=daily_history_snapshot, timeout=timeout,
         )
         account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
+        # Both the legacy and reused-snapshot paths need the same UTC daily
+        # accounting window when recalculating the final loss percentage.
+        now = datetime.now(timezone.utc)
+        utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        from_ms = int(utc_start.timestamp() * 1000)
+        to_ms = int(now.timestamp() * 1000)
 
         if daily_history_snapshot is None:
             # Legacy callers retain the full independent final risk reconciliation.
@@ -172,10 +178,6 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             )
             if fresh_account_before.get("balance_version") is None:
                 raise DemoExecutionError("Broker balance version is unavailable for final risk reconciliation.")
-            now = datetime.now(timezone.utc)
-            utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            from_ms = int(utc_start.timestamp() * 1000)
-            to_ms = int(now.timestamp() * 1000)
             daily_history = fetch_demo_daily_history(
                 client_id=client_id, client_secret=client_secret,
                 access_token=access_token, account_id=account_id,
