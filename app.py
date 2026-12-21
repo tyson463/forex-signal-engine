@@ -44,7 +44,10 @@ from mtf_fallback_policy import select_mtf_fallback_symbol, should_run_mtf_fallb
 from m1_shadow_scanner import run_m1_shadow_scan
 from shadow_scan_schedule import due_research_timeframes
 from candle_demo_execution import execute_completed_candle
-from profit_exit_manager import (\n    choose_weaker_position, fresh_exit_still_valid, managed_position_snapshot,\n    PROFIT_EXIT_SAMPLE_RETENTION_MS,\n)
+from profit_exit_manager import (
+    choose_weaker_position, fresh_exit_still_valid, managed_position_snapshot,
+    PROFIT_EXIT_SAMPLE_RETENTION_MS,
+)
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
