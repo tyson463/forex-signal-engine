@@ -29,7 +29,7 @@ from multi_timeframe import score_multi_timeframe_setup
 from candidate_engine import CandidateError, build_demo_candidate
 from ctrader_historical_data import fetch_demo_historical_candles, fetch_demo_historical_candles_batch
 from oauth_security import generate_oauth_state, validate_redirect_uri
-from demo_execution import DemoExecutionError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
+from demo_execution import DemoExecutionError, DemoExecutionNotSentError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
 from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
     transition_order_intent, order_fingerprint, count_unresolved_order_intents,
@@ -1525,6 +1525,8 @@ def ctrader_execute_demo_candidate(
         if selected_volume > original_volume:
             raise DemoExecutionError("Broker margin selector exceeded risk-sized volume.")
         scale = selected_volume / original_volume
+        candidate["expected_margin"] = float(margin_choice["required_margin"])
+        candidate["margin_reserve_fraction"] = 0.50
         candidate["volume_protocol_units"] = selected_volume
         candidate["volume_underlying_units"] = selected_volume / 100
         if candidate.get("risk_budget") is not None:
@@ -1584,8 +1586,27 @@ def ctrader_execute_demo_candidate(
                 account_state=account_state,
                 intent_state="SENT",
             )
+        except DemoExecutionNotSentError as exc:
+            reason = str(exc)[:240] or type(exc).__name__
+            with _connect() as conn:
+                transition_order_intent(
+                    conn, account_id=account_id,
+                    client_order_id=candidate["client_order_id"],
+                    target_state="ABORTED",
+                    details={
+                        "error": type(exc).__name__, "reason": reason,
+                        "orders_submitted": False, "submission_state": "NOT_SENT",
+                        "retry_allowed": True,
+                    },
+                )
+            return {
+                "mode": "DEMO", "status": "NOT_SENT",
+                "orders_submitted": False,
+                "client_order_id": candidate["client_order_id"],
+                "block_reason": reason, "retry_allowed": True,
+            }
         except (DemoExecutionError, CTraderAuthError, RuntimeError, ValueError) as exc:
-            # Preserve the precise, non-secret safety reason for operational diagnosis.
+            # Only transport ambiguity after a possible send remains UNKNOWN.
             reason = str(exc)[:240] or type(exc).__name__
             logger.warning("DEMO execution blocked for %s: %s", candidate.get("symbol"), reason)
             unknown = isinstance(exc, DemoExecutionError) and "unknown" in reason.lower()
@@ -1595,14 +1616,19 @@ def ctrader_execute_demo_candidate(
                     conn, account_id=account_id,
                     client_order_id=candidate["client_order_id"],
                     target_state=target,
-                    details={"error": type(exc).__name__, "reason": reason},
+                    details={
+                        "error": type(exc).__name__, "reason": reason,
+                        "orders_submitted": None if unknown else False,
+                        "submission_state": "UNKNOWN" if unknown else "NOT_SENT",
+                        "retry_allowed": not unknown,
+                    },
                 )
             return {
                 "mode": "DEMO", "status": target,
-                "orders_submitted": unknown,
+                "orders_submitted": None if unknown else False,
                 "client_order_id": candidate["client_order_id"],
                 "block_reason": reason,
-                "retry_allowed": False,
+                "retry_allowed": not unknown,
             }
 
         status = result.get("status")
