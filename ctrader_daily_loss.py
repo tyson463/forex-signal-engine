@@ -9,13 +9,12 @@ import logging
 
 from ctrader_accounts import _configure_response_timeout, _get_reactor, discover_authorized_accounts
 from ctrader_auth import CTraderAuthError, select_demo_account
-logger = logging.getLogger(__name__)
-
-
 from ctrader_session import (
     build_application_auth_request, build_demo_account_auth_request,
     build_daily_deals_request, build_daily_cashflow_request,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _daily_history_parse_error(stage, payload_type, exc):
