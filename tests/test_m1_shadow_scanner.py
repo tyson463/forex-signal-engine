@@ -414,3 +414,50 @@ def test_typed_candidate_and_pipeline_errors_are_proven_not_sent(monkeypatch):
         assert execution["submission_state"] == "NOT_SENT"
         assert execution["retry_allowed"] is True
         assert str(error) == execution["reason"]
+
+
+def test_m1_execution_callbacks_run_concurrently_after_all_symbols_are_evaluated(monkeypatch):
+    from threading import Barrier
+    from m1_shadow_scanner import CandleShadowEvaluator
+
+    now, candles = _fixture()
+    store = set()
+    completed = []
+    barrier = Barrier(2)
+
+    def fake_process(self, **kwargs):
+        return {
+            "signal": "BUY", "strategy_version": "single-candle-impulse-0.1",
+            "reason": "test impulse", "_completed_candle": dict(kwargs["candle"]),
+            "_atr": 0.001, "candle_timestamp": kwargs["candle"]["timestamp"],
+            "symbol": kwargs["symbol"], "duplicate": False,
+        }
+
+    monkeypatch.setattr(CandleShadowEvaluator, "process", fake_process)
+
+    def fetch_quotes(**kwargs):
+        return {"prices": [
+            {"symbol": symbol, "status": "available", "bid": 1.1001,
+             "ask": 1.1002, "bid_timestamp": now, "ask_timestamp": now}
+            for symbol in ("EURUSD", "GBPUSD")
+        ]}
+
+    def execute(decision):
+        barrier.wait(timeout=3)
+        completed.append(decision["symbol"])
+        return {"status": "NOT_SENT", "orders_submitted": False,
+                "submission_state": "NOT_SENT", "retry_allowed": True}
+
+    result = run_m1_shadow_scan(
+        account_id=12345,
+        fetch_history=lambda **kwargs: {"candles": candles},
+        fetch_quotes=fetch_quotes,
+        connect=lambda: FakeConnection(store),
+        now_timestamp=now,
+        symbols=("EURUSD", "GBPUSD"),
+        execute_signal=execute,
+    )
+
+    assert sorted(completed) == ["EURUSD", "GBPUSD"]
+    assert result["execution_attempts"] == 2
+    assert all("execution" in row for row in result["decisions"])
