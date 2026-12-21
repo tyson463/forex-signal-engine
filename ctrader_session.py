@@ -248,6 +248,34 @@ def build_demo_market_order_request(*, account_id: int, symbol_id: int, side: st
     return request
 
 
+
+def build_demo_amend_position_sltp_request(*, account_id: int, position_id: int,
+                                            stop_loss, take_profit):
+    """Build an account-scoped absolute SL/TP repair for an existing DEMO position."""
+    from decimal import Decimal, InvalidOperation
+
+    if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0
+           for value in (account_id, position_id)):
+        raise CTraderAuthError("DEMO protection repair identifiers must be positive integers.")
+    try:
+        stop = Decimal(str(stop_loss))
+        target = Decimal(str(take_profit))
+        if not all(value.is_finite() and value > 0 for value in (stop, target)):
+            raise ValueError
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise CTraderAuthError("DEMO protection repair prices must be finite and positive.") from exc
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAAmendPositionSLTPReq
+    except ImportError as exc:
+        raise CTraderAuthError("Install the official ctrader-open-api SDK before amending protection.") from exc
+    request = ProtoOAAmendPositionSLTPReq()
+    request.ctidTraderAccountId = account_id
+    request.positionId = position_id
+    request.stopLoss = float(stop)
+    request.takeProfit = float(target)
+    return request
+
+
 def build_demo_close_position_request(*, account_id: int, position_id: int, volume: int):
     """Build a full/partial position close request scoped to a positive DEMO position."""
     if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
