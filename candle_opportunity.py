@@ -142,7 +142,7 @@ def evaluate_candle_opportunity(
             "signal": "WAIT",
             "pre_cost_signal": side,
             "cost_status": "BLOCKED",
-            "reason": "Directional candle found, but broker spread exceeds the permitted pip cost.",
+            "reason": "Directional candle found, but Spread exceeds the permitted broker pip cost.",
         }
 
     return {
