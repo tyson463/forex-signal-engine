@@ -851,6 +851,11 @@ def _run_m1_shadow_scan_job(
     # create a queue of overlapping cTrader sessions.
     logger.info("M1_WORKER_SCAN stage=advisory_lock_start")
     with _connect() as scan_lock_conn:
+        # The session-level advisory lock must survive broker I/O, but an open
+        # transaction must not: Neon terminates idle-in-transaction sessions
+        # while the seven-symbol scan is waiting on cTrader. Autocommit keeps
+        # each short DB statement independent while retaining the session lock.
+        scan_lock_conn.autocommit = True
         lock_key = 20261220
         acquired = scan_lock_conn.execute(
             "SELECT pg_try_advisory_lock(%s)", (lock_key,)

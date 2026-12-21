@@ -99,6 +99,43 @@ def test_strong_single_candle_builds_stably_identified_demo_candidate(monkeypatc
     assert result["execution_enabled"] is False
 
 
+
+def test_rounded_stop_geometry_keeps_reward_risk_at_or_above_two(monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr(
+        "candle_candidate_engine.evaluate_candle_opportunity",
+        lambda **kwargs: {"signal": "BUY", "strategy_version": "single-candle-impulse-0.1"},
+    )
+
+    def capture_sizing(**kwargs):
+        captured.update(kwargs)
+        return {
+            "mode": "DEMO", "symbol": "EURUSD", "symbol_id": 1,
+            "digits": 5, "pip_position": 4, "quote_asset_id": 2,
+            "deposit_asset_id": 2, "volume_protocol_units": 100,
+            "risk_budget": 5.0, "estimated_stop_loss": 4.5,
+            "risk_pct": 0.5, "orders_submitted": False,
+        }
+
+    monkeypatch.setattr("candle_candidate_engine.size_verified_demo_trade", capture_sizing)
+    candle, quote, contract, conversion, account = _base()
+    candle["low"] = 1.098926  # Produces a non-tick-aligned raw stop before rounding.
+
+    result = build_demo_candle_candidate(
+        symbol="EURUSD", candle=candle, atr=0.0001,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1_800_000_001,
+    )
+
+    risk = result["entry_price"] - result["stop_loss"]
+    reward = result["take_profit"] - result["entry_price"]
+    assert reward / risk >= 2.0
+    assert captured["take_profit"] == result["take_profit"]
+    assert result["orders_submitted"] is False
+
+
 def test_reward_risk_rejection_includes_exact_candidate_geometry(monkeypatch):
     monkeypatch.setattr(
         "candle_candidate_engine.evaluate_candle_opportunity",
