@@ -45,9 +45,9 @@ def test_no_candidate_result_preserves_fresh_quote_rejection_reason():
 
 def test_independent_broker_reads_are_fetched_concurrently():
     from threading import Barrier
-    from candle_demo_execution import _fetch_pair_concurrently
+    from candle_demo_execution import _fetch_concurrently
 
-    barrier = Barrier(2)
+    barrier = Barrier(3)
 
     def first():
         barrier.wait(timeout=2)
@@ -57,4 +57,10 @@ def test_independent_broker_reads_are_fetched_concurrently():
         barrier.wait(timeout=2)
         return "contract"
 
-    assert _fetch_pair_concurrently(first, second) == ("account", "contract")
+    def third():
+        barrier.wait(timeout=2)
+        return "daily_history"
+
+    assert _fetch_concurrently(first, second, third) == (
+        "account", "contract", "daily_history",
+    )
