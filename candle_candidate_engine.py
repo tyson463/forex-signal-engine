@@ -48,14 +48,23 @@ def build_demo_candle_candidate(
     row = rows[0]
     try:
         bid, ask = float(row["bid"]), float(row["ask"])
-        bid_stamp, ask_stamp = float(row["bid_timestamp"]), float(row["ask_timestamp"])
+        # cTrader event timestamps describe the last market-price update, not
+        # when this client received the subscribed snapshot. Prefer the local
+        # receive timestamps for freshness; retain broker timestamps as the
+        # fallback for older quote providers and deterministic fixtures.
+        bid_stamp = float(row.get("bid_received_at", row["bid_timestamp"]))
+        ask_stamp = float(row.get("ask_received_at", row["ask_timestamp"]))
+        if bid_stamp > 10_000_000_000:
+            bid_stamp /= 1000.0
+        if ask_stamp > 10_000_000_000:
+            ask_stamp /= 1000.0
         now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
         digits, pip_position = int(contract["digits"]), int(contract["pip_position"])
     except (KeyError, TypeError, ValueError) as exc:
         raise CandleCandidateError("Broker quote or contract precision is incomplete.") from exc
     if not all(isfinite(v) for v in (bid, ask, bid_stamp, ask_stamp, now)):
         raise CandleCandidateError("Broker quote contains non-finite values.")
-    bid_age, ask_age = now - bid_stamp / 1000.0, now - ask_stamp / 1000.0
+    bid_age, ask_age = now - bid_stamp, now - ask_stamp
     if any(age < 0 or age > DEFAULT_RISK_LIMITS.max_quote_age_seconds for age in (bid_age, ask_age)):
         raise CandleCandidateError("Broker bid or ask quote is stale.")
     if ask < bid or digits < 2 or not 1 <= pip_position <= digits:
