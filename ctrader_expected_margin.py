@@ -16,16 +16,16 @@ def candidate_margin_volumes(candidate_volume: int, min_volume: int, volume_step
     if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0
            for value in (candidate_volume, min_volume, volume_step)):
         raise ValueError("Candidate and broker volume limits must be positive integers.")
-    if candidate_volume < min_volume or candidate_volume % volume_step:
+    if candidate_volume < min_volume or (candidate_volume - min_volume) % volume_step:
         raise ValueError("Candidate volume is outside broker minimum/step constraints.")
     values = {candidate_volume, min_volume}
     for factor in (Decimal("0.9"), Decimal("0.8"), Decimal("0.7"),
                    Decimal("0.6"), Decimal("0.5"), Decimal("0.4"),
                    Decimal("0.3"), Decimal("0.2"), Decimal("0.1")):
-        raw = (Decimal(candidate_volume) * factor / Decimal(volume_step)).to_integral_value(
+        raw_steps = ((Decimal(candidate_volume) * factor - Decimal(min_volume)) / Decimal(volume_step)).to_integral_value(
             rounding=ROUND_FLOOR
-        ) * Decimal(volume_step)
-        volume = int(raw)
+        )
+        volume = min_volume + int(raw_steps) * volume_step
         if min_volume <= volume <= candidate_volume:
             values.add(volume)
     return sorted(values, reverse=True)
@@ -68,7 +68,8 @@ def select_margin_compatible_volume(*, margins, side: str, free_margin: float,
 
 @serialize_ctrader_connection
 def fetch_demo_expected_margin(*, client_id, client_secret, access_token,
-                               account_id, symbol_id, volumes, timeout=20.0):
+                               account_id, symbol_id, volumes, fallback_money_digits=None,
+                               timeout=20.0):
     """Ask cTrader for broker-calculated margin at several DEMO volumes; never trades."""
     if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0
            for value in (account_id, symbol_id)):
@@ -144,10 +145,16 @@ def fetch_demo_expected_margin(*, client_id, client_secret, access_token,
                     return
                 if stage["value"] == "expected_margin" and message.payloadType == ProtoOAExpectedMarginRes().payloadType:
                     response = Protobuf.extract(message)
-                    if int(response.ctidTraderAccountId) != account_id or not response.HasField("moneyDigits"):
-                        finish(error=CTraderAuthError("cTrader expected-margin response did not match the DEMO account or currency precision."))
+                    if int(response.ctidTraderAccountId) != account_id:
+                        finish(error=CTraderAuthError("cTrader expected-margin response did not match the DEMO account."))
                         return
-                    digits = int(response.moneyDigits)
+                    digits = (
+                        int(response.moneyDigits) if response.HasField("moneyDigits")
+                        else fallback_money_digits
+                    )
+                    if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 12:
+                        finish(error=CTraderAuthError("cTrader expected-margin currency precision is unavailable."))
+                        return
                     if not 0 <= digits <= 12:
                         finish(error=CTraderAuthError("cTrader returned invalid expected-margin precision."))
                         return
