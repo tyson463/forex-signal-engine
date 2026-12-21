@@ -462,3 +462,47 @@ def test_m1_scanner_records_both_sides_even_when_signal_is_wait(monkeypatch):
     assert [row[6] for row in journal_calls] == [1.1002, 1.1001]
     assert result["orders_submitted"] is False
     assert result["live_trading_enabled"] is False
+
+
+
+def test_execution_audit_links_direction_context_and_marks_attempt_as_non_research():
+    from m1_shadow_scanner import _persist_execution_result
+
+    calls = []
+
+    class AuditConnection:
+        def execute(self, sql, params):
+            calls.append((sql, params))
+
+    decision = {
+        "symbol": "EURUSD",
+        "candle_timestamp": 1_800_000_000,
+        "strategy_version": "single-candle-impulse-0.1",
+        "signal": "SELL",
+        "research_only": True,
+        "direction_assessment": {
+            "preferred_side": "SELL", "score": -72.5,
+            "structure": "BEARISH", "research_only": True,
+        },
+        "reason": "Bearish impulse",
+        "pre_cost_signal": "SELL",
+        "body_ratio": 0.72,
+        "close_location": 0.91,
+        "spread_pips": 1.1,
+    }
+    _persist_execution_result(
+        AuditConnection(), decision,
+        {"status": "NOT_SENT", "orders_submitted": False, "retry_allowed": True},
+    )
+
+    assert len(calls) == 1
+    import json
+    audit = json.loads(calls[0][1][0])
+    assert audit["research_only"] is False
+    assert audit["execution_enabled"] is True
+    assert audit["execution_attempted"] is True
+    assert audit["signal"] == "SELL"
+    assert audit["strategy_version"] == "single-candle-impulse-0.1"
+    assert audit["direction_assessment"]["score"] == -72.5
+    assert audit["candle_context"]["body_ratio"] == 0.72
+    assert audit["execution"]["status"] == "NOT_SENT"
