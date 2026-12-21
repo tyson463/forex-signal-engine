@@ -73,7 +73,7 @@ def build_demo_candle_candidate(
     pip_size = 10 ** (-pip_position)
     signal = evaluate_candle_opportunity(
         candle=candle, atr=atr, bid=bid, ask=ask,
-        bid_timestamp=bid_stamp / 1000.0, ask_timestamp=ask_stamp / 1000.0,
+        bid_timestamp=bid_stamp, ask_timestamp=ask_stamp,
         now_timestamp=now, pip_size=pip_size,
         max_spread_to_atr=DEFAULT_RISK_LIMITS.max_spread_to_atr,
     )
