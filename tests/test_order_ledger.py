@@ -105,3 +105,29 @@ def test_no_unresolved_order_intents_returns_zero():
             return Cursor()
 
     assert count_unresolved_order_intents(Connection()) == 0
+
+
+
+def test_unknown_reconciliation_persists_broker_ids_without_changing_state():
+    from order_ledger import merge_order_intent_reconciliation
+
+    class Cursor:
+        rowcount = 1
+
+    class Connection:
+        def execute(self, query, params):
+            self.query = query
+            self.params = params
+            return Cursor()
+
+    conn = Connection()
+    merge_order_intent_reconciliation(
+        conn, account_id=99, client_order_id="FSE-test",
+        details={"order_id": 1234, "position_id": 5678,
+                 "orders_submitted": True, "protection_verified": False},
+    )
+    assert "order_id = COALESCE(%s, order_id)" in conn.query
+    assert "position_id = COALESCE(%s, position_id)" in conn.query
+    assert conn.params[0:2] == (1234, 5678)
+    assert conn.params[3:] == (99, "FSE-test")
+    assert '"orders_submitted": true' in conn.params[2]
