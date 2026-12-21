@@ -126,6 +126,8 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             raise DemoExecutionError("cTrader application credentials and access token are required.")
         if timeout <= 0 or timeout > 60:
             raise DemoExecutionError("Execution timeout must be between 0 and 60 seconds.")
+    except DemoExecutionError as exc:
+        raise DemoExecutionNotSentError(str(exc)) from exc
     
         authorised = discover_authorized_accounts(
             client_id=client_id, client_secret=client_secret,
