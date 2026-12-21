@@ -52,18 +52,30 @@ def test_unverified_exit_confirmation_does_not_allow_new_entry_scan():
 
 
 def test_m1_trigger_acknowledges_before_background_scan(monkeypatch):
-    from fastapi import BackgroundTasks
     import app as app_module
 
     monkeypatch.setattr(app_module, "_require_start_key", lambda value: None)
-    assert not app_module._M1_BACKGROUND_LOCK.locked()
-    tasks = BackgroundTasks()
-    response = app_module.ctrader_m1_shadow_scan(tasks, "test-key")
+    captured = {}
+
+    class FakeThread:
+        def __init__(self, *, target, args, name, daemon):
+            captured.update(target=target, args=args, name=name, daemon=daemon)
+
+        def start(self):
+            captured["started"] = True
+
+    monkeypatch.setattr(app_module.threading, "Thread", FakeThread)
+    response = app_module.ctrader_m1_shadow_scan("test-key")
 
     assert response["status"] == "M1_SCAN_ACCEPTED"
     assert response["accepted"] is True
-    assert len(tasks.tasks) == 1
-    assert tasks.tasks[0].func is app_module._run_m1_shadow_scan_background
+    assert captured == {
+        "target": app_module._run_m1_shadow_scan_background,
+        "args": ("test-key",),
+        "name": "m1-shadow-scan",
+        "daemon": True,
+        "started": True,
+    }
 
 
 
