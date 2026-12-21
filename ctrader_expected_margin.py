@@ -69,7 +69,7 @@ def select_margin_compatible_volume(*, margins, side: str, free_margin: float,
 @serialize_ctrader_connection
 def fetch_demo_expected_margin(*, client_id, client_secret, access_token,
                                account_id, symbol_id, volumes, fallback_money_digits=None,
-                               timeout=20.0):
+                               timeout=20.0, authorized_accounts=None):
     """Ask cTrader for broker-calculated margin at several DEMO volumes; never trades."""
     if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0
            for value in (account_id, symbol_id)):
@@ -82,14 +82,15 @@ def fetch_demo_expected_margin(*, client_id, client_secret, access_token,
         raise CTraderAuthError("Expected-margin volumes must be positive integers.")
     if not all((client_id, client_secret, access_token)) or timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Valid cTrader credentials and timeout are required.")
-    authorised = discover_authorized_accounts(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, timeout=timeout,
-    )
-    select_demo_account(authorised.get("accounts", []), account_id)
-    account_auth = build_demo_account_auth_request(
-        authorised.get("accounts", []), account_id, access_token,
-    )
+    accounts = authorized_accounts
+    if accounts is None:
+        authorised = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
+        )
+        accounts = authorised.get("accounts", [])
+    select_demo_account(accounts, account_id)
+    account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
     reactor = _get_reactor()
     result = Future()
 
