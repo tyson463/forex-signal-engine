@@ -121,3 +121,35 @@ def test_reward_risk_rejection_includes_exact_candidate_geometry(monkeypatch):
     assert "entry=" in str(error.value)
     assert "stop=" in str(error.value)
     assert "target=" in str(error.value)
+
+
+def test_fresh_local_receive_time_overrides_old_broker_price_update_timestamp(monkeypatch):
+    monkeypatch.setattr(
+        "candle_candidate_engine.evaluate_candle_opportunity",
+        lambda **kwargs: {"signal": "BUY", "strategy_version": "single-candle-impulse-0.1"},
+    )
+    monkeypatch.setattr(
+        "candle_candidate_engine.size_verified_demo_trade",
+        lambda **kwargs: {
+            "mode": "DEMO", "symbol": "EURUSD", "symbol_id": 1,
+            "digits": 5, "pip_position": 4, "quote_asset_id": 2,
+            "deposit_asset_id": 2, "volume_protocol_units": 100,
+            "risk_budget": 5.0, "estimated_stop_loss": 4.5,
+            "risk_pct": 0.5, "orders_submitted": False,
+        },
+    )
+    candle, quote, contract, conversion, account = _base()
+    quote["prices"][0]["bid_timestamp"] = 1_799_999_000_000
+    quote["prices"][0]["ask_timestamp"] = 1_799_999_000_000
+    quote["prices"][0]["bid_received_at"] = 1_800_000_000.5
+    quote["prices"][0]["ask_received_at"] = 1_800_000_000.5
+
+    result = build_demo_candle_candidate(
+        symbol="EURUSD", candle=candle, atr=0.001,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1_800_000_001,
+    )
+
+    assert result["candidate"] is True
+    assert result["quote_age_seconds"] == pytest.approx(0.5)
