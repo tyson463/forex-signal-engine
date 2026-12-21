@@ -165,3 +165,36 @@ def test_daily_risk_snapshot_logs_verified_breakdown(caplog):
     assert "limit_pct=1.500000" in message
     assert "realized_pnl=-12.00" in message
     assert "unrealized_pnl=-4.00" in message
+
+
+def test_execution_audit_uses_fresh_candidate_side_and_preserves_scan_signal():
+    from candle_demo_execution import _execution_signal_audit_fields
+
+    audit = _execution_signal_audit_fields(
+        {"signal": "SELL", "candle_timestamp": 100},
+        {
+            "signal": "BUY", "side": "BUY", "candle_timestamp": 160,
+            "direction_selection": {"reason": "fresh_candle_recomputed"},
+        },
+    )
+    assert audit["signal"] == "BUY"
+    assert audit["side"] == "BUY"
+    assert audit["scan_signal"] == "SELL"
+    assert audit["scan_candle_timestamp"] == 100
+    assert audit["executed_candle_timestamp"] == 160
+
+
+def test_execution_audit_rejects_candidate_signal_side_disagreement():
+    from candle_demo_execution import (
+        CandleExecutionPipelineError, _execution_signal_audit_fields,
+    )
+
+    try:
+        _execution_signal_audit_fields(
+            {"signal": "BUY"},
+            {"signal": "BUY", "side": "SELL"},
+        )
+    except CandleExecutionPipelineError as exc:
+        assert "signal and execution side disagree" in str(exc)
+    else:
+        raise AssertionError("mismatched candidate must not be sent")
