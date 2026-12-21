@@ -143,6 +143,14 @@ def _quote_is_snapshot_available(quote, *, now_timestamp=None):
     )
 
 
+def _has_any_fresh_quote(quotes, *, now_timestamp=None):
+    """Return true only when at least one symbol has a complete fresh bid/ask."""
+    return any(
+        _quote_is_snapshot_available(quote, now_timestamp=now_timestamp)
+        for quote in (quotes or {}).values()
+    )
+
+
 @serialize_ctrader_connection
 def fetch_demo_symbols(
     *, client_id: str, client_secret: str, access_token: str,
@@ -347,10 +355,7 @@ def fetch_demo_spot_prices(
             # other symbol. snapshot() revalidates each bid/ask receive time;
             # missing or stale symbols remain explicitly unavailable and can
             # never reach execution as usable prices.
-            if stage["value"] == "spots" and any(
-                _quote_is_snapshot_available(quote, now_timestamp=time.time())
-                for quote in quotes.values()
-            ):
+            if stage["value"] == "spots" and _has_any_fresh_quote(quotes, now_timestamp=time.time()):
                 diagnostic["transport_partial_snapshot"] = True
                 diagnostic["transport_error"] = str(failure)[:240]
                 logger.warning(
