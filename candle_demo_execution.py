@@ -44,6 +44,37 @@ def _common_credentials(token):
     }
 
 
+def _no_candidate_execution_result(symbol, candidate):
+    """Return a safe, retryable diagnostic when fresh data rejects a candle."""
+    candidate_decision = candidate.get("decision")
+    candidate_reason = (
+        candidate_decision.get("reason")
+        if isinstance(candidate_decision, dict) else None
+    ) or candidate.get("reason") or "Fresh broker quote and candle no longer satisfy the entry conditions."
+    return {
+        "status": "NO_CANDIDATE", "signal": "WAIT", "symbol": symbol,
+        "reason": str(candidate_reason)[:240],
+        "candidate_signal": (
+            candidate_decision.get("signal")
+            if isinstance(candidate_decision, dict) else candidate.get("signal")
+        ),
+        "cost_status": (
+            candidate_decision.get("cost_status")
+            if isinstance(candidate_decision, dict) else None
+        ),
+        "spread_pips": (
+            candidate_decision.get("spread_pips")
+            if isinstance(candidate_decision, dict) else None
+        ),
+        "candle_age_seconds": (
+            candidate_decision.get("candle_age_seconds")
+            if isinstance(candidate_decision, dict) else None
+        ),
+        "orders_submitted": False, "submission_state": "NOT_SENT",
+        "retry_allowed": True,
+    }
+
+
 def execute_completed_candle(*, decision, account_id, token_provider, db_connect):
     """Serialize account-level entry checks and submit at most one protected DEMO order."""
     if not isinstance(decision, dict) or decision.get("signal") not in {"BUY", "SELL"}:
@@ -143,33 +174,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
         now_timestamp=datetime.now(timezone.utc).timestamp(),
     )
     if not candidate.get("candidate"):
-        candidate_decision = candidate.get("decision")
-        candidate_reason = (
-            candidate_decision.get("reason")
-            if isinstance(candidate_decision, dict) else None
-        ) or candidate.get("reason") or "Fresh broker quote and candle no longer satisfy the entry conditions."
-        return {
-            "status": "NO_CANDIDATE", "signal": "WAIT", "symbol": symbol,
-            "reason": str(candidate_reason)[:240],
-            "candidate_signal": (
-                candidate_decision.get("signal")
-                if isinstance(candidate_decision, dict) else candidate.get("signal")
-            ),
-            "cost_status": (
-                candidate_decision.get("cost_status")
-                if isinstance(candidate_decision, dict) else None
-            ),
-            "spread_pips": (
-                candidate_decision.get("spread_pips")
-                if isinstance(candidate_decision, dict) else None
-            ),
-            "candle_age_seconds": (
-                candidate_decision.get("candle_age_seconds")
-                if isinstance(candidate_decision, dict) else None
-            ),
-            "orders_submitted": False, "submission_state": "NOT_SENT",
-            "retry_allowed": True,
-        }
+        return _no_candidate_execution_result(symbol, candidate)
 
     # Broker margin is checked before reserving or sending an order. Stop-loss
     # sizing remains the upper risk bound; margin may only reduce that volume.
