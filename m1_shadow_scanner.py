@@ -13,6 +13,7 @@ from candle_shadow_evaluator import CandleShadowEvaluator
 from candle_structure_confirmation import evaluate_candle_with_structure
 from config import EXECUTION_SYMBOLS
 from directional_assessment import assess_direction
+from directional_edge_policy import evaluate_paired_direction_edge
 from directional_outcomes import (
     ensure_directional_outcome_schema,
     record_two_sided_observation,
@@ -50,6 +51,46 @@ def ensure_m1_shadow_schema(conn):
             errors JSONB NOT NULL DEFAULT '[]'::jsonb
         )
     """)
+
+
+def _load_regime_directional_edge(conn, *, account_id, symbol, strategy_version, regime):
+    """Return a research-only paired BUY/SELL edge for this symbol and regime."""
+    if regime not in {"TRENDING_UP", "TRENDING_DOWN", "RANGE", "TRANSITION"}:
+        return {
+            "status": "NOT_ASSESSED_NO_REGIME",
+            "preferred_side": None,
+            "samples": 0,
+            "execution_enabled": False,
+            "signal_count_impact": 0,
+            "research_only": True,
+        }
+    rows = conn.execute("""
+        SELECT (candle_timestamp / 3600) AS hour_bucket,
+               AVG(outcome_1h_pips) FILTER (WHERE side = 'BUY') AS buy_pips,
+               AVG(outcome_1h_pips) FILTER (WHERE side = 'SELL') AS sell_pips
+        FROM directional_outcome_observations
+        WHERE account_id = %s
+          AND symbol = %s
+          AND strategy_version = %s
+          AND observed_at >= NOW() - INTERVAL '30 days'
+          AND outcome_1h_pips IS NOT NULL
+          AND decision_context->'direction_assessment'->>'market_regime' = %s
+        GROUP BY hour_bucket
+        HAVING COUNT(DISTINCT side) = 2
+        ORDER BY hour_bucket DESC
+        LIMIT 500
+    """, (int(account_id), str(symbol).upper(), str(strategy_version), regime)).fetchall()
+    paired = [
+        {"buy_pips": row[1], "sell_pips": row[2]}
+        for row in rows
+        if len(row) >= 3 and row[1] is not None and row[2] is not None
+    ]
+    result = evaluate_paired_direction_edge(paired)
+    result["symbol"] = str(symbol).upper()
+    result["market_regime"] = regime
+    result["horizon"] = "1h"
+    result["lookback_days"] = 30
+    return result
 
 
 def _persist_decision(conn, decision):
@@ -331,6 +372,32 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                             "reason": str(exc)[:180],
                         })
                 decision["directional_outcomes_recorded"] = directional_outcomes_recorded
+                # Historical markouts are grouped into hourly blocks to reduce
+                # false confidence from adjacent M1 observations. This is
+                # diagnostic only and cannot change the execution side.
+                try:
+                    regime = (
+                        direction_assessment.get("market_regime")
+                        if isinstance(direction_assessment, dict) else None
+                    )
+                    with connect() as conn:
+                        decision["directional_edge_policy"] = _load_regime_directional_edge(
+                            conn, account_id=account_id, symbol=symbol,
+                            strategy_version=strategy_version, regime=regime,
+                        )
+                except Exception as exc:
+                    decision["directional_edge_policy"] = {
+                        "status": "UNAVAILABLE",
+                        "preferred_side": None,
+                        "execution_enabled": False,
+                        "signal_count_impact": 0,
+                        "research_only": True,
+                    }
+                    errors.append({
+                        "symbol": symbol,
+                        "error": "directional_edge_policy_" + type(exc).__name__,
+                        "reason": str(exc)[:180],
+                    })
             execution_result = None
             if not decision.get("duplicate"):
                 with connect() as conn:
