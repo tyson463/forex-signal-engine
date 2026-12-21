@@ -141,7 +141,7 @@ def evaluate_candle_opportunity(
             "signal": "WAIT",
             "pre_cost_signal": side,
             "cost_status": "BLOCKED",
-            "reason": "Directional candle found, but spread is too expensive relative to the candle and ATR.",
+            "reason": "Directional candle found, but Spread is too expensive relative to the candle and ATR.",
         }
 
     return {
