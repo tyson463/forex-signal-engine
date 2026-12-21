@@ -19,7 +19,7 @@ class CandidateError(ValueError):
 
 def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
                           contract_response, conversion_snapshot, account_state,
-                          now_timestamp=None, risk_pct=0.5):
+                          now_timestamp=None, risk_pct=0.5, research_only=False):
     """Create a fully sized but NOT submitted DEMO candidate."""
     wanted = "".join(ch for ch in str(symbol).upper() if ch.isalpha())
     if wanted not in EXECUTION_SYMBOLS:
@@ -64,9 +64,9 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
             raise CandidateError(f"{frame} candle timestamp is missing or invalid.")
         if not isfinite(bar_age) or bar_age < -5 or bar_age > maximum_age:
             raise CandidateError(f"{frame} completed candle data is stale.")
-    if conversion_snapshot.get("account_id") != account_state.get("account_id"):
+    if not research_only and conversion_snapshot.get("account_id") != account_state.get("account_id"):
         raise CandidateError("Conversion and account snapshots do not belong to the same DEMO account.")
-    if not conversion_snapshot.get("same_currency"):
+    if not research_only and not conversion_snapshot.get("same_currency"):
         retrieved_at = conversion_snapshot.get("retrieved_at")
         try:
             conversion_time = datetime.fromisoformat(str(retrieved_at).replace("Z", "+00:00"))
@@ -146,6 +146,25 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
                 "research_only": True,
                 "vetoes_execution": False,
             },
+        }
+    if research_only:
+        return {
+            "mode": "DEMO",
+            "candidate": analysis["direction"] in {"BUY", "SELL"},
+            "signal": analysis["direction"],
+            "score": analysis["score"],
+            "classification": analysis["classification"],
+            "strategy_version": analysis.get("strategy_version"),
+            "feature_versions": {
+                frame: features_by_timeframe[frame].get("feature_version")
+                for frame in ("H4", "H1", "M15")
+            },
+            "reasons": analysis["reasons"],
+            "strategy_research": strategy_research,
+            "directional_intelligence": directional_intelligence,
+            "research_only": True,
+            "execution_enabled": False,
+            "orders_submitted": False,
         }
     if any(position.get("symbol_id") == contract.get("symbol_id")
            for position in account_state.get("open_positions", [])):

@@ -308,3 +308,23 @@ def test_candidate_engine_keeps_m15_conflict_blocked_without_both_confirmations(
     assert result["candidate"] is False
     assert result["signal"] == "WAIT"
     assert result["orders_submitted"] is False
+
+
+
+def test_research_only_candidate_bypasses_daily_risk_sizing_and_conversion_requirements():
+    features, quote, contract, conversion, account = fixtures()
+    account["daily_loss_status"] = "LIMIT_REACHED"
+    account["risk_ready"] = False
+    account["open_positions"] = [{"symbol_id": 1}]
+    result = build_demo_candidate(
+        symbol="EURUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=None, account_state=account,
+        now_timestamp=1000, research_only=True,
+    )
+    assert result["candidate"] is True
+    assert result["signal"] == "BUY"
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+    assert "volume_protocol_units" not in result
