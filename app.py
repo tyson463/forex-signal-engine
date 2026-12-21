@@ -745,6 +745,7 @@ def _run_m1_shadow_scan_job(x_start_key: str):
                     m1_signal_count = -1
                 fallback_should_run = _should_run_mtf_demo_fallback(
                     result, gate, unresolved_intents, enabled=mtf_fallback_enabled,
+                    fallback_symbol=fallback_symbol,
                 )
                 if not mtf_fallback_enabled:
                     fallback_audit_status = "SKIPPED_DISABLED"
