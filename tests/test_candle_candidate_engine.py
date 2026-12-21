@@ -153,3 +153,27 @@ def test_fresh_local_receive_time_overrides_old_broker_price_update_timestamp(mo
 
     assert result["candidate"] is True
     assert result["quote_age_seconds"] == pytest.approx(0.5)
+
+
+def test_received_quote_timestamps_are_forwarded_to_signal_evaluator_in_seconds(monkeypatch):
+    captured = {}
+    def evaluate(**kwargs):
+        captured.update(kwargs)
+        return {"signal": "WAIT", "reason": "test"}
+
+    monkeypatch.setattr("candle_candidate_engine.evaluate_candle_opportunity", evaluate)
+    candle, quote, contract, conversion, account = _base()
+    quote["prices"][0]["bid_received_at"] = 1_800_000_000.25
+    quote["prices"][0]["ask_received_at"] = 1_800_000_000.50
+
+    result = build_demo_candle_candidate(
+        symbol="EURUSD", candle=candle, atr=0.001,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1_800_000_001,
+    )
+
+    assert result["candidate"] is False
+    assert captured["bid_timestamp"] == 1_800_000_000.25
+    assert captured["ask_timestamp"] == 1_800_000_000.50
+    assert captured["now_timestamp"] == 1_800_000_001
