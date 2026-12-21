@@ -120,25 +120,62 @@ def build_demo_candle_candidate(
                 and regime == "TRENDING_DOWN"
                 and ema < 0 and momentum < 0 and market_structure < 0
             )
-            if (direction_assessment.get("status") == "ASSESSED"
-                    and preferred in {"BUY", "SELL"} and score >= 65
-                    and aligned and preferred != side):
+            # The assessment score is signed: BUY scores are positive and SELL
+            # scores are negative. Use absolute strength symmetrically; comparing
+            # SELL scores to +65 silently made strong SELL consensus impossible.
+            direction_strength = abs(score)
+            assessment_is_valid = (
+                direction_assessment.get("status") == "ASSESSED"
+                and preferred in {"BUY", "SELL"}
+                and ((preferred == "BUY" and score > 0)
+                     or (preferred == "SELL" and score < 0))
+            )
+            if (assessment_is_valid and preferred != side
+                    and direction_strength >= 65 and aligned):
                 side = preferred
                 direction_selection = {
                     "impulse_side": signal["signal"], "selected_side": side,
                     "override_applied": True,
                     "reason": "same_candle_high_conviction_trend_momentum_structure_consensus",
-                    "assessment_score": score, "structure": structure,
-                    "market_regime": regime,
+                    "assessment_score": score, "assessment_strength": direction_strength,
+                    "structure": structure, "market_regime": regime,
                     "ema_trend": ema, "short_momentum": momentum,
                     "market_structure": market_structure,
+                }
+            elif (assessment_is_valid and preferred != side
+                  and direction_strength >= 40):
+                # A materially opposing completed-candle assessment is not a
+                # reason to flip blindly. It is evidence the impulse entry is
+                # conflicted; stand aside unless the full high-conviction
+                # alignment above justifies a directional correction.
+                return {
+                    "mode": "DEMO", "candidate": False, "signal": "WAIT",
+                    "orders_submitted": False, "execution_enabled": False,
+                    "research_only": False,
+                    "decision": {
+                        **signal,
+                        "signal": "WAIT",
+                        "reason": "M1 impulse conflicts with material trend, momentum and structure evidence.",
+                        "direction_assessment": direction_assessment,
+                        "direction_selection": {
+                            "impulse_side": signal["signal"],
+                            "selected_side": "WAIT",
+                            "override_applied": False,
+                            "reason": "material_opposing_directional_evidence",
+                            "assessment_score": score,
+                            "assessment_strength": direction_strength,
+                            "market_regime": regime,
+                            "structure": structure,
+                        },
+                    },
                 }
             else:
                 direction_selection = {
                     "impulse_side": signal["signal"], "selected_side": side,
                     "override_applied": False,
                     "reason": "consensus_not_strong_or_not_aligned",
-                    "assessment_score": score, "market_regime": regime,
+                    "assessment_score": score, "assessment_strength": direction_strength,
+                    "market_regime": regime,
                 }
         except (TypeError, ValueError, OverflowError):
             direction_selection["reason"] = "invalid_direction_assessment"
@@ -146,6 +183,27 @@ def build_demo_candle_candidate(
     atr_value = float(atr)
     if not isfinite(atr_value) or atr_value <= 0:
         raise CandleCandidateError("ATR must be finite and positive.")
+    # Do not chase a completed M1 impulse after price has already travelled
+    # materially away from its close. Also reject a failed impulse that has
+    # moved too far back through its close before the broker entry snapshot.
+    entry_distance_atr = abs(entry - float(candle["close"])) / atr_value
+    max_entry_distance_atr = 0.35
+    if entry_distance_atr > max_entry_distance_atr:
+        return {
+            "mode": "DEMO", "candidate": False, "signal": "WAIT",
+            "orders_submitted": False, "execution_enabled": False,
+            "research_only": False,
+            "decision": {
+                **signal,
+                "signal": "WAIT",
+                "reason": "Entry quote moved too far from the completed signal candle close; avoid chasing or entering a failed impulse.",
+                "entry_distance_atr": round(entry_distance_atr, 4),
+                "max_entry_distance_atr": max_entry_distance_atr,
+                "direction_selection": direction_selection,
+            },
+        }
+    direction_selection["entry_distance_atr"] = round(entry_distance_atr, 4)
+    direction_selection["max_entry_distance_atr"] = max_entry_distance_atr
     # Put protection beyond the signal candle extreme with a small ATR buffer.
     # A 2R target is derived from the actual rounded stop distance.
     if side == "BUY":
