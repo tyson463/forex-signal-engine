@@ -203,17 +203,20 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
 def fetch_demo_account_state(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, timeout: float = 20.0,
+    authorized_accounts: list[dict] | None = None,
 ):
     """Fetch DEMO balance, equity and open positions; never sends trading requests."""
     if not all((client_id, client_secret, access_token)):
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Account-state timeout must be between 0 and 60 seconds.")
-    authorised = discover_authorized_accounts(
-        client_id=client_id, client_secret=client_secret,
-        access_token=access_token, timeout=timeout,
-    )
-    accounts = authorised.get("accounts", [])
+    accounts = authorized_accounts
+    if accounts is None:
+        authorised = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=timeout,
+        )
+        accounts = authorised.get("accounts", [])
     select_demo_account(accounts, account_id)
     account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
     reactor = _get_reactor()
