@@ -88,3 +88,20 @@ def test_mtf_fallback_requires_empty_m1_and_healthy_profit_manager(monkeypatch):
     assert app_module._should_run_mtf_demo_fallback(
         {"signals": 0}, "ALLOW_DEMO", 0, enabled=False,
     ) is False
+
+def test_scheduled_m1_scan_arms_guarded_demo_execution(monkeypatch):
+    import app as app_module
+
+    captured = {}
+
+    def fake_scan(key, period, *, force_research_only):
+        captured.update(key=key, period=period, force_research_only=force_research_only)
+        return {"signals": 0, "execution_enabled": not force_research_only}
+
+    monkeypatch.setattr(app_module, "_run_ctrader_candle_shadow_scan", fake_scan)
+    result = app_module._run_scheduled_m1_demo_scan("test-key")
+
+    assert captured == {
+        "key": "test-key", "period": "M1", "force_research_only": False,
+    }
+    assert result["execution_enabled"] is True
