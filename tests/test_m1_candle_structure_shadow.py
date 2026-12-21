@@ -63,7 +63,7 @@ def test_m1_scanner_persists_candle_only_and_hybrid_separately_without_execution
 
     versions = {key[2] for key in store}
     assert "single-candle-impulse-0.1" in versions
-    assert "candle-plus-structure-0.1" in versions
+    assert "candle-plus-structure-0.2" in versions
     assert len(result["hybrid_decisions"]) == 1
     hybrid = result["hybrid_decisions"][0]
     assert hybrid["research_only"] is True
