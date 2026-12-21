@@ -515,15 +515,21 @@ def _should_run_mtf_demo_fallback(m1_result, gate, unresolved_intents, *, enable
         if not isinstance(m1_result, dict):
             return False
         # Legacy callers have no candidate symbol to apply the new scoped
-        # policy to. Preserve their original zero-signal contract; the actual
-        # scan path always supplies fallback_symbol and can rotate to another
-        # eligible pair after a definitive M1 outcome.
+        # policy to. Permit zero signals, or a complete set of definitively
+        # terminal M1 outcomes; missing/ambiguous outcomes remain blocked.
         try:
-            if int(m1_result.get("signals", -1)) != 0:
-                return False
+            signal_count = int(m1_result.get("signals", -1))
         except (TypeError, ValueError):
             return False
-        for decision in m1_result.get("decisions", []):
+        decisions = [
+            item for item in m1_result.get("decisions", [])
+            if isinstance(item, dict)
+            and item.get("signal") in {"BUY", "SELL"}
+            and not item.get("duplicate")
+        ]
+        if signal_count < 0 or (signal_count > 0 and len(decisions) != signal_count):
+            return False
+        for decision in decisions:
             if not isinstance(decision, dict) or decision.get("signal") not in {"BUY", "SELL"}:
                 continue
             if decision.get("duplicate"):
