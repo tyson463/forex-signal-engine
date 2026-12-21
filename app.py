@@ -1716,23 +1716,23 @@ def ctrader_demo_candidate(
         if account_before.get("mode") != "DEMO" or not account_before.get("account_classification_confirmed"):
             raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
         now = datetime.now(timezone.utc)
-        account_after = fetch_demo_account_state(**common)
-        if account_after.get("mode") != "DEMO" or not account_after.get("account_classification_confirmed"):
-            raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
         if not research_only:
             if account_before.get("balance_version") is None:
                 raise HTTPException(status_code=409, detail="Broker balance version is unavailable; daily risk cannot be reconciled.")
-            if (
-                account_after.get("balance_version") != account_before.get("balance_version")
-                or account_after.get("balance") != account_before.get("balance")
-            ):
-                raise HTTPException(status_code=409, detail="Account balance changed during daily-history reconciliation; retry with a fresh candidate.")
             day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
             from_ms = int(day_start.timestamp() * 1000)
             to_ms = int(now.timestamp() * 1000)
             history = fetch_demo_daily_history(
                 **common, from_timestamp=from_ms, to_timestamp=to_ms,
             )
+            account_after = fetch_demo_account_state(**common)
+            if (
+                account_after.get("balance_version") != account_before.get("balance_version")
+                or account_after.get("balance") != account_before.get("balance")
+            ):
+                raise HTTPException(status_code=409, detail="Account balance changed during daily-history reconciliation; retry with a fresh candidate.")
+            if account_after.get("mode") != "DEMO" or not account_after.get("account_classification_confirmed"):
+                raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
             daily = summarise_daily_loss(
                 account_id=account_id,
                 deals_response=history["deals"],
@@ -1758,6 +1758,9 @@ def ctrader_demo_candidate(
         else:
             # Directional research remains available during risk pauses. This
             # branch is read-only and deliberately does not size or authorize orders.
+            account_after = fetch_demo_account_state(**common)
+            if account_after.get("mode") != "DEMO" or not account_after.get("account_classification_confirmed"):
+                raise HTTPException(status_code=403, detail="A verified DEMO account is required.")
             daily = {"status": "SKIPPED_RESEARCH_ONLY"}
             verified_account = {
                 **account_after,
