@@ -183,6 +183,15 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         fresh_total_exposure = int(fresh_account.get("open_positions_count", 999)) + int(fresh_account.get("pending_orders_count", 999))
         if fresh_total_exposure >= DEFAULT_RISK_LIMITS.max_open_positions:
             raise DemoExecutionError("Maximum open positions or pending orders reached before execution.")
+        expected_margin = candidate.get("expected_margin")
+        if expected_margin is not None:
+            fresh_free_margin = fresh_account.get("free_margin")
+            reserve_fraction = float(candidate.get("margin_reserve_fraction", 0.50))
+            if (not fresh_account.get("used_margin_verified")
+                    or fresh_free_margin is None
+                    or float(fresh_free_margin) <= 0
+                    or float(expected_margin) > float(fresh_free_margin) * (1.0 - reserve_fraction)):
+                raise DemoExecutionError("Fresh broker free margin no longer supports the selected volume; regenerate the candidate.")
         if any(row.get("symbol_id") == int(candidate["symbol_id"])
                for row in fresh_account.get("open_positions", [])):
             raise DemoExecutionError("A position for this symbol appeared before execution.")
