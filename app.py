@@ -33,7 +33,7 @@ from demo_execution import DemoExecutionError, DemoExecutionNotSentError, _prefl
 from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
     transition_order_intent, order_fingerprint, count_unresolved_order_intents,
-    has_unresolved_order_intent_for_symbol,
+    has_unresolved_order_intent_for_symbol, merge_order_intent_reconciliation,
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_expected_margin import candidate_margin_volumes, select_margin_compatible_volume, fetch_demo_expected_margin
@@ -544,12 +544,10 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                     continue
                 if target == current_state == "UNKNOWN":
                     with _connect() as conn:
-                        conn.execute("""
-                            UPDATE demo_order_intents
-                            SET result_json = result_json || %s::jsonb,
-                                updated_at = NOW()
-                            WHERE account_id = %s AND client_order_id = %s
-                        """, (json.dumps(details, sort_keys=True), account_id, client_order_id))
+                        merge_order_intent_reconciliation(
+                            conn, account_id=account_id,
+                            client_order_id=client_order_id, details=details,
+                        )
                     updated += 1
                     continue
                 with _connect() as conn:
