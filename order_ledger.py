@@ -178,6 +178,28 @@ def transition_order_intent(conn, *, account_id, client_order_id, target_state, 
 
 
 
+def merge_order_intent_reconciliation(conn, *, account_id, client_order_id, details):
+    """Persist broker evidence even when an UNKNOWN intent remains unresolved.
+
+    The ledger state may correctly stay UNKNOWN while a protective close awaits
+    deal-history proof. Broker order/position IDs must still be copied to their
+    indexed columns so later reconciliation can correlate the same trade.
+    """
+    payload = json.dumps(details or {}, sort_keys=True)
+    conn.execute("""
+        UPDATE demo_order_intents
+        SET order_id = COALESCE(%s, order_id),
+            position_id = COALESCE(%s, position_id),
+            result_json = result_json || %s::jsonb,
+            updated_at = NOW()
+        WHERE account_id = %s AND client_order_id = %s
+    """, (
+        (details or {}).get("order_id"),
+        (details or {}).get("position_id"),
+        payload, account_id, client_order_id,
+    ))
+
+
 def count_unresolved_order_intents(conn):
     """Count sends whose broker outcome still needs reconciliation.
 
