@@ -278,6 +278,16 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
 
 
+def _profit_exit_intent_retryable(state, result):
+    """Only a broker-confirmed NOT_SENT close may be retried automatically."""
+    return (
+        state == "NOT_SENT"
+        and isinstance(result, dict)
+        and result.get("status") == "NOT_SENT"
+        and result.get("orders_submitted") is False
+    )
+
+
 def _position_has_verified_protection(position):
     """Require positive broker-reported stop-loss AND take-profit values."""
     if not isinstance(position, dict):
@@ -2465,17 +2475,42 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     RETURNING position_id
                 """, (account_id, int(fresh_target["position_id"]),
                       int(fresh_keeper["position_id"]) if fresh_keeper else None)).fetchone()
+                if not reserved:
+                    # A prior NOT_SENT result is definitive evidence that no
+                    # close request reached cTrader. Claim a fresh one-shot
+                    # attempt atomically; UNKNOWN/possibly-sent outcomes remain
+                    # permanently non-retryable without broker reconciliation.
+                    reserved = conn.execute("""
+                        UPDATE profit_exit_intents
+                        SET keep_position_id = %s,
+                            state = 'SENT',
+                            created_at = NOW(),
+                            result = jsonb_build_object(
+                                'status', 'RETRY_RESERVED',
+                                'reason', 'previous_close_proven_not_sent',
+                                'orders_submitted', false
+                            )
+                        WHERE account_id = %s
+                          AND position_id = %s
+                          AND state = 'NOT_SENT'
+                          AND result->>'status' = 'NOT_SENT'
+                          AND result->>'orders_submitted' = 'false'
+                        RETURNING position_id
+                    """, (
+                        int(fresh_keeper["position_id"]) if fresh_keeper else None,
+                        account_id, int(fresh_target["position_id"]),
+                    )).fetchone()
             if not reserved:
-                # The durable one-shot close intent prevents a duplicate close,
-                # but it must not starve independent entry opportunities.
+                # Ambiguous or previously submitted close intents are never
+                # resent automatically; independent entry scanning continues.
                 logger.info(
-                    "DEMO profit close already attempted position_id=%s; continuing entry scan without retry",
+                    "DEMO profit close already attempted or outcome ambiguous position_id=%s; continuing entry scan",
                     int(fresh_target["position_id"]),
                 )
                 decision = {
                     **decision,
                     "action": "HOLD_ALREADY_ATTEMPTED",
-                    "hold_reason": "durable_profit_exit_intent_exists",
+                    "hold_reason": "durable_profit_exit_intent_exists_or_outcome_ambiguous",
                 }
             else:
                 logger.warning(
