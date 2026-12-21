@@ -1,4 +1,4 @@
-from profit_exit_manager import choose_weaker_position, fresh_exit_still_valid
+from profit_exit_manager import (\n    PROFIT_EXIT_SAMPLE_RETENTION_MS, choose_weaker_position, fresh_exit_still_valid,\n)
 
 
 def snapshot(combined=8.0):
@@ -382,3 +382,4 @@ def test_material_peak_profit_is_protected_even_after_pnl_crosses_below_zero():
     assert fresh_exit_still_valid(
         result, fresh_target_pnl=-0.10, fresh_combined_pnl=-0.10,
     )
+\n\ndef test_profit_exit_samples_are_retained_for_thirty_days():\n    assert PROFIT_EXIT_SAMPLE_RETENTION_MS == 30 * 24 * 60 * 60 * 1000\n
