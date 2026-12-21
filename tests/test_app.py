@@ -82,6 +82,34 @@ def test_existing_profit_exit_intent_does_not_return_before_entry_scan():
     assert '"status": "PROFIT_EXIT_ALREADY_ATTEMPTED"' not in source
 
 
+def test_profit_exit_retry_requires_proven_not_sent_result():
+    from app import _profit_exit_intent_retryable
+
+    assert _profit_exit_intent_retryable(
+        "NOT_SENT", {"status": "NOT_SENT", "orders_submitted": False}
+    )
+    assert not _profit_exit_intent_retryable(
+        "UNKNOWN", {"status": "UNKNOWN", "orders_submitted": None}
+    )
+    assert not _profit_exit_intent_retryable(
+        "NOT_SENT", {"status": "NOT_SENT", "orders_submitted": True}
+    )
+    assert not _profit_exit_intent_retryable(
+        "NOT_SENT", {"status": "UNKNOWN", "orders_submitted": False}
+    )
+
+
+def test_profit_exit_retry_sql_only_reclaims_proven_not_sent_intents():
+    import inspect
+    import app as app_module
+
+    source = inspect.getsource(app_module.ctrader_autonomous_demo_tick)
+    assert "state = 'NOT_SENT'" in source
+    assert "result->>'status' = 'NOT_SENT'" in source
+    assert "result->>'orders_submitted' = 'false'" in source
+    assert "previous_close_proven_not_sent" in source
+
+
 def test_daily_risk_routes_use_nairobi_midnight_window():
     import inspect
     import app as app_module
