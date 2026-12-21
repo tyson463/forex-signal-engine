@@ -175,6 +175,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
         margin_snapshot = fetch_demo_expected_margin(
             **common, account_id=account_id,
             symbol_id=int(candidate["symbol_id"]), volumes=trial_volumes,
+            fallback_money_digits=int(verified_account["money_digits"]),
         )
         if (margin_snapshot.get("mode") != "DEMO"
                 or margin_snapshot.get("account_id") != account_id
