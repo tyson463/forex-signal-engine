@@ -95,6 +95,12 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
                 "symbol_id": int(trade.symbolId),
                 "side": "BUY" if int(trade.tradeSide) == 1 else "SELL",
                 "label": str(getattr(trade, "label", "") or "")[:80],
+                "used_margin": (
+                    _money(
+                        position.usedMargin,
+                        int(position.moneyDigits) if position.HasField("moneyDigits") else int(trader.moneyDigits),
+                    ) if position.HasField("usedMargin") else None
+                ),
                 "volume_units": int(trade.volume) / 100,
                 "volume_protocol_units": int(trade.volume),
                 "entry_price": float(position.price) if position.HasField("price") else None,
@@ -137,6 +143,9 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
             row["net_unrealized_pnl"] = round(pnl_by_id[row["position_id"]], 8)
         net_unrealized = sum(pnl_by_id.values())
         equity = balance + net_unrealized
+        used_margin_verified = all(row.get("used_margin") is not None for row in open_positions)
+        used_margin = sum(float(row["used_margin"]) for row in open_positions) if used_margin_verified else None
+        free_margin = equity - used_margin if used_margin is not None else None
         if balance <= 0 or equity <= 0:
             raise CTraderAuthError("cTrader returned a non-positive account balance or equity.")
         return {
@@ -156,6 +165,10 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
             "ib_bonus": _money(trader.ibBonus, int(trader.moneyDigits)) if trader.HasField("ibBonus") else 0.0,
             "non_withdrawable_bonus": _money(trader.nonWithdrawableBonus, int(trader.moneyDigits)) if trader.HasField("nonWithdrawableBonus") else 0.0,
             "is_limited_risk": bool(trader.isLimitedRisk) if trader.HasField("isLimitedRisk") else False,
+            "limited_risk_margin_calculation_strategy": (
+                int(trader.limitedRiskMarginCalculationStrategy)
+                if trader.HasField("limitedRiskMarginCalculationStrategy") else None
+            ),
             "swap_free": bool(trader.swapFree) if trader.HasField("swapFree") else False,
             "account_classification_confirmed": True,
             "read_only": True,
@@ -163,6 +176,9 @@ def summarise_account_state(trader, reconcile, pnl, assets=None):
             "balance": round(balance, 8),
             "balance_version": int(trader.balanceVersion) if trader.HasField("balanceVersion") else None,
             "equity": round(equity, 8),
+            "used_margin": round(used_margin, 8) if used_margin is not None else None,
+            "used_margin_verified": used_margin_verified,
+            "free_margin": round(free_margin, 8) if free_margin is not None else None,
             "access_rights": int(trader.accessRights) if trader.HasField("accessRights") else None,
             "trading_permission_confirmed": (
                 trader.HasField("accessRights") and int(trader.accessRights) == 0
