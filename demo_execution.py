@@ -75,8 +75,9 @@ def _preflight(*, candidate, account_state, account_id):
         raise DemoExecutionError("Daily-loss history is not verified.")
     if float(account_state.get("daily_loss_pct", 100)) >= DEFAULT_RISK_LIMITS.max_daily_loss_pct:
         raise DemoExecutionError("Daily loss limit has been reached.")
-    if int(account_state.get("open_positions_count", 999)) >= DEFAULT_RISK_LIMITS.max_open_positions:
-        raise DemoExecutionError("Maximum open positions reached.")
+    total_exposure = int(account_state.get("open_positions_count", 999)) + int(account_state.get("pending_orders_count", 999))
+    if total_exposure >= DEFAULT_RISK_LIMITS.max_open_positions:
+        raise DemoExecutionError("Maximum open positions or pending orders reached.")
     symbol_id = int(candidate.get("symbol_id", 0))
     if symbol_id <= 0:
         raise DemoExecutionError("Candidate broker symbol ID is missing.")
@@ -171,8 +172,9 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             raise DemoExecutionError("Account equity changed; regenerate the position size before execution.")
     except (KeyError, TypeError, ValueError):
         raise DemoExecutionError("Candidate equity basis is unavailable.")
-    if fresh_account.get("open_positions_count", 999) >= DEFAULT_RISK_LIMITS.max_open_positions:
-        raise DemoExecutionError("Maximum open positions reached before execution.")
+    fresh_total_exposure = int(fresh_account.get("open_positions_count", 999)) + int(fresh_account.get("pending_orders_count", 999))
+    if fresh_total_exposure >= DEFAULT_RISK_LIMITS.max_open_positions:
+        raise DemoExecutionError("Maximum open positions or pending orders reached before execution.")
     if any(row.get("symbol_id") == int(candidate["symbol_id"])
            for row in fresh_account.get("open_positions", [])):
         raise DemoExecutionError("A position for this symbol appeared before execution.")
@@ -256,8 +258,9 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         for stamp in (bid_timestamp, ask_timestamp)
     ):
         raise DemoExecutionError("Executable bid/ask expired before order submission.")
-    if fresh_account.get("open_positions_count", 999) >= DEFAULT_RISK_LIMITS.max_open_positions:
-        raise DemoExecutionError("Maximum open positions reached before execution.")
+    fresh_total_exposure = int(fresh_account.get("open_positions_count", 999)) + int(fresh_account.get("pending_orders_count", 999))
+    if fresh_total_exposure >= DEFAULT_RISK_LIMITS.max_open_positions:
+        raise DemoExecutionError("Maximum open positions or pending orders reached before execution.")
     if any(row.get("symbol_id") == int(candidate["symbol_id"])
            for row in fresh_account.get("open_positions", [])):
         raise DemoExecutionError("A position for this symbol appeared before execution.")

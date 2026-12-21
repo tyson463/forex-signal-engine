@@ -25,7 +25,7 @@ def fixtures():
         "is_limited_risk": False, "swap_free": False,
         "daily_loss_status": "VERIFIED", "risk_ready": True,
         "daily_loss_pct": 0.1, "open_positions_count": 0,
-        "open_positions": [],
+        "pending_orders_count": 0, "open_positions": [],
         "as_of_utc": datetime.now(timezone.utc).isoformat(),
     }
     return candidate, account
@@ -91,6 +91,16 @@ def test_execution_function_does_not_connect_when_autonomy_switch_is_off(monkeyp
             account_id=99, candidate=candidate, account_state=account,
             intent_state="SENT",
         )
+
+
+def test_execution_gate_counts_pending_orders_toward_exposure_limit(monkeypatch):
+    monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
+    candidate, account = fixtures()
+    account["pending_orders_count"] = 1
+    from config import DEFAULT_RISK_LIMITS
+    account["open_positions_count"] = DEFAULT_RISK_LIMITS.max_open_positions - 1
+    with pytest.raises(DemoExecutionError, match="pending orders"):
+        _preflight(candidate=candidate, account_state=account, account_id=99)
 
 
 def test_execution_gate_rejects_limited_risk_and_swap_free_accounts(monkeypatch):

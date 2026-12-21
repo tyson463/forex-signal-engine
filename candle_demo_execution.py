@@ -21,6 +21,7 @@ from demo_execution import (
 )
 from order_ledger import (
     order_fingerprint, reserve_order_intent, transition_order_intent,
+    has_unresolved_order_intent_for_symbol,
 )
 
 logger = logging.getLogger("candle-demo-execution")
@@ -62,6 +63,17 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
     symbol = str(decision.get("symbol") or "").upper()
     if not isinstance(candle, dict) or atr is None or not symbol:
         raise CandleExecutionPipelineError("Completed candle, ATR or symbol context is missing.")
+    # An ambiguous order blocks retries for that pair only. Other pairs may
+    # proceed through the normal account-wide position/pending-order risk gates.
+    with db_connect() as conn:
+        if has_unresolved_order_intent_for_symbol(
+            conn, account_id=account_id, symbol=symbol,
+        ):
+            return {
+                "status": "BLOCKED_UNRESOLVED_SYMBOL_INTENT",
+                "symbol": symbol, "orders_submitted": False,
+                "reason": "A prior broker submission for this symbol still requires reconciliation.",
+            }
 
     token = token_provider()
     common = _common_credentials(token)

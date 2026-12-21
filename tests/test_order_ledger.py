@@ -4,6 +4,7 @@ from order_ledger import (
     OrderLedgerError, can_send_order, make_client_order_id,
     make_signal_key, order_fingerprint, transition_allowed,
     count_unresolved_order_intents, can_rearm_aborted_intent,
+    has_unresolved_order_intent_for_symbol,
 )
 
 
@@ -51,6 +52,18 @@ def test_only_confirmed_not_sent_aborts_can_be_rearmed():
     assert not can_rearm_aborted_intent("ABORTED", {"orders_submitted": True})
     assert not can_rearm_aborted_intent("ABORTED", {})
     assert not can_rearm_aborted_intent("UNKNOWN", {"orders_submitted": False})
+
+
+def test_unresolved_intent_is_scoped_to_its_symbol():
+    class Cursor:
+        def fetchone(self):
+            return (True,)
+    class Connection:
+        def execute(self, sql, params):
+            assert "split_part(signal_key, '|', 2)" in sql
+            assert params == (99, "EURUSD", "EURUSD")
+            return Cursor()
+    assert has_unresolved_order_intent_for_symbol(Connection(), account_id=99, symbol="EURUSD")
 
 
 def test_signal_identity_rejects_missing_values():

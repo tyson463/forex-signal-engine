@@ -393,7 +393,9 @@ def _run_m1_shadow_scan_job(x_start_key: str):
             }
             due_periods = due_research_timeframes(schedule_now, last_scanned_at)
             logger.info("M1_WORKER_SCAN stage=schedule_ready due_periods=%s unresolved_intents=%s", due_periods, unresolved_intents)
-            force_research_only = gate == "RESEARCH_ONLY" or unresolved_intents > 0
+            # An unresolved intent is isolated to its symbol by the execution
+            # ledger. Do not suppress valid signals on every other FX pair.
+            force_research_only = gate == "RESEARCH_ONLY"
             logger.info("M1_WORKER_SCAN stage=m1_scan_start research_only=%s", force_research_only)
             result = _run_ctrader_candle_shadow_scan(
                 x_start_key, "M1", force_research_only=force_research_only,
@@ -533,14 +535,13 @@ def _run_m1_shadow_scan_job(x_start_key: str):
 
             actual_execution_enabled = bool(result.get("execution_enabled", False))
             result["entry_execution_gate"] = (
-                "BLOCK_UNRESOLVED_ORDER" if unresolved_intents > 0
-                else "ALLOW_DEMO" if actual_execution_enabled
+                "ALLOW_DEMO_SYMBOL_GUARDED" if actual_execution_enabled
                 else "RESEARCH_ONLY"
             )
-            if unresolved_intents > 0:
-                result["entry_execution_block_reason"] = "unresolved_order_intent_requires_broker_reconciliation"
-            elif not actual_execution_enabled:
+            if not actual_execution_enabled:
                 result["entry_execution_block_reason"] = "demo_entry_execution_disabled_by_environment_or_schedule"
+            if unresolved_intents > 0:
+                result["unresolved_intents_symbol_guarded"] = True
             m1_orders_submitted = result.get("orders_submitted")
             manager_orders_submitted = manager_result.get("orders_submitted")
             fallback_orders_submitted = (

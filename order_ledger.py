@@ -61,6 +61,22 @@ def can_rearm_aborted_intent(state, details):
     return state == "ABORTED" and isinstance(details, dict) and details.get("orders_submitted") is False
 
 
+def has_unresolved_order_intent_for_symbol(conn, *, account_id, symbol):
+    """Keep an ambiguous broker submission isolated to its own symbol."""
+    row = conn.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM demo_order_intents
+            WHERE account_id = %s
+              AND state IN ('SENT', 'ACCEPTED', 'FILLED_UNVERIFIED', 'PARTIAL', 'UNKNOWN')
+              AND (
+                  UPPER(COALESCE(result_json->>'symbol', '')) = UPPER(%s)
+                  OR UPPER(split_part(signal_key, '|', 2)) = UPPER(%s)
+              )
+        )
+    """, (account_id, symbol, symbol)).fetchone()
+    return bool(row[0]) if row else False
+
+
 def can_send_order(state):
     """A network send is permitted only before the first send attempt."""
     return state == "PREPARED"
