@@ -4,6 +4,7 @@ from ctrader_connection_lock import serialize_ctrader_connection
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation
 import logging
 
@@ -15,6 +16,19 @@ from ctrader_session import (
 )
 
 logger = logging.getLogger(__name__)
+
+KENYA_TIMEZONE = ZoneInfo("Africa/Nairobi")
+
+
+def nairobi_daily_history_window(now=None):
+    """Return the Nairobi calendar-day history window in UTC milliseconds."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    local_now = current.astimezone(KENYA_TIMEZONE)
+    local_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    utc_start = local_start.astimezone(timezone.utc)
+    return int(utc_start.timestamp() * 1000), int(current.timestamp() * 1000)
 
 
 def _daily_history_parse_error(stage, payload_type, exc):
@@ -43,7 +57,7 @@ def _money(value, digits, label):
 def summarise_daily_loss(*, account_id, deals_response, cashflow_response,
                          current_balance, current_equity, net_unrealized_pnl,
                          money_digits, bonus_balances, from_timestamp, to_timestamp):
-    """Reconstruct UTC-day trading PnL; unsupported balance movements fail closed."""
+    """Reconstruct Nairobi-calendar-day trading PnL; unsupported balance movements fail closed."""
     if int(deals_response.ctidTraderAccountId) != account_id or int(cashflow_response.ctidTraderAccountId) != account_id:
         raise CTraderAuthError("Daily history belongs to a different cTrader account.")
     if isinstance(money_digits, bool) or not isinstance(money_digits, int) or not 0 <= money_digits <= 12:
@@ -133,6 +147,7 @@ def summarise_daily_loss(*, account_id, deals_response, cashflow_response,
         "daily_loss_status": "VERIFIED",
         "risk_ready": True,
         "day_start_utc": datetime.fromtimestamp(from_timestamp / 1000, timezone.utc).isoformat(),
+        "day_start_local": datetime.fromtimestamp(from_timestamp / 1000, timezone.utc).astimezone(KENYA_TIMEZONE).isoformat(),
         "as_of_utc": datetime.fromtimestamp(to_timestamp / 1000, timezone.utc).isoformat(),
         "history_complete": True,
     }
@@ -153,7 +168,7 @@ def _resolve_daily_history_authorization(*, client_id, client_secret, access_tok
 @serialize_ctrader_connection
 def fetch_demo_daily_history(*, client_id, client_secret, access_token, account_id,
                              from_timestamp, to_timestamp, timeout=20.0, authorized_accounts=None):
-    """Fetch UTC-day deals and cashflows from cTrader DEMO; never sends trade requests."""
+    """Fetch Nairobi-calendar-day deals and cashflows from cTrader DEMO; never sends trade requests."""
     if not all((client_id, client_secret, access_token)):
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
