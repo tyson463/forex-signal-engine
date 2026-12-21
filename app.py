@@ -750,22 +750,22 @@ def _run_m1_shadow_scan_job(x_start_key: str):
                 elif gate != "ALLOW_DEMO":
                     fallback_audit_status = "SKIPPED_GATE"
                     fallback_audit_reason = "profit_manager_gate_not_allow_demo"
-                elif m1_signal_count != 0:
-                    fallback_audit_status = "SKIPPED_M1_HAS_SIGNAL"
-                    fallback_audit_reason = "M1_signal_count_not_zero"
-                elif not fallback_should_run:
-                    fallback_audit_status = "SKIPPED_INVALID_SCAN"
-                    fallback_audit_reason = "M1 scan result failed fallback eligibility validation"
-                elif isinstance(mtf_fallback_result, dict):
+                elif fallback_should_run and isinstance(mtf_fallback_result, dict):
                     fallback_audit_status = str(mtf_fallback_result.get("status") or "UNKNOWN")[:48]
                     fallback_audit_reason = str(
                         mtf_fallback_result.get("reason")
                         or "; ".join(mtf_fallback_result.get("reasons", [])[:4])
                         or ""
                     )[:500]
+                elif m1_signal_count == 0:
+                    fallback_audit_status = "SKIPPED_INVALID_SCAN"
+                    fallback_audit_reason = "M1 scan result failed fallback eligibility validation"
+                elif m1_signal_count > 0:
+                    fallback_audit_status = "SKIPPED_M1_EXECUTION_NOT_TERMINAL"
+                    fallback_audit_reason = "M1 execution was filled or its broker outcome remains ambiguous"
                 else:
                     fallback_audit_status = "UNKNOWN"
-                    fallback_audit_reason = "fallback result missing"
+                    fallback_audit_reason = "M1 signal count unavailable"
                 with _connect() as audit_conn:
                     audit_conn.execute("""
                         INSERT INTO mtf_fallback_runs
