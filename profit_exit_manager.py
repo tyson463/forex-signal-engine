@@ -9,6 +9,32 @@ STAGNATION_SECONDS = 3600.0
 LOSING_STAGNATION_SECONDS = 900.0
 MIN_FORWARD_PROGRESS = 0.50
 PROFIT_PROTECTION_RETRACE_FRACTION = 0.35
+ENGINE_POSITION_LABEL = "ForexSignalEngine-DEMO"
+
+
+def managed_position_snapshot(snapshot: dict) -> dict:
+    """Limit autonomous exits to positions carrying our exact broker label."""
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("open_positions"), list):
+        raise ValueError("A verified account position list is required.")
+    managed = [
+        row for row in snapshot["open_positions"]
+        if isinstance(row, dict) and row.get("label") == ENGINE_POSITION_LABEL
+    ]
+    pnl_values = []
+    for row in managed:
+        try:
+            value = float(row["net_unrealized_pnl"])
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Engine-owned position PnL is unavailable.") from exc
+        if not isfinite(value):
+            raise ValueError("Engine-owned position PnL is invalid.")
+        pnl_values.append(value)
+    return {
+        **snapshot,
+        "open_positions": managed,
+        "open_positions_count": len(managed),
+        "net_unrealized_pnl": round(sum(pnl_values), 8),
+    }
 
 
 def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl: dict | None = None):
