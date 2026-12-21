@@ -14,6 +14,7 @@ from candle_structure_confirmation import evaluate_candle_with_structure
 from config import EXECUTION_SYMBOLS
 from directional_assessment import assess_direction
 from directional_edge_policy import evaluate_paired_direction_edge
+from signal_skill_policy import evaluate_engine_directional_skill
 from directional_outcomes import (
     ensure_directional_outcome_schema,
     record_two_sided_observation,
@@ -86,6 +87,67 @@ def _load_regime_directional_edge(conn, *, account_id, symbol, strategy_version,
         if len(row) >= 3 and row[1] is not None and row[2] is not None
     ]
     result = evaluate_paired_direction_edge(paired)
+    result["symbol"] = str(symbol).upper()
+    result["market_regime"] = regime
+    result["horizon"] = "1h"
+    result["lookback_days"] = 30
+    return result
+
+
+
+def _load_engine_signal_skill(conn, *, account_id, symbol, strategy_version, regime):
+    """Compare the engine's actual BUY/SELL choice with the opposite on each candle."""
+    if regime not in {"TRENDING_UP", "TRENDING_DOWN", "RANGE", "TRANSITION"}:
+        return {
+            "status": "NOT_ASSESSED_NO_REGIME",
+            "skill_assessment": "UNPROVEN",
+            "hourly_blocks": 0,
+            "signals": 0,
+            "execution_enabled": False,
+            "signal_count_impact": 0,
+            "research_only": True,
+        }
+    rows = conn.execute("""
+        WITH paired AS (
+            SELECT
+                (buy.candle_timestamp / 3600) AS hour_bucket,
+                CASE WHEN buy.engine_signal = 'BUY'
+                     THEN buy.outcome_1h_pips ELSE sell.outcome_1h_pips END AS chosen_pips,
+                CASE WHEN buy.engine_signal = 'BUY'
+                     THEN sell.outcome_1h_pips ELSE buy.outcome_1h_pips END AS opposite_pips
+            FROM directional_outcome_observations AS buy
+            JOIN directional_outcome_observations AS sell
+              ON sell.account_id = buy.account_id
+             AND sell.symbol = buy.symbol
+             AND sell.strategy_version = buy.strategy_version
+             AND sell.candle_timestamp = buy.candle_timestamp
+             AND sell.engine_signal = buy.engine_signal
+             AND sell.side = 'SELL'
+            WHERE buy.account_id = %s
+              AND buy.symbol = %s
+              AND buy.strategy_version = %s
+              AND buy.side = 'BUY'
+              AND buy.engine_signal IN ('BUY', 'SELL')
+              AND buy.observed_at >= NOW() - INTERVAL '30 days'
+              AND buy.outcome_1h_pips IS NOT NULL
+              AND sell.outcome_1h_pips IS NOT NULL
+              AND buy.decision_context->'direction_assessment'->>'market_regime' = %s
+        )
+        SELECT hour_bucket,
+               AVG(chosen_pips) AS chosen_pips,
+               AVG(opposite_pips) AS opposite_pips,
+               COUNT(*) AS signals
+        FROM paired
+        GROUP BY hour_bucket
+        ORDER BY hour_bucket DESC
+        LIMIT 500
+    """, (int(account_id), str(symbol).upper(), str(strategy_version), regime)).fetchall()
+    hourly = [
+        {"chosen_pips": row[1], "opposite_pips": row[2], "signals": row[3]}
+        for row in rows
+        if len(row) >= 4 and row[1] is not None and row[2] is not None
+    ]
+    result = evaluate_engine_directional_skill(hourly)
     result["symbol"] = str(symbol).upper()
     result["market_regime"] = regime
     result["horizon"] = "1h"
