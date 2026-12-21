@@ -112,7 +112,8 @@ def _preflight(*, candidate, account_state, account_id):
 
 def execute_reserved_demo_market_order(*, client_id, client_secret, access_token,
                                         account_id, candidate, account_state,
-                                        intent_state, timeout=20.0):
+                                        intent_state, authorized_accounts=None,
+                                        daily_history_snapshot=None, timeout=20.0):
     """Submit one already-reserved DEMO order; ambiguous sends are never retried.
 
     The caller must persist the intent as SENT before invoking this function.
@@ -130,43 +131,71 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         raise DemoExecutionNotSentError(str(exc)) from exc
 
     try:
-        authorised = discover_authorized_accounts(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, timeout=timeout,
-        )
-        if not authorised.get("trade_permission_confirmed"):
-            raise DemoExecutionError("cTrader access token is not granted trade scope.")
-        accounts = authorised.get("accounts", [])
+        if authorized_accounts is None:
+            authorised = discover_authorized_accounts(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, timeout=timeout,
+            )
+            if not authorised.get("trade_permission_confirmed"):
+                raise DemoExecutionError("cTrader access token is not granted trade scope.")
+            accounts = authorised.get("accounts", [])
+        else:
+            # The M1 scanner already discovered and classified this exact DEMO
+            # account using the same access token. Its daily-history read also
+            # confirms the token's trade scope; reuse both rather than opening
+            # another discovery session before the order.
+            accounts = authorized_accounts
+            if not account_state.get("token_trade_permission_confirmed"):
+                raise DemoExecutionError("Verified M1 context lacks cTrader token trade scope.")
         select_demo_account(accounts, account_id)
         account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
-    
-        # Re-check broker access rights and open-position limits immediately before send.
-        fresh_account_before = fetch_demo_account_state(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, account_id=account_id, timeout=timeout,
-        )
-        if fresh_account_before.get("balance_version") is None:
-            raise DemoExecutionError("Broker balance version is unavailable for final risk reconciliation.")
-        now = datetime.now(timezone.utc)
-        utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        from_ms = int(utc_start.timestamp() * 1000)
-        to_ms = int(now.timestamp() * 1000)
-        daily_history = fetch_demo_daily_history(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, account_id=account_id,
-            from_timestamp=from_ms, to_timestamp=to_ms, timeout=timeout,
-        )
-        if not daily_history.get("trade_permission_confirmed"):
-            raise DemoExecutionError("Fresh cTrader token trade permission is unconfirmed.")
-        fresh_account = fetch_demo_account_state(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, account_id=account_id, timeout=timeout,
-        )
-        if (
-            fresh_account.get("balance_version") != fresh_account_before.get("balance_version")
-            or fresh_account.get("balance") != fresh_account_before.get("balance")
-        ):
-            raise DemoExecutionError("Account balance changed during final daily-risk reconciliation.")
+
+        if daily_history_snapshot is None:
+            # Legacy callers retain the full independent final risk reconciliation.
+            fresh_account_before = fetch_demo_account_state(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id, timeout=timeout,
+            )
+            if fresh_account_before.get("balance_version") is None:
+                raise DemoExecutionError("Broker balance version is unavailable for final risk reconciliation.")
+            now = datetime.now(timezone.utc)
+            utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            from_ms = int(utc_start.timestamp() * 1000)
+            to_ms = int(now.timestamp() * 1000)
+            daily_history = fetch_demo_daily_history(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                from_timestamp=from_ms, to_timestamp=to_ms, timeout=timeout,
+            )
+            if not daily_history.get("trade_permission_confirmed"):
+                raise DemoExecutionError("Fresh cTrader token trade permission is unconfirmed.")
+            fresh_account = fetch_demo_account_state(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id, timeout=timeout,
+            )
+            if (
+                fresh_account.get("balance_version") != fresh_account_before.get("balance_version")
+                or fresh_account.get("balance") != fresh_account_before.get("balance")
+            ):
+                raise DemoExecutionError("Account balance changed during final daily-risk reconciliation.")
+        else:
+            if not isinstance(daily_history_snapshot, dict) or not daily_history_snapshot.get("trade_permission_confirmed"):
+                raise DemoExecutionError("Reused daily-history snapshot does not confirm token trade scope.")
+            if account_state.get("balance_version") is None:
+                raise DemoExecutionError("Reused DEMO account snapshot lacks a balance version.")
+            daily_history = daily_history_snapshot
+            # One fresh broker snapshot is still mandatory immediately before
+            # sending. It must match the verified balance version used to size
+            # the candidate; otherwise the candidate is discarded.
+            fresh_account = fetch_demo_account_state(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id, timeout=timeout,
+            )
+            if (
+                fresh_account.get("balance_version") != account_state.get("balance_version")
+                or fresh_account.get("balance") != account_state.get("balance")
+            ):
+                raise DemoExecutionError("Account balance changed since the verified M1 risk snapshot.")
         if not fresh_account.get("account_classification_confirmed") or not fresh_account.get("trading_permission_confirmed"):
             raise DemoExecutionError("Broker DEMO classification or FULL_ACCESS permission is no longer confirmed.")
         if fresh_account.get("account_id") != account_id or fresh_account.get("mode") != "DEMO":
