@@ -76,6 +76,21 @@ def test_reward_to_risk_below_two_is_rejected():
     assert any("Reward-to-risk" in reason for reason in decision.reasons)
 
 
+def test_fx_spread_uses_absolute_pips_even_when_atr_ratio_is_high():
+    intent, account, quote = valid_inputs()
+    decision = validate_trade(
+        intent, account, replace(quote, spread_pips=1.8, spread_to_atr=0.75)
+    )
+    assert decision.approved
+
+
+def test_fx_absolute_spread_cap_still_blocks_excessive_cost():
+    intent, account, quote = valid_inputs()
+    decision = validate_trade(intent, account, replace(quote, spread_pips=3.1, spread_to_atr=0.05))
+    assert not decision.approved
+    assert any("FX-pip limit" in reason for reason in decision.reasons)
+
+
 def test_gold_spread_is_checked_against_atr():
     intent, account, quote = valid_inputs()
     acceptable = validate_trade(
@@ -88,4 +103,4 @@ def test_gold_spread_is_checked_against_atr():
         replace(quote, spread_pips=20.0, spread_to_atr=0.11),
     )
     assert not excessive.approved
-    assert any("spread-to-ATR" in reason for reason in excessive.reasons)
+    assert any("gold spread-to-ATR" in reason for reason in excessive.reasons)
