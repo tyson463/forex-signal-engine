@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 from candle_candidate_engine import build_demo_candle_candidate
 from ctrader_account_state import fetch_demo_account_state
@@ -42,6 +43,14 @@ def _common_credentials(token):
         "client_secret": os.environ["CTRADER_CLIENT_SECRET"],
         "access_token": token,
     }
+
+
+def _fetch_pair_concurrently(first, second):
+    """Run independent broker reads together without changing their results."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_future = pool.submit(first)
+        second_future = pool.submit(second)
+        return first_future.result(), second_future.result()
 
 
 def _no_candidate_execution_result(symbol, candidate):
@@ -113,7 +122,13 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
 
     token = token_provider()
     common = _common_credentials(token)
-    before = fetch_demo_account_state(**common, account_id=account_id)
+    # Account and symbol contract are independent broker reads. Fetch them
+    # together so the one-minute signal does not age while waiting on serial
+    # cTrader round trips.
+    before, contract = _fetch_pair_concurrently(
+        lambda: fetch_demo_account_state(**common, account_id=account_id),
+        lambda: fetch_demo_symbol_contract(**common, account_id=account_id, symbol=symbol),
+    )
     if before.get("mode") != "DEMO" or before.get("account_id") != account_id:
         raise CandleExecutionPipelineError("Selected account is not verified DEMO.")
     if before.get("balance_version") is None:
@@ -122,11 +137,15 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
     now = datetime.now(timezone.utc)
     utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     from_ms, to_ms = int(utc_start.timestamp() * 1000), int(now.timestamp() * 1000)
-    daily_history = fetch_demo_daily_history(
-        **common, account_id=account_id,
-        from_timestamp=from_ms, to_timestamp=to_ms,
+    # Daily history and the post-history account snapshot are independent.
+    # Keep both checks; only overlap their network wait.
+    daily_history, after = _fetch_pair_concurrently(
+        lambda: fetch_demo_daily_history(
+            **common, account_id=account_id,
+            from_timestamp=from_ms, to_timestamp=to_ms,
+        ),
+        lambda: fetch_demo_account_state(**common, account_id=account_id),
     )
-    after = fetch_demo_account_state(**common, account_id=account_id)
     if (
         after.get("balance_version") != before.get("balance_version")
         or after.get("balance") != before.get("balance")
@@ -156,16 +175,18 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
         "as_of_utc": datetime.now(timezone.utc).isoformat(),
     }
 
-    contract = fetch_demo_symbol_contract(
-        **common, account_id=account_id, symbol=symbol,
-    )
-    spot = fetch_demo_spot_prices(
-        **common, account_id=account_id, symbols=(symbol,),
-    )
-    conversion = fetch_demo_conversion_quotes(
-        **common, account_id=account_id,
-        source_asset_id=contract["contract"]["quote_asset_id"],
-        deposit_asset_id=verified_account["deposit_asset_id"],
+    # The executable quote and conversion quote are also independent once
+    # the contract's quote asset is known. Fetch them together, then timestamp
+    # candidate freshness only after both broker snapshots have arrived.
+    spot, conversion = _fetch_pair_concurrently(
+        lambda: fetch_demo_spot_prices(
+            **common, account_id=account_id, symbols=(symbol,),
+        ),
+        lambda: fetch_demo_conversion_quotes(
+            **common, account_id=account_id,
+            source_asset_id=contract["contract"]["quote_asset_id"],
+            deposit_asset_id=verified_account["deposit_asset_id"],
+        ),
     )
     candidate = build_demo_candle_candidate(
         symbol=symbol, candle=candle, atr=atr,
