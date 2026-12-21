@@ -69,3 +69,17 @@ def test_profit_manager_runs_even_when_market_scan_is_already_running(monkeypatc
         app_module._M1_BACKGROUND_LOCK.release()
 
     assert calls == [("manager", "test-start-key"), ("reconcile", 123)]
+
+
+
+def test_daily_risk_routes_use_nairobi_midnight_window():
+    import inspect
+    import app as app_module
+
+    daily_loss_source = inspect.getsource(app_module.ctrader_demo_daily_loss)
+    candidate_source = inspect.getsource(app_module.ctrader_demo_candidate)
+
+    assert "nairobi_daily_history_window(now)" in daily_loss_source
+    assert "nairobi_daily_history_window(now)" in candidate_source
+    assert "now.replace(hour=0, minute=0, second=0, microsecond=0)" not in daily_loss_source
+    assert "now.replace(hour=0, minute=0, second=0, microsecond=0)" not in candidate_source
