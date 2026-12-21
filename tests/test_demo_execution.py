@@ -33,7 +33,7 @@ def fixtures():
 
 def test_price_drift_limit_scales_with_protected_stop_distance():
     candidate, _ = fixtures()
-    assert _max_entry_deviation_pips(candidate, 0.0001) == 12.5
+    assert abs(_max_entry_deviation_pips(candidate, 0.0001) - 12.5) < 1e-9
     candidate["stop_loss"] = 1.09995
     assert _max_entry_deviation_pips(candidate, 0.0001) == 1.0
 
