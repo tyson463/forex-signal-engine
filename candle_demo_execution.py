@@ -304,6 +304,8 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
         quote_snapshot=spot, contract_response=contract,
         conversion_snapshot=conversion, account_state=verified_account,
         now_timestamp=datetime.now(timezone.utc).timestamp(),
+        direction_assessment=decision.get("direction_assessment"),
+        assessment_candle_timestamp=decision.get("candle_timestamp"),
     )
     candidate_build_ms = round((time.perf_counter() - stage_started) * 1000)
     logger.info(
@@ -452,6 +454,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
                 # attempt alongside the eventual broker-confirmed PnL. This is
                 # audit/learning metadata only; it never changes order decisions.
                 "signal": decision.get("signal"),
+                "direction_selection": candidate.get("direction_selection"),
                 "direction_assessment": (
                     decision.get("direction_assessment")
                     if isinstance(decision.get("direction_assessment"), dict) else None
