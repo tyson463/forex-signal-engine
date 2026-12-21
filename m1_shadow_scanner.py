@@ -145,6 +145,7 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
     evaluator = CandleShadowEvaluator(atr_period=14)
     decisions = []
     hybrid_decisions = []
+    execution_jobs = []
     inserted = 0
     # Keep database transactions short: evaluate candles and perform broker
     # callbacks outside transactions, persisting each decision atomically.
@@ -236,7 +237,6 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 "ask_received_at": q["ask_timestamp"],
                 "execution_path_armed": execute_signal is not None,
             })
-            execution_result = None
             if not decision.get("duplicate"):
                 with connect() as conn:
                     saved = _persist_decision(conn, decision)
@@ -249,44 +249,10 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                         "reason": "Decision already recorded; checking prior execution retry eligibility.",
                     })
                 if execute_signal is not None and decision.get("signal") in {"BUY", "SELL"}:
-                    # Re-enter the idempotent ledger for duplicates: SENT/UNKNOWN
-                    # remain blocked; only proven NOT_SENT aborts can be re-armed.
-                    try:
-                        execution_result = execute_signal(decision)
-                    except Exception as exc:
-                        # Candidate construction and the account/contract/quote
-                        # checks happen before an order intent is marked SENT.
-                        # These typed failures therefore prove no broker order
-                        # request was transmitted and must not poison the ledger.
-                        from candle_candidate_engine import CandleCandidateError
-                        from candle_demo_execution import CandleExecutionPipelineError
-                        if isinstance(exc, (CandleCandidateError, CandleExecutionPipelineError)):
-                            execution_result = {
-                                "status": "NOT_SENT",
-                                "error_type": type(exc).__name__,
-                                "reason": str(exc)[:240],
-                                "orders_submitted": False,
-                                "submission_state": "NOT_SENT",
-                                "retry_allowed": True,
-                            }
-                        else:
-                            execution_result = {
-                                "status": "EXECUTION_ERROR",
-                                "error_type": type(exc).__name__,
-                                "reason": str(exc)[:240],
-                                "orders_submitted": None,
-                                "submission_state": "UNKNOWN",
-                                "retry_allowed": False,
-                            }
-            decision.pop("_completed_candle", None)
-            decision.pop("_atr", None)
-            if execution_result is not None:
-                decision["execution"] = execution_result
-                # The initial decision is saved before broker work so a crash
-                # cannot lose the signal. Persist the broker outcome separately
-                # after the callback so every attempted signal is diagnosable.
-                with connect() as conn:
-                    _persist_execution_result(conn, decision, execution_result)
+                    # Defer broker work until all symbols have been evaluated.
+                    # Independent symbol-level ledgers then execute concurrently,
+                    # so one slow pair cannot age every later pair's M1 candle.
+                    execution_jobs.append(decision)
             decisions.append(decision)
 
             if candle_period == "M1" and len(candles) >= 40:
@@ -337,6 +303,50 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                     evaluation_now - (candle_stamp + period_seconds), 3
                 )
             errors.append(error_row)
+
+    # Execute eligible symbols concurrently after the shared scan snapshot has
+    # been evaluated. Keep a small worker cap to avoid flooding cTrader while
+    # removing the serial per-symbol preflight delay.
+    if execution_jobs:
+        with ThreadPoolExecutor(max_workers=min(3, len(execution_jobs))) as pool:
+            futures = {pool.submit(execute_signal, decision): decision for decision in execution_jobs}
+            for future in as_completed(futures):
+                decision = futures[future]
+                try:
+                    execution_result = future.result()
+                except Exception as exc:
+                    # Candidate construction and the account/contract/quote
+                    # checks happen before an order intent is marked SENT.
+                    # These typed failures prove no broker order request was sent.
+                    from candle_candidate_engine import CandleCandidateError
+                    from candle_demo_execution import CandleExecutionPipelineError
+                    if isinstance(exc, (CandleCandidateError, CandleExecutionPipelineError)):
+                        execution_result = {
+                            "status": "NOT_SENT",
+                            "error_type": type(exc).__name__,
+                            "reason": str(exc)[:240],
+                            "orders_submitted": False,
+                            "submission_state": "NOT_SENT",
+                            "retry_allowed": True,
+                        }
+                    else:
+                        execution_result = {
+                            "status": "EXECUTION_ERROR",
+                            "error_type": type(exc).__name__,
+                            "reason": str(exc)[:240],
+                            "orders_submitted": None,
+                            "submission_state": "UNKNOWN",
+                            "retry_allowed": False,
+                        }
+                decision["execution"] = execution_result
+                decision.pop("_completed_candle", None)
+                decision.pop("_atr", None)
+                with connect() as conn:
+                    _persist_execution_result(conn, decision, execution_result)
+
+    for decision in decisions:
+        decision.pop("_completed_candle", None)
+        decision.pop("_atr", None)
 
     signal_count = sum(1 for d in decisions if not d.get("duplicate") and d.get("signal") in {"BUY", "SELL"})
     with connect() as conn:
