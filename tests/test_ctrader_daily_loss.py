@@ -193,3 +193,30 @@ def test_daily_history_parse_error_sanitizes_unknown_metadata():
     assert "payload_type=unknown" in str(error)
     assert "error_type=TypeError" in str(error)
     assert "private detail" not in str(error)
+
+
+@pytest.mark.parametrize(
+    "now_utc, expected_start_utc",
+    [
+        ("2026-12-21T20:59:59+00:00", "2026-12-20T21:00:00+00:00"),
+        ("2026-12-21T21:00:00+00:00", "2026-12-21T21:00:00+00:00"),
+        ("2026-12-21T23:59:59+00:00", "2026-12-21T21:00:00+00:00"),
+        ("2026-12-22T00:00:00+00:00", "2026-12-21T21:00:00+00:00"),
+    ],
+)
+def test_nairobi_daily_history_window_resets_at_midnight_kenya(now_utc, expected_start_utc):
+    from datetime import datetime
+    from ctrader_daily_loss import nairobi_daily_history_window
+
+    start_ms, end_ms = nairobi_daily_history_window(datetime.fromisoformat(now_utc))
+    expected_ms = int(datetime.fromisoformat(expected_start_utc).timestamp() * 1000)
+    assert start_ms == expected_ms
+    assert end_ms == int(datetime.fromisoformat(now_utc).timestamp() * 1000)
+
+
+def test_nairobi_daily_history_window_requires_aware_datetime():
+    from datetime import datetime
+    from ctrader_daily_loss import nairobi_daily_history_window
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        nairobi_daily_history_window(datetime(2026, 12, 21, 12, 0, 0))
