@@ -70,7 +70,8 @@ def _persist_execution_result(conn, decision, execution_result):
         "status", "error_type", "reason", "orders_submitted",
         "submission_state", "retry_allowed", "broker_error",
         "order_id", "position_id", "entry_order_id", "entry_position_id",
-        "closing_order_id", "margin_sizing",
+        "closing_order_id", "margin_sizing", "candidate_signal",
+        "cost_status", "spread_pips", "candle_age_seconds",
     }
     safe_result = {
         key: value for key, value in execution_result.items()
