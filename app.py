@@ -111,7 +111,12 @@ def _require_start_key(value: str | None) -> None:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "mode": "DEMO", "live_trading_enabled": False}
+    return {
+        "status": "ok", "mode": "DEMO", "live_trading_enabled": False,
+        "candle_engine_primary": os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true",
+        "demo_autonomous_trading_enabled": os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() == "true",
+        "m1_demo_execution_enabled": os.getenv("ENABLE_CANDLE_DEMO_EXECUTION", "false").strip().lower() == "true",
+    }
 
 
 def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str = "M1", *, force_research_only: bool = False):
