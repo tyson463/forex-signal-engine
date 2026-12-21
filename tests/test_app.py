@@ -72,6 +72,16 @@ def test_profit_manager_runs_even_when_market_scan_is_already_running(monkeypatc
 
 
 
+def test_existing_profit_exit_intent_does_not_return_before_entry_scan():
+    import inspect
+    import app as app_module
+
+    source = inspect.getsource(app_module.ctrader_autonomous_demo_tick)
+    assert '"action": "HOLD_ALREADY_ATTEMPTED"' in source
+    assert "continuing entry scan without retry" in source
+    assert '"status": "PROFIT_EXIT_ALREADY_ATTEMPTED"' not in source
+
+
 def test_daily_risk_routes_use_nairobi_midnight_window():
     import inspect
     import app as app_module
