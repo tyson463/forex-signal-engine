@@ -254,11 +254,30 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                     try:
                         execution_result = execute_signal(decision)
                     except Exception as exc:
-                        execution_result = {
-                            "status": "EXECUTION_ERROR", "error_type": type(exc).__name__,
-                            "orders_submitted": None, "submission_state": "UNKNOWN",
-                            "retry_allowed": False,
-                        }
+                        # Candidate construction and the account/contract/quote
+                        # checks happen before an order intent is marked SENT.
+                        # These typed failures therefore prove no broker order
+                        # request was transmitted and must not poison the ledger.
+                        from candle_candidate_engine import CandleCandidateError
+                        from candle_demo_execution import CandleExecutionPipelineError
+                        if isinstance(exc, (CandleCandidateError, CandleExecutionPipelineError)):
+                            execution_result = {
+                                "status": "NOT_SENT",
+                                "error_type": type(exc).__name__,
+                                "reason": str(exc)[:240],
+                                "orders_submitted": False,
+                                "submission_state": "NOT_SENT",
+                                "retry_allowed": True,
+                            }
+                        else:
+                            execution_result = {
+                                "status": "EXECUTION_ERROR",
+                                "error_type": type(exc).__name__,
+                                "reason": str(exc)[:240],
+                                "orders_submitted": None,
+                                "submission_state": "UNKNOWN",
+                                "retry_allowed": False,
+                            }
             decision.pop("_completed_candle", None)
             decision.pop("_atr", None)
             if execution_result is not None:
