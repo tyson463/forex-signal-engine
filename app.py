@@ -456,7 +456,8 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                     elif position_id and position_id in closed_positions:
                         target = "CLOSED"
                         details["broker_close_deal_confirmed"] = True
-                if target is None or target == current_state:
+                if (target is None or target == current_state
+                        or (current_state == "PROTECTED" and target == "FILLED_UNVERIFIED")):
                     continue
                 with _connect() as conn:
                     if current_state in {"UNKNOWN", "SENT", "ACCEPTED"} and target == "PROTECTED":
