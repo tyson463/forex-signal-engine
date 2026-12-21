@@ -102,6 +102,21 @@ def _init_schema() -> None:
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS mtf_fallback_runs (
+                id BIGSERIAL PRIMARY KEY,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                enabled BOOLEAN NOT NULL,
+                profit_manager_gate TEXT NOT NULL,
+                unresolved_intents INTEGER NOT NULL,
+                m1_signals INTEGER,
+                selected_symbol TEXT,
+                status TEXT NOT NULL,
+                reason TEXT,
+                orders_submitted BOOLEAN,
+                scan_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb
+            )
+        """)
 
 
 def _require_start_key(value: str | None) -> None:
@@ -448,6 +463,73 @@ def _run_m1_shadow_scan_job(x_start_key: str):
                     fallback_symbol, mtf_fallback_result.get("status"),
                     mtf_fallback_result.get("orders_submitted"),
                 )
+
+            # Persist every fallback decision, including disabled/skipped paths.
+            # This makes a zero-trade scan diagnosable without exposing credentials.
+            try:
+                raw_signals = result.get("signals", 0)
+                try:
+                    m1_signal_count = int(raw_signals)
+                except (TypeError, ValueError):
+                    m1_signal_count = -1
+                fallback_should_run = _should_run_mtf_demo_fallback(
+                    result, gate, unresolved_intents, enabled=mtf_fallback_enabled,
+                )
+                if not mtf_fallback_enabled:
+                    fallback_audit_status = "SKIPPED_DISABLED"
+                    fallback_audit_reason = "ENABLE_MTF_DEMO_FALLBACK is false"
+                elif gate != "ALLOW_DEMO":
+                    fallback_audit_status = "SKIPPED_GATE"
+                    fallback_audit_reason = "profit_manager_gate_not_allow_demo"
+                elif unresolved_intents > 0:
+                    fallback_audit_status = "SKIPPED_UNRESOLVED_INTENT"
+                    fallback_audit_reason = "unresolved_order_intent_requires_reconciliation"
+                elif m1_signal_count != 0:
+                    fallback_audit_status = "SKIPPED_M1_HAS_SIGNAL"
+                    fallback_audit_reason = "M1_signal_count_not_zero"
+                elif not fallback_should_run:
+                    fallback_audit_status = "SKIPPED_INVALID_SCAN"
+                    fallback_audit_reason = "M1 scan result failed fallback eligibility validation"
+                elif isinstance(mtf_fallback_result, dict):
+                    fallback_audit_status = str(mtf_fallback_result.get("status") or "UNKNOWN")[:48]
+                    fallback_audit_reason = str(
+                        mtf_fallback_result.get("reason")
+                        or "; ".join(mtf_fallback_result.get("reasons", [])[:4])
+                        or ""
+                    )[:500]
+                else:
+                    fallback_audit_status = "UNKNOWN"
+                    fallback_audit_reason = "fallback result missing"
+                with _connect() as audit_conn:
+                    audit_conn.execute("""
+                        INSERT INTO mtf_fallback_runs
+                            (enabled, profit_manager_gate, unresolved_intents,
+                             m1_signals, selected_symbol, status, reason,
+                             orders_submitted, scan_snapshot)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                    """, (
+                        mtf_fallback_enabled, str(gate), int(unresolved_intents),
+                        m1_signal_count,
+                        mtf_fallback_result.get("symbol") if isinstance(mtf_fallback_result, dict)
+                        else (fallback_symbol if fallback_should_run else None),
+                        fallback_audit_status, fallback_audit_reason,
+                        mtf_fallback_result.get("orders_submitted")
+                        if isinstance(mtf_fallback_result, dict) else False,
+                        json.dumps({
+                            "evaluated_symbols": result.get("evaluated_symbols"),
+                            "signals": raw_signals,
+                            "entry_execution_enabled": bool(result.get("execution_enabled", False)),
+                            "mode": "DEMO",
+                            "live_trading_enabled": False,
+                        }),
+                    ))
+                logger.info(
+                    "M1_WORKER_SCAN stage=mtf_fallback_audited enabled=%s gate=%s unresolved=%s m1_signals=%s status=%s",
+                    mtf_fallback_enabled, gate, unresolved_intents,
+                    m1_signal_count, fallback_audit_status,
+                )
+            except Exception:
+                logger.exception("M1_WORKER_SCAN stage=mtf_fallback_audit_failed")
 
             actual_execution_enabled = bool(result.get("execution_enabled", False))
             result["entry_execution_gate"] = (
