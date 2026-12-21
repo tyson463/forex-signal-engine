@@ -291,6 +291,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
         },
         from_timestamp=from_ms, to_timestamp=to_ms,
     )
+    _log_daily_risk_snapshot(symbol, daily)
     verified_account = {
         **after, **daily,
         "token_trade_permission_confirmed": daily_history.get("trade_permission_confirmed"),
