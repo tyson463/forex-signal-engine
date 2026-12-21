@@ -377,7 +377,7 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                 for order in getattr(orders_response, "order", [])
                 if str(getattr(order, "clientOrderId", "") or "")
             }
-            closed_positions = set()
+            closed_volume_by_position = {}
             if not bool(getattr(deals_history.get("deals"), "hasMore", False)):
                 for deal in getattr(deals_history.get("deals"), "deal", []):
                     try:
@@ -392,7 +392,9 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                                 or getattr(deal, "filledVolume", 0)
                             )
                             if position_id > 0 and closed_volume > 0:
-                                closed_positions.add(position_id)
+                                closed_volume_by_position[position_id] = (
+                                    closed_volume_by_position.get(position_id, 0) + closed_volume
+                                )
                     except (AttributeError, TypeError, ValueError):
                         continue
 
@@ -453,9 +455,11 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                         )
                         if details["protection_verified"]:
                             target = "PROTECTED"
-                    elif position_id and position_id in closed_positions:
+                    elif (position_id and closed_volume_by_position.get(position_id, 0)
+                          >= (executed_volume or requested_volume or 1)):
                         target = "CLOSED"
                         details["broker_close_deal_confirmed"] = True
+                        details["broker_confirmed_closed_volume"] = closed_volume_by_position[position_id]
                 if (target is None or target == current_state
                         or (current_state == "PROTECTED" and target == "FILLED_UNVERIFIED")):
                     continue
