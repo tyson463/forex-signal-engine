@@ -15,8 +15,8 @@ def candles_from_closes(closes, *, last_spike=False):
         })
     if last_spike:
         rows[-1].update({
-            "open": closes[-2], "high": closes[-1] + 0.001,
-            "low": closes[-2] - 0.0001, "close": closes[-1],
+            "open": closes[-2], "high": closes[-1] + 0.00001,
+            "low": closes[-2] - 0.001, "close": closes[-1],
         })
     return rows
 
