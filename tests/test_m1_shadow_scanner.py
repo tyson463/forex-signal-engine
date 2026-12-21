@@ -80,6 +80,8 @@ def test_m1_scan_persists_each_symbol_candle_only_once():
     assert first["execution_enabled"] is False
     assert first["execution_path_armed"] is False
     assert first["decision_generation_research_only"] is True
+    assert first["decisions"][0]["directional_edge_policy"]["status"] == "NOT_ASSESSED_NO_REGIME"
+    assert first["decisions"][0]["directional_edge_policy"]["execution_enabled"] is False
 
 
 def test_m1_scan_fails_closed_for_invalid_account():
