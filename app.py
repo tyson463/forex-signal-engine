@@ -496,41 +496,42 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                                         }),
                                         account_id, client_order_id,
                                     ))
-                            try:
-                                if prior_close_attempted:
-                                    raise RuntimeError("unprotected_position_close_already_attempted")
-                                close_volume = int(position.get("volume_protocol_units") or 0)
-                                if close_volume <= 0:
-                                    raise ValueError("matched_position_volume_invalid")
-                                close_result = close_demo_position_for_profit(
-                                    client_id=client_id,
-                                    client_secret=client_secret,
-                                    access_token=access_token,
-                                    account_id=account_id,
-                                    target_position_id=int(position_id),
-                                    target_volume=close_volume,
-                                )
-                                details["unprotected_position_close_result"] = close_result
-                                details["unprotected_position_close_attempted"] = True
-                                details["requires_manual_intervention"] = (
-                                    close_result.get("status") != "RISK_EXIT_CONFIRMED"
-                                )
-                                # A confirmed close still needs broker deal-history
-                                # volume evidence before the ledger can become CLOSED.
-                                target = "UNKNOWN"
-                                logger.warning(
-                                    "DEMO reconciliation found unprotected filled position; close_status=%s position_id=%s",
-                                    close_result.get("status"), position_id,
-                                )
-                            except Exception as close_exc:
-                                details["unprotected_position_close_attempted"] = False
-                                details["unprotected_position_close_error"] = type(close_exc).__name__
-                                details["requires_manual_intervention"] = True
-                                target = "UNKNOWN"
-                                logger.exception(
-                                    "Could not safely close unprotected DEMO position; position_id=%s",
-                                    position_id,
-                                )
+                            if not prior_close_attempted:
+                                try:
+                                    close_volume = int(position.get("volume_protocol_units") or 0)
+                                    if close_volume <= 0:
+                                        raise ValueError("matched_position_volume_invalid")
+                                    close_result = close_demo_position_for_profit(
+                                        client_id=client_id,
+                                        client_secret=client_secret,
+                                        access_token=access_token,
+                                        account_id=account_id,
+                                        target_position_id=int(position_id),
+                                        target_volume=close_volume,
+                                    )
+                                    details["unprotected_position_close_result"] = close_result
+                                    details["unprotected_position_close_attempted"] = True
+                                    details["requires_manual_intervention"] = (
+                                        close_result.get("status") != "RISK_EXIT_CONFIRMED"
+                                    )
+                                    # A confirmed close still needs broker deal-history
+                                    # volume evidence before the ledger can become CLOSED.
+                                    target = "UNKNOWN"
+                                    logger.warning(
+                                        "DEMO reconciliation found unprotected filled position; close_status=%s position_id=%s",
+                                        close_result.get("status"), position_id,
+                                    )
+                                except Exception as close_exc:
+                                    # The one-shot marker was persisted before the call;
+                                    # never blindly repeat a close after an uncertain result.
+                                    details["unprotected_position_close_attempted"] = True
+                                    details["unprotected_position_close_error"] = type(close_exc).__name__
+                                    details["requires_manual_intervention"] = True
+                                    target = "UNKNOWN"
+                                    logger.exception(
+                                        "Could not safely close unprotected DEMO position; position_id=%s",
+                                        position_id,
+                                    )
                     elif (position_id and closed_volume_by_position.get(position_id, 0)
                           >= (executed_volume or requested_volume or 1)):
                         target = "CLOSED"
