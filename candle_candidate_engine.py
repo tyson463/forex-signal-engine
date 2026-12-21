@@ -92,9 +92,16 @@ def build_demo_candle_candidate(
     }
     # A same-candle, high-conviction consensus may correct the impulse direction.
     # This changes side, not candidate eligibility, so it does not suppress trade count.
-    if (isinstance(direction_assessment, dict)
+    assessment_matches_candle = False
+    try:
+        assessment_matches_candle = (
+            isinstance(direction_assessment, dict)
             and assessment_candle_timestamp is not None
-            and float(assessment_candle_timestamp) == float(candle["timestamp"])):
+            and float(assessment_candle_timestamp) == float(candle["timestamp"])
+        )
+    except (TypeError, ValueError, OverflowError):
+        assessment_matches_candle = False
+    if assessment_matches_candle:
         try:
             preferred = str(direction_assessment.get("preferred_side", "")).upper()
             score = float(direction_assessment.get("score"))
