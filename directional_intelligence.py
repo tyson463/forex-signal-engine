@@ -80,8 +80,11 @@ def evaluate_directional_intelligence(features_by_timeframe, *, current_signal):
     if close <= 0 or ema50 <= 0 or atr <= 0:
         raise ValueError("M15 close, EMA50 and ATR must be positive.")
     extension = abs(close - ema50) / atr
-    location_side = "BUY" if close >= ema50 else "SELL"
-    if extension <= 1.5:
+    location_side = "BUY" if close > ema50 else "SELL" if close < ema50 else None
+    if location_side is None:
+        evidence["BUY"].append("Price is exactly at M15 EMA50; location is neutral.")
+        evidence["SELL"].append("Price is exactly at M15 EMA50; location is neutral.")
+    elif extension <= 1.5:
         award(location_side, WEIGHTS["location"], f"Price location relative to M15 EMA50 supports {location_side}.")
     else:
         award(location_side, 3, f"Price is extended {extension:.2f} ATR from M15 EMA50; continuation is discounted.")
