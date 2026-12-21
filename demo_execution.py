@@ -563,7 +563,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                     error = Protobuf.extract(message)
                     if int(error.ctidTraderAccountId) != account_id:
                         return
-                    if stage["value"] != "emergency_close" and known_order["id"] is not None and error.HasField("orderId") and int(error.orderId) != known_order["id"]:
+                    if stage["value"] not in {"emergency_close", "amend_protection"} and known_order["id"] is not None and error.HasField("orderId") and int(error.orderId) != known_order["id"]:
                         return
                     if stage["value"] == "amend_protection":
                         emergency_close(repair_position["object"])
