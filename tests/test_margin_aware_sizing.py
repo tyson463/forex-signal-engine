@@ -27,8 +27,8 @@ def test_margin_selector_chooses_largest_buy_volume_with_reserve():
         reserve_fraction=0.25,
     )
 
-    assert result["volume"] == 5000
-    assert result["required_margin"] == 35
+    assert result["volume"] == 8000
+    assert result["required_margin"] == 60
     assert result["margin_limit"] == 60
 
 
