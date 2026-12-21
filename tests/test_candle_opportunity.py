@@ -137,3 +137,15 @@ def test_spread_to_atr_default_matches_portfolio_risk_limit():
     assert result["atr_pips"] == pytest.approx(16.364, abs=0.001)
     assert result["spread_pips"] == pytest.approx(1.8)
     assert result["spread_price"] == pytest.approx(0.00018)
+
+
+
+def test_expensive_spread_preserves_pre_cost_direction_but_blocks_signal():
+    values = inputs()
+    values.update({"bid": 1.1010, "ask": 1.1018})
+    result = evaluate_candle_opportunity(**values)
+    assert result["pre_cost_signal"] == "BUY"
+    assert result["signal"] == "WAIT"
+    assert result["cost_status"] == "BLOCKED"
+    assert result["orders_submitted"] is False
+    assert result["execution_enabled"] is False
