@@ -111,7 +111,7 @@ def test_reward_risk_rejection_includes_exact_candidate_geometry(monkeypatch):
         ),
     )
     candle, quote, contract, conversion, account = _base()
-    with pytest.raises(CandleCandidateError, match=r"observed_rr=.*required_rr=2\\.0000") as error:
+    with pytest.raises(CandleCandidateError, match=r"observed_rr=.*required_rr=2\.0000") as error:
         build_demo_candle_candidate(
             symbol="EURUSD", candle=candle, atr=0.001,
             quote_snapshot=quote, contract_response=contract,
