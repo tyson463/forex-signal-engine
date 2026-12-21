@@ -80,9 +80,11 @@ def test_mtf_fallback_requires_empty_m1_and_healthy_profit_manager(monkeypatch):
     assert app_module._should_run_mtf_demo_fallback(
         {"signals": 0}, "BLOCK", 0, enabled=True,
     ) is False
+    # Unresolved submissions are isolated by symbol in the executor; they
+    # must not suppress a fallback candidate on a different pair.
     assert app_module._should_run_mtf_demo_fallback(
         {"signals": 0}, "ALLOW_DEMO", 1, enabled=True,
-    ) is False
+    ) is True
     assert app_module._should_run_mtf_demo_fallback(
         {"signals": 0}, "ALLOW_DEMO", 0, enabled=False,
     ) is False
