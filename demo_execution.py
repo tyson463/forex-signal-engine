@@ -624,6 +624,29 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                             "retry_allowed": False,
                         })
                     return
+                if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile_after_protection_repair":
+                    snapshot = Protobuf.extract(message)
+                    if int(snapshot.ctidTraderAccountId) != account_id:
+                        finish({"status": "PROTECTION_REPAIR_UNCONFIRMED", "orders_submitted": True, "position_id": repair_position["id"], "requires_manual_intervention": True, "retry_allowed": False})
+                        return
+                    matches = [p for p in snapshot.position if int(p.positionId) == repair_position["id"] and int(p.positionStatus) == 1]
+                    if len(matches) == 1:
+                        try:
+                            verified = verify_demo_reconciled_position(
+                                matches[0], symbol_id=int(candidate["symbol_id"]),
+                                side=candidate["side"], requested_volume=int(candidate["volume_protocol_units"]),
+                                relative_stop_loss=int(request.relativeStopLoss),
+                                relative_take_profit=int(request.relativeTakeProfit),
+                                price_tolerance=(0.5 * (10 ** -int(candidate["digits"]))) + 1e-8,
+                            )
+                            verified["protection_repaired"] = True
+                            finish(verified)
+                        except ExecutionVerificationError as exc:
+                            logger.error("DEMO_PROTECTION_REPAIR_VERIFY_FAILED symbol=%s position_id=%s reason=%s", candidate.get("symbol"), repair_position["id"], str(exc)[:160])
+                            emergency_close(matches[0])
+                    else:
+                        finish({"status": "PROTECTION_REPAIR_POSITION_NOT_FOUND", "orders_submitted": True, "position_id": repair_position["id"], "matching_positions": len(matches), "requires_manual_intervention": True, "retry_allowed": False})
+                    return
                 if message.payloadType == ProtoOAReconcileRes().payloadType and stage["value"] == "reconcile_after_close":
                     snapshot = Protobuf.extract(message)
                     if int(snapshot.ctidTraderAccountId) != account_id:
@@ -745,6 +768,10 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                                 "requires_manual_intervention": True,
                                 "retry_allowed": False,
                             })
+                        return
+                    if stage["value"] == "amend_protection":
+                        if event.HasField("position") and int(event.position.positionId) == repair_position["id"]:
+                            reconcile_after_protection_repair()
                         return
                     if stage["value"] == "emergency_close":
                         if event.HasField("position") and int(event.position.positionId) == close_position["id"]:
