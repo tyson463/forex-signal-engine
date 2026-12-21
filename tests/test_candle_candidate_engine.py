@@ -235,7 +235,7 @@ def test_same_candle_strong_direction_consensus_corrects_impulse_side(monkeypatc
     candle, quote, contract, conversion, account = _base()
     assessment = {
         "status": "ASSESSED", "preferred_side": "BUY", "score": 74,
-        "structure": "BULLISH",
+        "structure": "BULLISH", "market_regime": "TRENDING_UP",
         "components": {"ema_trend": 25, "short_momentum": 20, "market_structure": 25},
     }
     result = build_demo_candle_candidate(
@@ -270,7 +270,7 @@ def test_direction_consensus_must_match_candidate_candle_timestamp(monkeypatch):
     candle, quote, contract, conversion, account = _base()
     assessment = {
         "status": "ASSESSED", "preferred_side": "BUY", "score": 80,
-        "structure": "BULLISH",
+        "structure": "BULLISH", "market_regime": "TRENDING_UP",
         "components": {"ema_trend": 30, "short_momentum": 20, "market_structure": 25},
     }
     result = build_demo_candle_candidate(
