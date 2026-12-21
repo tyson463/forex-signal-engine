@@ -368,3 +368,49 @@ def test_m1_scan_normalizes_millisecond_candle_timestamps_before_evaluation(monk
     assert result["errors"] == []
     assert result["orders_submitted"] is False
     assert result["live_trading_enabled"] is False
+
+
+
+def test_typed_candidate_and_pipeline_errors_are_proven_not_sent(monkeypatch):
+    from candle_candidate_engine import CandleCandidateError
+    from candle_demo_execution import CandleExecutionPipelineError
+    from m1_shadow_scanner import CandleShadowEvaluator
+
+    now, candles = _fixture()
+    store = set()
+
+    def fake_process(self, **kwargs):
+        return {
+            "signal": "BUY", "strategy_version": "single-candle-impulse-0.1",
+            "reason": "valid impulse", "_completed_candle": dict(kwargs["candle"]),
+            "_atr": 0.001, "candle_timestamp": kwargs["candle"]["timestamp"],
+            "symbol": kwargs["symbol"], "duplicate": False,
+        }
+
+    monkeypatch.setattr(CandleShadowEvaluator, "process", fake_process)
+
+    def fetch_quotes(**kwargs):
+        return {"prices": [{
+            "symbol": "EURUSD", "status": "available", "bid": 1.1001,
+            "ask": 1.1002, "bid_timestamp": now, "ask_timestamp": now,
+        }]}
+
+    for error in (
+        CandleCandidateError("Risk sizing rejected the candidate before reservation."),
+        CandleExecutionPipelineError("Verified DEMO account context was incomplete."),
+    ):
+        result = run_m1_shadow_scan(
+            account_id=12345,
+            fetch_history=lambda **kwargs: {"candles": candles},
+            fetch_quotes=fetch_quotes,
+            connect=lambda: FakeConnection(store),
+            now_timestamp=now,
+            symbols=("EURUSD",),
+            execute_signal=lambda decision, error=error: (_ for _ in ()).throw(error),
+        )
+        execution = result["decisions"][0]["execution"]
+        assert execution["status"] == "NOT_SENT"
+        assert execution["orders_submitted"] is False
+        assert execution["submission_state"] == "NOT_SENT"
+        assert execution["retry_allowed"] is True
+        assert str(error) == execution["reason"]
