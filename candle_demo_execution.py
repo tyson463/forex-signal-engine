@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from candle_candidate_engine import build_demo_candle_candidate
@@ -109,6 +110,7 @@ def execute_completed_candle(*, decision, account_id, token_provider, db_connect
 
 def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, authorized_accounts=None):
     """Build fresh broker state, reserve an intent, then submit once; ambiguity is never retried."""
+    pipeline_started = time.perf_counter()
     candle = decision.get("_completed_candle")
     atr = decision.get("_atr")
     symbol = str(decision.get("symbol") or "").upper()
@@ -136,6 +138,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
     now = datetime.now(timezone.utc)
     utc_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     from_ms, to_ms = int(utc_start.timestamp() * 1000), int(now.timestamp() * 1000)
+    stage_started = time.perf_counter()
     before, contract, daily_history = _fetch_concurrently(
         lambda: fetch_demo_account_state(**common, account_id=account_id, authorized_accounts=authorized_accounts),
         lambda: fetch_demo_symbol_contract(**common, account_id=account_id, symbol=symbol, authorized_accounts=authorized_accounts),
@@ -145,6 +148,8 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
             authorized_accounts=authorized_accounts,
         ),
     )
+    initial_reads_ms = round((time.perf_counter() - stage_started) * 1000)
+    logger.info("CANDLE_PREFLIGHT_TIMING symbol=%s stage=initial_account_contract_daily_ms duration_ms=%s", symbol, initial_reads_ms)
     if before.get("mode") != "DEMO" or before.get("account_id") != account_id:
         raise CandleExecutionPipelineError("Selected account is not verified DEMO.")
     if before.get("balance_version") is None:
@@ -156,6 +161,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
     # account snapshot. Spot and conversion quotes are independent of it and
     # can share the same network wait. Conversion uses the first snapshot's
     # deposit asset; equality is verified before the candidate can proceed.
+    stage_started = time.perf_counter()
     after, spot, conversion = _fetch_concurrently(
         lambda: fetch_demo_account_state(**common, account_id=account_id, authorized_accounts=authorized_accounts),
         lambda: fetch_demo_spot_prices(
@@ -168,6 +174,8 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
             authorized_accounts=authorized_accounts,
         ),
     )
+    refreshed_reads_ms = round((time.perf_counter() - stage_started) * 1000)
+    logger.info("CANDLE_PREFLIGHT_TIMING symbol=%s stage=refreshed_account_spot_conversion_ms duration_ms=%s", symbol, refreshed_reads_ms)
     if (
         after.get("balance_version") != before.get("balance_version")
         or after.get("balance") != before.get("balance")
@@ -198,11 +206,17 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
         "as_of_utc": datetime.now(timezone.utc).isoformat(),
     }
 
+    stage_started = time.perf_counter()
     candidate = build_demo_candle_candidate(
         symbol=symbol, candle=candle, atr=atr,
         quote_snapshot=spot, contract_response=contract,
         conversion_snapshot=conversion, account_state=verified_account,
         now_timestamp=datetime.now(timezone.utc).timestamp(),
+    )
+    candidate_build_ms = round((time.perf_counter() - stage_started) * 1000)
+    logger.info(
+        "CANDLE_PREFLIGHT_TIMING symbol=%s stage=candidate_build_ms duration_ms=%s total_before_candidate_ms=%s",
+        symbol, candidate_build_ms, round((time.perf_counter() - pipeline_started) * 1000),
     )
     if not candidate.get("candidate"):
         return _no_candidate_execution_result(symbol, candidate)
@@ -234,11 +248,17 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
             original_volume, int(contract["contract"]["min_volume"]),
             int(contract["contract"]["step_volume"]),
         )
+        stage_started = time.perf_counter()
         margin_snapshot = fetch_demo_expected_margin(
             **common, account_id=account_id,
             symbol_id=int(candidate["symbol_id"]), volumes=trial_volumes,
             fallback_money_digits=int(verified_account["money_digits"]),
             authorized_accounts=authorized_accounts,
+        )
+        logger.info(
+            "CANDLE_PREFLIGHT_TIMING symbol=%s stage=expected_margin_ms duration_ms=%s total_ms=%s",
+            symbol, round((time.perf_counter() - stage_started) * 1000),
+            round((time.perf_counter() - pipeline_started) * 1000),
         )
         if (margin_snapshot.get("mode") != "DEMO"
                 or margin_snapshot.get("account_id") != account_id
