@@ -92,8 +92,12 @@ def _no_candidate_execution_result(symbol, candidate):
     }
 
 
-def _fresh_completed_m1_context(history_result, *, now_timestamp, max_age_seconds=90):
-    """Select the newest broker-confirmed closed M1 candle and recompute ATR."""
+def _fresh_completed_m1_context(
+    history_result, *, now_timestamp, max_age_seconds=90,
+    preferred_candle_timestamp=None,
+):
+    """Keep the triggering closed candle while fresh; otherwise use the newest one."""
+
     rows = history_result.get("candles") if isinstance(history_result, dict) else None
     if not isinstance(rows, list):
         raise CandleExecutionPipelineError("Fresh M1 history response is incomplete.")
@@ -118,10 +122,26 @@ def _fresh_completed_m1_context(history_result, *, now_timestamp, max_age_second
     if len(normalized) < 15:
         raise CandleExecutionPipelineError("Fresh M1 history has fewer than 15 completed candles.")
     candle = normalized[-1]
+    if preferred_candle_timestamp is not None:
+        try:
+            preferred_stamp = float(preferred_candle_timestamp)
+            if preferred_stamp > 10_000_000_000:
+                preferred_stamp /= 1000.0
+        except (TypeError, ValueError, OverflowError):
+            preferred_stamp = None
+        if preferred_stamp is not None:
+            preferred = next(
+                (row for row in normalized if row["timestamp"] == preferred_stamp),
+                None,
+            )
+            if preferred is not None:
+                preferred_age = now_timestamp - (preferred["timestamp"] + 60)
+                if 0 <= preferred_age <= max_age_seconds:
+                    candle = preferred
     age = now_timestamp - (candle["timestamp"] + 60)
     if age < 0 or age > max_age_seconds:
         raise CandleExecutionPipelineError(
-            f"Latest completed M1 candle is stale ({age:.1f}s); no order was sent."
+            f"Latest usable completed M1 candle is stale ({age:.1f}s); no order was sent."
         )
     atr = calculate_atr(normalized, period=14)
     if atr is None or not isfinite(float(atr)) or float(atr) <= 0:
@@ -205,7 +225,9 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
         refresh_started = time.perf_counter()
         fresh_history = refresh_history(symbol=symbol, period="M1", count=200)
         candle, atr, refreshed_age = _fresh_completed_m1_context(
-            fresh_history, now_timestamp=datetime.now(timezone.utc).timestamp(),
+            fresh_history,
+            now_timestamp=datetime.now(timezone.utc).timestamp(),
+            preferred_candle_timestamp=decision.get("_completed_candle", {}).get("timestamp"),
         )
         logger.info(
             "CANDLE_PREFLIGHT_TIMING symbol=%s stage=fresh_m1_refresh_ms duration_ms=%s candle_age_seconds=%.1f candle_timestamp=%s",
