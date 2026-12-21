@@ -163,8 +163,8 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             daily_history_snapshot=daily_history_snapshot, timeout=timeout,
         )
         account_auth = build_demo_account_auth_request(accounts, account_id, access_token)
-        # Both the legacy and reused-snapshot paths need the same UTC daily
-        # accounting window when recalculating the final loss percentage.
+        # Both the legacy and reused-snapshot paths use the same Nairobi
+        # calendar-day window when recalculating the final loss percentage.
         now = datetime.now(timezone.utc)
         from_ms, to_ms = nairobi_daily_history_window(now)
 
