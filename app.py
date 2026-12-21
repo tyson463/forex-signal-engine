@@ -23,7 +23,7 @@ from ctrader_account_state import fetch_demo_account_state
 from ctrader_order_history import fetch_demo_order_history
 from deal_pnl import aggregate_position_deal_pnl
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
-from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
+from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss, nairobi_daily_history_window
 from ctrader_contract_data import fetch_demo_symbol_contract
 from market_features import calculate_features
 from multi_timeframe import score_multi_timeframe_setup
@@ -1595,7 +1595,7 @@ def ctrader_demo_daily_loss(
     account_id: int = Query(..., gt=0),
     x_start_key: str | None = Header(default=None),
 ):
-    """Reconstruct UTC-day drawdown from broker deals, cashflows and current equity."""
+    """Reconstruct Nairobi-calendar-day drawdown from broker deals, cashflows and current equity."""
     _require_start_key(x_start_key)
     try:
         with _connect() as conn:
@@ -1623,9 +1623,7 @@ def ctrader_demo_daily_loss(
         if account_before.get("balance_version") is None:
             raise HTTPException(status_code=409, detail="Broker balance version is unavailable; daily risk cannot be reconciled.")
         now = datetime.now(timezone.utc)
-        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        from_ms = int(day_start.timestamp() * 1000)
-        to_ms = int(now.timestamp() * 1000)
+        from_ms, to_ms = nairobi_daily_history_window(now)
         history = fetch_demo_daily_history(
             **common, from_timestamp=from_ms, to_timestamp=to_ms,
         )
@@ -1740,9 +1738,7 @@ def ctrader_demo_candidate(
         if not research_only:
             if account_before.get("balance_version") is None:
                 raise HTTPException(status_code=409, detail="Broker balance version is unavailable; daily risk cannot be reconciled.")
-            day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            from_ms = int(day_start.timestamp() * 1000)
-            to_ms = int(now.timestamp() * 1000)
+            from_ms, to_ms = nairobi_daily_history_window(now)
             history = fetch_demo_daily_history(
                 **common, from_timestamp=from_ms, to_timestamp=to_ms,
             )
