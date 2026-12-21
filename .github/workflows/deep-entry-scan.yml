@@ -86,6 +86,10 @@ jobs:
                 .decision.action == "CLOSE_WEAKER"
                 and (.decision.position_id | type == "number")
                 and .orders_submitted == false
+              elif .status == "PROFIT_EXIT_ALREADY_ATTEMPTED" then
+                (.position_id | type == "number")
+                and .orders_submitted == false
+                and .retry_allowed == false
               elif ((.profit_manager.action // .decision.action) == "CLOSE_WEAKER") then
                 (.status | type == "string" and length > 0)
               elif .status == "DEEP_SCAN_COMPLETED" then
