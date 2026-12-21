@@ -16,6 +16,10 @@ from ctrader_contract_data import fetch_demo_symbol_contract
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss
 from ctrader_spot_prices import fetch_demo_spot_prices
+from ctrader_expected_margin import (
+    candidate_margin_volumes, select_margin_compatible_volume,
+    fetch_demo_expected_margin,
+)
 from demo_execution import (
     execute_reserved_demo_market_order, _preflight, DemoExecutionError,
     DemoExecutionNotSentError,
@@ -141,6 +145,81 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
     if not candidate.get("candidate"):
         return {"status": "NO_CANDIDATE", "signal": "WAIT", "orders_submitted": False}
 
+    # Broker margin is checked before reserving or sending an order. Stop-loss
+    # sizing remains the upper risk bound; margin may only reduce that volume.
+    try:
+        if verified_account.get("is_limited_risk"):
+            return {
+                "status": "BLOCKED_MARGIN_MODEL_UNSUPPORTED", "symbol": symbol,
+                "orders_submitted": False,
+                "reason": "Limited-risk GSL margin calculation is not covered by the standard expected-margin estimate.",
+            }
+        if int(verified_account.get("pending_orders_count", 0)) > 0:
+            return {
+                "status": "BLOCKED_PENDING_ORDER_MARGIN", "symbol": symbol,
+                "orders_submitted": False,
+                "reason": "Existing pending orders make available margin uncertain.",
+            }
+        free_margin = verified_account.get("free_margin")
+        if not verified_account.get("used_margin_verified") or free_margin is None or float(free_margin) <= 0:
+            return {
+                "status": "BLOCKED_MARGIN_UNVERIFIED", "symbol": symbol,
+                "orders_submitted": False,
+                "reason": "Broker used margin or free margin could not be verified.",
+            }
+        original_volume = int(candidate["volume_protocol_units"])
+        trial_volumes = candidate_margin_volumes(
+            original_volume, int(contract["contract"]["min_volume"]),
+            int(contract["contract"]["step_volume"]),
+        )
+        margin_snapshot = fetch_demo_expected_margin(
+            **common, account_id=account_id,
+            symbol_id=int(candidate["symbol_id"]), volumes=trial_volumes,
+            fallback_money_digits=int(verified_account["money_digits"]),
+        )
+        if (margin_snapshot.get("mode") != "DEMO"
+                or margin_snapshot.get("account_id") != account_id
+                or margin_snapshot.get("symbol_id") != int(candidate["symbol_id"])
+                or margin_snapshot.get("orders_submitted") is not False):
+            return {
+                "status": "BLOCKED_MARGIN_UNVERIFIED", "symbol": symbol,
+                "orders_submitted": False,
+                "reason": "Broker expected-margin response failed account/symbol verification.",
+            }
+        margin_choice = select_margin_compatible_volume(
+            margins=margin_snapshot["margins"], side=candidate["side"],
+            free_margin=float(free_margin), reserve_fraction=0.25,
+        )
+        if margin_choice is None:
+            return {
+                "status": "BLOCKED_INSUFFICIENT_MARGIN", "symbol": symbol,
+                "orders_submitted": False,
+                "reason": "Even the broker minimum volume exceeds the reserved free-margin limit.",
+                "free_margin": float(free_margin),
+            }
+        selected_volume = int(margin_choice["volume"])
+        if selected_volume > original_volume:
+            raise CandleExecutionPipelineError("Broker margin selector exceeded the stop-loss-sized volume.")
+        scale = selected_volume / original_volume
+        candidate["volume_protocol_units"] = selected_volume
+        candidate["volume_underlying_units"] = selected_volume / 100
+        candidate["risk_budget"] = float(candidate["risk_budget"]) * scale
+        candidate["estimated_stop_loss"] = float(candidate["estimated_stop_loss"]) * scale
+        margin_sizing = {
+            **margin_choice,
+            "original_risk_sized_volume": original_volume,
+            "selected_volume": selected_volume,
+            "volume_reduced_for_margin": selected_volume < original_volume,
+            "broker_expected_margin_verified": True,
+        }
+    except Exception as exc:
+        logger.warning("CANDLE_MARGIN_CHECK symbol=%s status=BLOCKED reason_type=%s", symbol, type(exc).__name__)
+        return {
+            "status": "BLOCKED_MARGIN_CHECK_FAILED", "symbol": symbol,
+            "orders_submitted": False,
+            "reason": "Broker margin could not be verified; no order was sent.",
+        }
+
     relative_stop = int(round(abs(candidate["entry_price"] - candidate["stop_loss"]) * 100000))
     relative_target = int(round(abs(candidate["take_profit"] - candidate["entry_price"]) * 100000))
     if relative_stop <= 0 or relative_target <= 0:
@@ -224,6 +303,7 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect):
             )
         raise
 
+    result["margin_sizing"] = margin_sizing
     status = result.get("status")
     if status == "FILLED_AND_PROTECTED" and result.get("protection_verified") is True:
         with db_connect() as conn:
