@@ -827,10 +827,12 @@ def close_demo_position_for_profit(*, client_id, client_secret, access_token,
                     open_rows = [p for p in state.position if int(p.positionStatus) == 1]
                     target_open = any(int(p.positionId) == target_position_id for p in open_rows)
                     keep_rows = [p for p in open_rows if keep_position_id is not None and int(p.positionId) == keep_position_id]
-                    if not target_open and keep_position_id is None and not open_rows:
+                    if not target_open and keep_position_id is None:
+                        # Other account positions may be manual or owned by another
+                        # system. Confirm only that this engine's target is closed.
                         finish({"status": "RISK_EXIT_CONFIRMED", "orders_submitted": True,
                                 "closed_position_id": target_position_id,
-                                "remaining_open_positions": 0, "retry_allowed": False})
+                                "remaining_open_positions": len(open_rows), "retry_allowed": False})
                         return
                     if not target_open and keep_position_id is not None and len(keep_rows) == 1:
                         retained = keep_rows[0]
