@@ -26,6 +26,10 @@ from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
 class DemoExecutionError(RuntimeError):
     """Raised when autonomous DEMO execution prerequisites are not met."""
 
+
+class DemoExecutionNotSentError(DemoExecutionError):
+    """A pre-send validation failed; no broker order request was transmitted."""
+
 def _max_entry_deviation_pips(candidate, pip_size):
     """Allow modest quote drift in proportion to the protected stop distance."""
     try:
