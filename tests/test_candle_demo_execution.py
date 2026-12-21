@@ -15,3 +15,28 @@ def test_non_entry_candle_decision_never_fetches_account_or_submits():
         "reason": "not_an_entry_signal",
         "orders_submitted": False,
     }
+
+
+
+def test_no_candidate_result_preserves_fresh_quote_rejection_reason():
+    from candle_demo_execution import _no_candidate_execution_result
+
+    result = _no_candidate_execution_result(
+        "USDCAD",
+        {
+            "candidate": False,
+            "decision": {
+                "signal": "WAIT",
+                "reason": "Bid/ask quote is stale or timestamped in the future.",
+                "cost_status": "BLOCKED",
+                "spread_pips": 2.4,
+                "candle_age_seconds": 62.0,
+            },
+        },
+    )
+    assert result["status"] == "NO_CANDIDATE"
+    assert result["reason"] == "Bid/ask quote is stale or timestamped in the future."
+    assert result["orders_submitted"] is False
+    assert result["submission_state"] == "NOT_SENT"
+    assert result["retry_allowed"] is True
+    assert result["spread_pips"] == 2.4
