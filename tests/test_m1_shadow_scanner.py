@@ -417,3 +417,48 @@ def test_typed_candidate_and_pipeline_errors_are_proven_not_sent(monkeypatch):
         assert execution["submission_state"] == "NOT_SENT"
         assert execution["retry_allowed"] is True
         assert str(error) == execution["reason"]
+
+
+def test_m1_scanner_records_both_sides_even_when_signal_is_wait(monkeypatch):
+    from m1_shadow_scanner import CandleShadowEvaluator
+
+    now, candles = _fixture()
+    store = set()
+    journal_calls = []
+
+    class JournalCursor(Cursor):
+        rowcount = 1
+
+    class JournalConnection(FakeConnection):
+        def execute(self, sql, params=None):
+            if "INSERT INTO directional_outcome_observations" in sql:
+                journal_calls.append(params)
+                return JournalCursor((1,))
+            return super().execute(sql, params)
+
+    def fake_process(self, **kwargs):
+        return {
+            "signal": "WAIT", "strategy_version": "single-candle-impulse-0.1",
+            "reason": "no directional edge", "candle_timestamp": kwargs["candle"]["timestamp"],
+            "symbol": kwargs["symbol"], "duplicate": False,
+            "research_only": True, "orders_submitted": False,
+        }
+
+    monkeypatch.setattr(CandleShadowEvaluator, "process", fake_process)
+    result = run_m1_shadow_scan(
+        account_id=12345,
+        fetch_history=lambda **kwargs: {"candles": candles},
+        fetch_quotes=lambda **kwargs: {"prices": [{
+            "symbol": "EURUSD", "status": "available", "bid": 1.1001,
+            "ask": 1.1002, "bid_timestamp": now, "ask_timestamp": now,
+        }]},
+        connect=lambda: JournalConnection(store),
+        now_timestamp=now, symbols=("EURUSD",),
+    )
+
+    assert result["decisions"][0]["signal"] == "WAIT"
+    assert result["directional_outcomes_recorded"] == 2
+    assert [row[5] for row in journal_calls] == ["BUY", "SELL"]
+    assert [row[6] for row in journal_calls] == [1.1002, 1.1001]
+    assert result["orders_submitted"] is False
+    assert result["live_trading_enabled"] is False
