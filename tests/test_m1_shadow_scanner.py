@@ -82,6 +82,8 @@ def test_m1_scan_persists_each_symbol_candle_only_once():
     assert first["decision_generation_research_only"] is True
     assert first["decisions"][0]["directional_edge_policy"]["status"] == "NOT_ASSESSED_NO_REGIME"
     assert first["decisions"][0]["directional_edge_policy"]["execution_enabled"] is False
+    assert first["decisions"][0]["signal_skill_policy"]["status"] == "NOT_ASSESSED_NO_REGIME"
+    assert first["decisions"][0]["signal_skill_policy"]["execution_enabled"] is False
 
 
 def test_m1_scan_fails_closed_for_invalid_account():
@@ -508,3 +510,34 @@ def test_execution_audit_links_direction_context_and_marks_attempt_as_non_resear
     assert audit["direction_assessment"]["score"] == -72.5
     assert audit["candle_context"]["body_ratio"] == 0.72
     assert audit["execution"]["status"] == "NOT_SENT"
+
+
+def test_signal_skill_uses_same_candle_chosen_vs_opposite_and_stays_research_only():
+    from m1_shadow_scanner import _load_engine_signal_skill
+
+    class Result:
+        def fetchall(self):
+            return [(100, 3.0, 0.0, 5)] * 60
+
+    class Connection:
+        def __init__(self):
+            self.sql = ""
+            self.params = None
+
+        def execute(self, sql, params):
+            self.sql = sql
+            self.params = params
+            return Result()
+
+    conn = Connection()
+    result = _load_engine_signal_skill(
+        conn, account_id=123, symbol="EURUSD",
+        strategy_version="test-v1", regime="TRENDING_UP",
+    )
+    assert "JOIN directional_outcome_observations AS sell" in conn.sql
+    assert "buy.engine_signal = sell.engine_signal" in conn.sql
+    assert "buy.engine_signal IN ('BUY', 'SELL')" in conn.sql
+    assert result["status"] == "CLEAR_POSITIVE_MODEL_EDGE"
+    assert result["signals"] == 300
+    assert result["execution_enabled"] is False
+    assert result["signal_count_impact"] == 0
