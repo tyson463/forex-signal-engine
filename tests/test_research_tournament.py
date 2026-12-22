@@ -38,6 +38,19 @@ def test_directional_tournament_compares_buy_sell_in_independent_r_clusters():
     assert report["orders_submitted"] is False
 
 
+def test_directional_tournament_does_not_count_unclustered_rows_as_independent():
+    from research_tournament import evaluate_directional_tournament
+
+    report = evaluate_directional_tournament([
+        {"strategy": "momentum", "regime": "TREND", "direction": "BUY", "net_r": 0.4},
+        {"strategy": "momentum", "regime": "TREND", "direction": "BUY", "net_r": -0.2},
+        {"strategy": "momentum", "regime": "TREND", "direction": "BUY", "net_r": 0.6},
+    ])
+    row = report["groups"][0]
+    assert row["independent_cluster_count"] == 1
+    assert row["metrics_r"]["expectancy_r"] == pytest.approx(0.266667)
+
+
 def test_buy_target_and_costs_are_applied():
     bars = candles([(1.1000, 1.1010, 1.0995, 1.1005), (1.1005, 1.1030, 1.1000, 1.1020)])
     trade = simulate_candidate({
