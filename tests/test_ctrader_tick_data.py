@@ -116,3 +116,41 @@ def test_tick_prices_are_absolute_while_only_timestamps_are_delta_encoded():
         {"timestamp_ms": 1_800_000_000_100, "price": 1.1001},
         {"timestamp_ms": 1_800_000_000_200, "price": 1.1002},
     ]
+
+
+
+def test_streaming_spread_summary_matches_materialized_pairing_exactly():
+    from ctrader_tick_data import (
+        pair_bid_ask_ticks, summarize_spread_distribution,
+        summarize_bid_ask_tick_maps,
+    )
+    bids = {
+        1000: 1.1000, 2000: 1.1001, 4000: 1.1000,
+        7000: 1.1004, 9000: 1.1003,
+    }
+    asks = {
+        950: 1.1002, 2100: 1.1003, 4050: 1.1002,
+        7100: 1.1005, 12000: 1.1006,
+    }
+    legacy = pair_bid_ask_ticks(
+        [{"timestamp_ms": ts, "price": price} for ts, price in bids.items()],
+        [{"timestamp_ms": ts, "price": price} for ts, price in asks.items()],
+        digits=5, pip_size=0.0001, max_quote_age_ms=1000,
+    )
+    expected = summarize_spread_distribution(legacy)
+    actual = summarize_bid_ask_tick_maps(
+        bids, asks, pip_size=0.0001, max_quote_age_ms=1000,
+    )
+    assert actual == expected
+
+
+def test_streaming_spread_summary_handles_missing_opposite_side_and_crossed_quotes():
+    from ctrader_tick_data import summarize_bid_ask_tick_maps
+    empty = summarize_bid_ask_tick_maps(
+        {1000: 1.1}, {}, pip_size=0.0001,
+    )
+    assert empty["overall"]["sample_count"] == 0
+    crossed = summarize_bid_ask_tick_maps(
+        {1000: 1.1003}, {1000: 1.1002}, pip_size=0.0001,
+    )
+    assert crossed["overall"]["sample_count"] == 0
