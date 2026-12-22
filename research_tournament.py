@@ -184,6 +184,58 @@ def evaluate_tournament(trades):
     return {"groups": results, "research_only": True, "orders_submitted": False}
 
 
+def evaluate_directional_tournament(trades):
+    """Compare BUY and SELL outcomes per strategy/regime using independent R clusters."""
+    if not isinstance(trades, (list, tuple)):
+        raise ValueError("trades must be a list or tuple")
+    grouped = {}
+    for index, trade in enumerate(trades):
+        if not isinstance(trade, dict) or not {
+            "strategy", "regime", "direction", "net_r"
+        } <= trade.keys():
+            raise ValueError("directional trades need strategy, regime, direction and net_r")
+        direction = trade["direction"]
+        if direction not in {"BUY", "SELL"}:
+            raise ValueError("direction must be BUY or SELL")
+        value = _finite(trade["net_r"], "net_r")
+        group = trade.get("independence_group")
+        if not isinstance(group, str) or not group.strip():
+            group = f"UNCLUSTERED|{trade.get('symbol', '')}|{trade.get('entry_index', index)}"
+        key = (str(trade["strategy"]), str(trade["regime"]), direction, group)
+        grouped.setdefault(key, []).append(value)
+
+    buckets = {}
+    for (strategy, regime, direction, group), values in grouped.items():
+        buckets.setdefault((strategy, regime, direction), []).append(
+            sum(values) / len(values)
+        )
+    rows = []
+    for (strategy, regime, direction), values in sorted(buckets.items()):
+        metric_rows = [{"net_pips": value} for value in values]
+        metrics = _metrics(metric_rows)
+        rows.append({
+            "strategy": strategy,
+            "regime": regime,
+            "direction": direction,
+            "independent_cluster_count": len(values),
+            "metrics_r": {
+                "cluster_count": metrics["trade_count"],
+                "win_rate": metrics["win_rate"],
+                "net_r": round(metrics["net_pips"], 6),
+                "expectancy_r": round(metrics["expectancy_pips"], 6),
+                "profit_factor": metrics["profit_factor"],
+                "max_drawdown_r": round(metrics["max_drawdown_pips"], 6),
+                "standard_error_r": round(metrics["standard_error_pips"], 8),
+            },
+            "metric_unit": "R_per_independence_cluster",
+        })
+    return {
+        "groups": rows,
+        "research_only": True,
+        "orders_submitted": False,
+    }
+
+
 def fit_regime_selector(trades, *, min_trades=48, confidence_z=2.576,
                          min_edge_pips=1.5):
     """Fit a strict regime selector from independent TRAINING clusters only.
