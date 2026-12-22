@@ -1452,12 +1452,18 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             }
             for symbol, item in history["history"].items()
         }
+        tournament_summary = {
+            key: tournament[key] for key in (
+                "symbols", "trade_count", "tournament",
+                "cost_sensitivity", "cost_model", "totals",
+            )
+        }
         summary = _research_json_safe({
             "timeframe": timeframe, "pages_requested": pages,
             "history_coverage": coverage,
             "quote_snapshot_at": quotes.get("retrieved_at"),
             "quote_snapshot_complete": quotes.get("complete"),
-            "tournament": tournament,
+            "tournament": tournament_summary,
             "cost_warning": (
                 "Historical outcomes use one current DEMO spread snapshot per pair "
                 "as a fixed proxy; historical variable spreads, commission, slippage "
@@ -1469,7 +1475,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         with _connect() as conn:
             conn.execute("""
                 UPDATE research_tournament_jobs
-                SET status='completed', result_json=%s, error_code=NULL, updated_at=NOW()
+                SET status='completed', result_json=%s::jsonb, error_code=NULL, updated_at=NOW()
                 WHERE job_id=%s
             """, (json.dumps(summary, allow_nan=False), job_id))
     except Exception as exc:
@@ -1500,6 +1506,12 @@ def start_research_tournament(
         raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
     job_id = uuid4().hex
     with _connect() as conn:
+        conn.execute("""
+            UPDATE research_tournament_jobs
+            SET status='failed', error_code='worker_interrupted', updated_at=NOW()
+            WHERE status IN ('queued','running')
+              AND updated_at < NOW() - INTERVAL '45 minutes'
+        """)
         active = conn.execute("""
             SELECT job_id FROM research_tournament_jobs
             WHERE status IN ('queued','running')
