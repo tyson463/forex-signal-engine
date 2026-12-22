@@ -259,7 +259,7 @@ def test_h1_shadow_scan_is_research_only_and_requests_hourly_history(monkeypatch
     assert requested == ["H1"]
     assert processed[0]["candle_period_seconds"] == 3600
     assert processed[0]["max_candle_age_seconds"] == 5400
-    assert processed[0]["strategy_version"] == "single-candle-impulse-0.1-M5"
+    assert processed[0]["strategy_version"] == "single-candle-impulse-0.1-H1"
     assert result["timeframe"] == "M5"
     assert result["research_only"] is True
     assert result["execution_enabled"] is False
