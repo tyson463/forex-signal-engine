@@ -88,6 +88,10 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                 trade["cost_model"] = "per_trade_spread_only_proxy"
                 trade.update({
                     "symbol": symbol, "timeframe": period,
+                    "strategy": candidate["strategy"],
+                    "regime": candidate["regime"],
+                    "direction": candidate["direction"],
+                    "market_context": candidate.get("market_context"),
                     "strategy_version": candidate["strategy_version"],
                     "signal_timestamp": int(candidate["signal_timestamp"]),
                     "entry_timestamp": entry_ts, "exit_timestamp": exit_ts,
