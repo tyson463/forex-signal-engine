@@ -1,8 +1,8 @@
-"""Convert stored two-sided markouts into non-overlapping research samples.
+"""Build a non-overlapping markout sample from minute-level outcome snapshots.
 
-The source journal records minute-level snapshots. Those snapshots are not
-independent trades, so this adapter collapses each pair/side/strategy/horizon
-into fixed, non-overlapping time blocks before statistical selection.
+The source journal records frequent snapshots whose forward labels overlap.
+This adapter greedily spaces retained observations by at least the label
+horizon, separately by pair, strategy version, side and observed regime.
 """
 from __future__ import annotations
 
@@ -13,16 +13,12 @@ HORIZONS_SECONDS = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400}
 
 
 def build_clustered_markout_dataset(rows, *, horizon="15m", cluster_seconds=None):
-    """Return one mean outcome per symbol/side/strategy/regime time cluster.
+    """Return greedily de-overlapped markout samples.
 
-    Each input row is a mapping from directional_outcome_observations. The
-    cluster width defaults to the outcome horizon; callers may use a larger
-    width, but cannot use a smaller width than the label horizon because that
-    would allow overlapping labels into separate supposedly independent bins.
-
-    The output is suitable for fit_regime_selector after the caller has
-    reserved chronological validation/holdout periods. It is not a substitute
-    for candidate-level stop/target backtesting.
+    cluster_seconds is retained as a compatibility option for wider spacing.
+    It must be at least the label horizon. Rows with unresolved outcomes are
+    excluded. Each retained sample receives a stable independence_group that
+    aligns the same market timestamp across strategy versions.
     """
     if horizon not in HORIZONS_SECONDS:
         raise ValueError("horizon must be one of 5m, 15m, 1h or 4h")
@@ -34,15 +30,12 @@ def build_clustered_markout_dataset(rows, *, horizon="15m", cluster_seconds=None
         raise ValueError("rows must be a list or tuple")
 
     outcome_field = f"outcome_{horizon}_pips"
-    clusters = {}
+    grouped = {}
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("each row must be a mapping")
-        symbol = row.get("symbol")
-        version = row.get("strategy_version")
-        side = row.get("side")
-        timestamp = row.get("candle_timestamp")
-        outcome = row.get(outcome_field)
+        symbol, version, side = row.get("symbol"), row.get("strategy_version"), row.get("side")
+        timestamp, outcome = row.get("candle_timestamp"), row.get(outcome_field)
         if not symbol or not version or side not in {"BUY", "SELL"}:
             raise ValueError("each row needs symbol, strategy_version and BUY/SELL side")
         if isinstance(timestamp, bool):
@@ -65,42 +58,44 @@ def build_clustered_markout_dataset(rows, *, horizon="15m", cluster_seconds=None
         if not isinstance(assessment, dict):
             assessment = {}
         market_regime = str(assessment.get("market_regime") or "UNKNOWN").upper()
-        symbol = str(symbol).upper()
-        version = str(version)
-        cluster_start = (timestamp // width) * width
-        regime = f"{symbol}|{side}|{market_regime}"
-        key = (symbol, version, side, market_regime, cluster_start)
-        bucket = clusters.setdefault(key, {"values": [], "timestamps": []})
-        bucket["values"].append(float(outcome))
-        bucket["timestamps"].append(timestamp)
+        symbol, version = str(symbol).upper(), str(version)
+        key = (symbol, version, side, market_regime)
+        grouped.setdefault(key, []).append((timestamp, float(outcome)))
 
     dataset = []
-    for (symbol, version, side, market_regime, cluster_start), bucket in sorted(clusters.items()):
-        values = bucket["values"]
-        dataset.append({
-            "strategy": version,
-            "regime": f"{symbol}|{side}|{market_regime}",
-            "symbol": symbol,
-            "direction": side,
-            "market_regime": market_regime,
-            "net_pips": sum(values) / len(values),
-            "independence_group": f"{symbol}|{side}|{version}|{horizon}|{cluster_start}",
-            "cluster_start_timestamp": cluster_start,
-            "cluster_end_timestamp": cluster_start + width,
-            "first_observation_timestamp": min(bucket["timestamps"]),
-            "last_observation_timestamp": max(bucket["timestamps"]),
-            "observations_collapsed": len(values),
-            "horizon": horizon,
-            "research_only": True,
-            "orders_submitted": False,
-        })
+    for (symbol, version, side, market_regime), observations in sorted(grouped.items()):
+        observations.sort(key=lambda item: item[0])
+        next_allowed_timestamp = 0
+        for timestamp, outcome in observations:
+            if timestamp < next_allowed_timestamp:
+                continue
+            group_id = f"{symbol}|{side}|{horizon}|{timestamp}"
+            dataset.append({
+                "strategy": version,
+                "regime": f"{symbol}|{side}|{market_regime}",
+                "symbol": symbol,
+                "direction": side,
+                "market_regime": market_regime,
+                "net_pips": outcome,
+                "independence_group": group_id,
+                "entry_timestamp": timestamp,
+                "label_end_timestamp": timestamp + minimum_cluster,
+                "horizon": horizon,
+                "research_only": True,
+                "orders_submitted": False,
+            })
+            next_allowed_timestamp = timestamp + width
+
+    dataset.sort(key=lambda item: (
+        item["entry_timestamp"], item["symbol"], item["direction"],
+        item["strategy"], item["market_regime"],
+    ))
     return {
-        "dataset_version": "clustered-markouts-0.1",
+        "dataset_version": "nonoverlap-markouts-0.2",
         "horizon": horizon,
-        "cluster_seconds": width,
+        "minimum_label_spacing_seconds": width,
         "raw_observation_count": len(rows),
-        "resolved_observation_count": sum(len(item["values"]) for item in clusters.values()),
-        "independent_cluster_count": len(dataset),
+        "independent_sample_count": len(dataset),
         "rows": dataset,
         "research_only": True,
         "orders_submitted": False,
