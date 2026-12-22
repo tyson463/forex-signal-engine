@@ -1610,6 +1610,52 @@ def get_research_tournament_job(
     }
 
 
+@app.get("/research/tournament/{job_id}/samples")
+def get_research_tournament_samples(
+    job_id: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=1000000),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read a bounded page of persisted, decision-time supervised research samples."""
+    _require_start_key(x_start_key)
+    with _connect() as conn:
+        job = conn.execute(
+            "SELECT status FROM research_tournament_jobs WHERE job_id=%s",
+            (job_id,),
+        ).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Research job was not found.")
+        total = conn.execute(
+            "SELECT COUNT(*) FROM research_supervised_samples WHERE job_id=%s",
+            (job_id,),
+        ).fetchone()[0]
+        rows = conn.execute("""
+            SELECT sample_index,symbol,strategy,regime,direction,
+                   entry_timestamp,label_end_timestamp,independence_group,
+                   features_json,target,net_pips,net_r,cluster_sample_weight
+            FROM research_supervised_samples
+            WHERE job_id=%s
+            ORDER BY entry_timestamp,symbol,direction,strategy,sample_index
+            LIMIT %s OFFSET %s
+        """, (job_id, limit, offset)).fetchall()
+    fields = (
+        "sample_index", "symbol", "strategy", "regime", "direction",
+        "entry_timestamp", "label_end_timestamp", "independence_group",
+        "features", "target", "net_pips", "net_r", "cluster_sample_weight",
+    )
+    return {
+        "job_id": job_id,
+        "job_status": job[0],
+        "total_samples": total,
+        "limit": limit,
+        "offset": offset,
+        "samples": [dict(zip(fields, row)) for row in rows],
+        "research_only": True,
+        "orders_submitted": False,
+    }
+
+
 @app.get("/oauth/start")
 def oauth_start(x_start_key: str | None = Header(default=None)):
     _require_start_key(x_start_key)
