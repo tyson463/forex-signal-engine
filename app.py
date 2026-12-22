@@ -54,6 +54,7 @@ from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
 from research_history import fetch_demo_research_history
 from research_pipeline import run_research_tournament
+from research_spread_costs import collect_empirical_spread_costs
 
 logger = logging.getLogger(__name__)
 _M1_BACKGROUND_LOCK = threading.Lock()
@@ -1409,32 +1410,23 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             count=500, pages=pages, timeout=25,
             authorized_accounts=accounts,
         )
-        quotes = fetch_demo_spot_prices(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, account_id=account_id,
-            symbols=list(MAJOR_PAIRS), timeout=25,
-            authorized_accounts=accounts,
-        )
-        quote_by_symbol = {
-            row["symbol"]: row for row in quotes.get("prices", [])
-            if row.get("status") == "available"
-            and isinstance(row.get("spread"), (int, float))
-            and row.get("spread") > 0
-        }
         pip_sizes = {
             symbol: (0.01 if symbol.endswith("JPY") else 0.0001)
             for symbol in MAJOR_PAIRS
         }
-        spreads_pips = {
-            symbol: float(quote_by_symbol[symbol]["spread"]) / pip_sizes[symbol]
-            for symbol in MAJOR_PAIRS if symbol in quote_by_symbol
-        }
+        spread_costs = collect_empirical_spread_costs(
+            history, client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            pip_sizes=pip_sizes, authorized_accounts=accounts,
+            minimum_paired_quotes=500,
+        )
+        spreads_pips = spread_costs["spreads_pips"]
         usable_history = {
             symbol: item for symbol, item in history["history"].items()
             if symbol in spreads_pips
         }
         if not usable_history:
-            raise RuntimeError("no_symbols_with_both_history_and_fresh_quotes")
+            raise RuntimeError("no_symbols_with_sufficient_historical_bid_ask_spread_data")
         tournament = run_research_tournament(
             {"history": usable_history},
             pip_sizes=pip_sizes, spreads_pips=spreads_pips,
@@ -1447,8 +1439,8 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 "gap_count": item["gap_count"],
                 "contiguous": item["contiguous"],
                 "errors": item["errors"],
-                "quote_spread_pips": round(spreads_pips[symbol], 4)
-                    if symbol in spreads_pips else None,
+                "historical_spread_cost": spread_costs["reports"].get(symbol),
+                "historical_spread_error": spread_costs["errors"].get(symbol),
             }
             for symbol, item in history["history"].items()
         }
@@ -1461,13 +1453,17 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         summary = _research_json_safe({
             "timeframe": timeframe, "pages_requested": pages,
             "history_coverage": coverage,
-            "quote_snapshot_at": quotes.get("retrieved_at"),
-            "quote_snapshot_complete": quotes.get("complete"),
+            "historical_spread_costs": spread_costs["reports"],
+            "historical_spread_cost_errors": spread_costs["errors"],
+            "spread_cost_source": spread_costs["source"],
+            "minimum_paired_quotes": spread_costs["minimum_paired_quotes"],
             "tournament": tournament_summary,
             "cost_warning": (
-                "Historical outcomes use one current DEMO spread snapshot per pair "
-                "as a fixed proxy; historical variable spreads, commission, slippage "
-                "and swap are not available in this run. Research only."
+                "Backtests use each pair's empirical 90th-percentile spread from "
+                "aligned historical DEMO BID/ASK ticks. This is a conservative fixed "
+                "spread proxy, not a session-specific fill simulation. Commission, "
+                "slippage and swap are excluded. Symbols without sufficient complete "
+                "tick samples are excluded; no current-spread fallback is used."
             ),
             "research_only": True, "execution_enabled": False,
             "orders_submitted": False,
