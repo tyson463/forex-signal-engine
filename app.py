@@ -59,6 +59,7 @@ from research_pipeline import run_research_tournament
 from research_spread_costs import collect_empirical_spread_costs
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 _M1_BACKGROUND_LOCK = threading.Lock()
 MARKET_DATA_SCAN_LOCK_KEY = 20261220
 _PROFIT_MANAGER_LOCK = threading.Lock()
