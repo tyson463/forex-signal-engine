@@ -208,6 +208,7 @@ def _selection_metrics(rows, probabilities, *, threshold, return_field="net_r")
         "independent_group_coverage": selected_groups / total_groups if total_groups else 0.0,
         "mean_net_r_per_selected_group": sum(cluster_returns) / selected_groups if selected_groups else None,
         "positive_group_rate": sum(value > 0 for value in cluster_returns) / selected_groups if selected_groups else None,
+        "profit_factor_r_by_group": positive / negative if negative > 0 else (None if positive == 0 else "infinite"),
         "profit_factor_by_group": positive / negative if negative > 0 else (None if positive == 0 else "infinite"),
         "research_only": True,
         "orders_submitted": False,
