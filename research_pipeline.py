@@ -78,6 +78,11 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                     float(trade["gross_pips"]) - 1.5 * spread_cost, 6)
                 trade["stress_net_pips_2x_spread"] = round(
                     float(trade["gross_pips"]) - 2.0 * spread_cost, 6)
+                risk_pips = float(trade["risk_pips"])
+                trade["stress_net_r_1_5x_spread"] = round(
+                    trade["stress_net_pips_1_5x_spread"] / risk_pips, 8)
+                trade["stress_net_r_2x_spread"] = round(
+                    trade["stress_net_pips_2x_spread"] / risk_pips, 8)
                 trade["cost_model"] = "per_trade_spread_only_proxy"
                 trade.update({
                     "symbol": symbol, "timeframe": period,
@@ -113,14 +118,16 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                         embargo_bars=embargo_bars,
                     ),
                     "spread_1_5x": evaluate_walk_forward(
-                        [{**trade, "net_pips": trade["stress_net_pips_1_5x_spread"]}
+                        [{**trade, "net_pips": trade["stress_net_pips_1_5x_spread"],
+                      "net_r": trade["stress_net_r_1_5x_spread"]}
                          for trade in segment_trades],
                         total_bars=len(candles), min_train_bars=train_bars,
                         validation_bars=validation_bars,
                         step_bars=validation_bars, embargo_bars=embargo_bars,
                     ),
                     "spread_2x": evaluate_walk_forward(
-                        [{**trade, "net_pips": trade["stress_net_pips_2x_spread"]}
+                        [{**trade, "net_pips": trade["stress_net_pips_2x_spread"],
+                      "net_r": trade["stress_net_r_2x_spread"]}
                          for trade in segment_trades],
                         total_bars=len(candles), min_train_bars=train_bars,
                         validation_bars=validation_bars,
@@ -145,11 +152,13 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         }
 
     stress_1_5x = [
-        {**trade, "net_pips": trade["stress_net_pips_1_5x_spread"]}
+        {**trade, "net_pips": trade["stress_net_pips_1_5x_spread"],
+         "net_r": trade["stress_net_r_1_5x_spread"]}
         for trade in all_trades
     ]
     stress_2x = [
-        {**trade, "net_pips": trade["stress_net_pips_2x_spread"]}
+        {**trade, "net_pips": trade["stress_net_pips_2x_spread"],
+         "net_r": trade["stress_net_r_2x_spread"]}
         for trade in all_trades
     ]
     return {
