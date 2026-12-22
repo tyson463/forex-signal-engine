@@ -105,6 +105,10 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
     sign = 1.0 if direction == "BUY" else -1.0
     gross = sign * (exit_price - entry) / pip_size
     net = gross - costs_pips
+    risk_pips = abs(entry - stop) / pip_size
+    gross_r = gross / risk_pips
+    net_r = net / risk_pips
+    costs_r = costs_pips / risk_pips
     if direction == "BUY":
         mfe = (observed_high - entry) / pip_size
         mae = (observed_low - entry) / pip_size
@@ -122,6 +126,10 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
         "gross_pips": round(gross, 6),
         "costs_pips": round(costs_pips, 6),
         "net_pips": round(net, 6),
+        "risk_pips": round(risk_pips, 6),
+        "gross_r": round(gross_r, 8),
+        "costs_r": round(costs_r, 8),
+        "net_r": round(net_r, 8),
         "max_favorable_excursion_pips": round(mfe, 6),
         "max_adverse_excursion_pips": round(mae, 6),
         "holding_bars": exit_index - entry_bar_index + 1,
@@ -326,8 +334,16 @@ def evaluate_walk_forward(trades, *, total_bars, min_train_bars,
                 _finite(member["net_pips"], "net_pips") for member in members
             ) / len(members)
             representative["cluster_member_count"] = len(members)
+            if all("net_r" in member for member in members):
+                representative["net_r"] = sum(
+                    _finite(member["net_r"], "net_r") for member in members
+                ) / len(members)
             independent_selected.append(representative)
 
+        r_observations = [
+            {**trade, "net_pips": _finite(trade["net_r"], "net_r")}
+            for trade in independent_selected if "net_r" in trade
+        ]
         results.append({
             **fold,
             "training_trade_count": len(training),
@@ -338,6 +354,9 @@ def evaluate_walk_forward(trades, *, total_bars, min_train_bars,
             "selected_strategies": chosen,
             "validation_metrics": _metrics(independent_selected),
             "validation_metric_unit": "mean_net_pips_per_independence_cluster",
+            "validation_metrics_r": _metrics(r_observations),
+            "validation_r_cluster_count": len(r_observations),
+            "validation_r_metric_unit": "mean_net_r_per_independence_cluster",
             "research_only": True,
         })
     return {"folds": results, "research_only": True, "orders_submitted": False}
