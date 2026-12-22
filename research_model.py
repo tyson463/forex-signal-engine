@@ -153,7 +153,7 @@ def _metrics(rows, probabilities):
 
 def evaluate_supervised_walk_forward(
     samples, *, folds=3, min_train_groups=48, min_validation_groups=12,
-    embargo_seconds=0,
+    min_class_groups=8, embargo_seconds=0,
 ):
     """Expanding timestamp folds; purge any training label reaching validation."""
     if not isinstance(samples, (list, tuple)):
@@ -205,12 +205,27 @@ def evaluate_supervised_walk_forward(
             if row["independence_group"] not in validation_groups
         ]
         train_groups = {row["independence_group"] for row in train}
-        if (len(train_groups) < min_train_groups or len(validation_groups) < min_validation_groups
-                or len({row["target"] for row in train}) < 2):
+        train_class_groups = {
+            label: len({
+                row["independence_group"] for row in train
+                if int(row["target"]) == label
+            })
+            for label in (0, 1)
+        }
+        if (len(train_groups) < min_train_groups or len(validation_groups) < min_validation_groups):
             reports.append({
                 "fold": fold_index + 1, "status": "INSUFFICIENT_INDEPENDENT_SAMPLES",
                 "train_rows": len(train), "train_groups": len(train_groups),
                 "validation_rows": len(validation), "validation_groups": len(validation_groups),
+                "train_class_group_counts": train_class_groups,
+            })
+            continue
+        if any(count < min_class_groups for count in train_class_groups.values()):
+            reports.append({
+                "fold": fold_index + 1, "status": "INSUFFICIENT_CLASS_DIVERSITY",
+                "train_rows": len(train), "train_groups": len(train_groups),
+                "validation_rows": len(validation), "validation_groups": len(validation_groups),
+                "train_class_group_counts": train_class_groups,
             })
             continue
         model = fit_weighted_logistic(train)
@@ -268,6 +283,7 @@ def evaluate_supervised_walk_forward(
         reports.append({
             "fold": fold_index + 1, "status": "SCORED",
             "train_rows": len(train), "train_groups": len(train_groups),
+            "train_class_group_counts": train_class_groups,
             "validation_rows": len(validation), "validation_groups": len(validation_groups),
             "validation_start": validation_start, "validation_end": validation_end,
             "model": metrics,
