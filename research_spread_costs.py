@@ -32,7 +32,7 @@ def collect_empirical_spread_costs(
         raise ValueError("minimum_paired_quotes must be a positive integer")
 
     fetcher = fetch_history or fetch_demo_historical_quote_history
-    costs, reports, errors = {}, {}, {}
+    costs, costs_by_hour, reports, errors = {}, {}, {}, {}
     for symbol, item in sorted(history_result["history"].items()):
         if not isinstance(item, dict):
             errors[symbol] = "invalid_candle_history_record"
@@ -90,7 +90,27 @@ def collect_empirical_spread_costs(
             errors[symbol] = "insufficient_paired_historical_quotes_for_cost_estimate"
             continue
         costs[symbol] = float(p90)
+        hourly = {}
+        by_hour = distribution.get("by_utc_hour", {})
+        if isinstance(by_hour, dict):
+            for raw_hour, hour_stats in by_hour.items():
+                if not isinstance(hour_stats, dict):
+                    continue
+                hour_count = hour_stats.get("sample_count")
+                hour_p90 = hour_stats.get("p90")
+                try:
+                    hour = int(raw_hour)
+                except (TypeError, ValueError):
+                    continue
+                if (0 <= hour <= 23 and isinstance(hour_count, int)
+                        and not isinstance(hour_count, bool) and hour_count >= 20
+                        and isinstance(hour_p90, (int, float))
+                        and not isinstance(hour_p90, bool)
+                        and isfinite(float(hour_p90)) and hour_p90 > 0):
+                    hourly[hour] = float(hour_p90)
+        costs_by_hour[symbol] = hourly
         reports[symbol] = {
+            "spread_cost_pips_by_utc_hour_p90": {str(hour): value for hour, value in sorted(hourly.items())},
             "spread_cost_pips_p50": overall.get("p50"),
             "spread_cost_pips_p90": float(p90),
             "spread_cost_pips_p95": overall.get("p95"),
@@ -104,6 +124,7 @@ def collect_empirical_spread_costs(
         }
     return {
         "spreads_pips": costs,
+        "spreads_pips_by_utc_hour": costs_by_hour,
         "reports": reports,
         "errors": errors,
         "minimum_paired_quotes": minimum_paired_quotes,

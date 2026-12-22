@@ -18,7 +18,7 @@ def test_spread_costs_use_verified_historical_p90_and_preserve_session_profile()
             "bid_count": 700, "ask_count": 710, "page_count": 3,
             "spread_distribution": {
                 "overall": {"sample_count": 650, "p50": 0.8, "p90": 1.4, "p95": 1.8},
-                "by_utc_hour": {"7": {"sample_count": 80, "p90": 1.0}},
+                "by_utc_hour": {"7": {"sample_count": 80, "p90": 1.0}, "8": {"sample_count": 5, "p90": 0.7}},
             },
         }
     result = collect_empirical_spread_costs(
@@ -28,6 +28,7 @@ def test_spread_costs_use_verified_historical_p90_and_preserve_session_profile()
         fetch_history=fetcher,
     )
     assert result["spreads_pips"] == {"EURUSD": 1.4}
+    assert result["spreads_pips_by_utc_hour"] == {"EURUSD": {7: 1.0}}
     assert result["reports"]["EURUSD"]["paired_quote_count"] == 650
     assert result["reports"]["EURUSD"]["by_utc_hour"]["7"]["p90"] == 1.0
     assert calls[0]["symbol_id"] == 12

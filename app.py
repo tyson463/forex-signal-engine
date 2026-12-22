@@ -1430,6 +1430,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         tournament = run_research_tournament(
             {"history": usable_history},
             pip_sizes=pip_sizes, spreads_pips=spreads_pips,
+            spreads_pips_by_utc_hour=spread_costs["spreads_pips_by_utc_hour"],
         )
         coverage = {
             symbol: {

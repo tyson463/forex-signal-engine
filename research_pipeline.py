@@ -7,7 +7,7 @@ from research_tournament import evaluate_tournament, evaluate_walk_forward, simu
 
 
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
-                            max_holding_bars=16):
+                            max_holding_bars=16, spreads_pips_by_utc_hour=None):
     """Simulate candidates only inside complete contiguous candle segments.
 
     Candidates without their full maximum holding window are excluded rather
@@ -18,6 +18,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         raise ValueError("history_result must contain a history mapping")
     if not isinstance(pip_sizes, dict) or not isinstance(spreads_pips, dict):
         raise ValueError("pip_sizes and spreads_pips must be mappings")
+    if spreads_pips_by_utc_hour is not None and not isinstance(spreads_pips_by_utc_hour, dict):
+        raise ValueError("spreads_pips_by_utc_hour must be a mapping")
     if (isinstance(max_holding_bars, bool) or not isinstance(max_holding_bars, int)
             or max_holding_bars < 1):
         raise ValueError("max_holding_bars must be a positive integer")
@@ -53,6 +55,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                 timeframe_seconds=PERIOD_SECONDS[period],
                 pip_size=pip_sizes[symbol],
                 spread_pips=spreads_pips[symbol],
+                spread_pips_by_utc_hour=(spreads_pips_by_utc_hour or {}).get(symbol),
                 max_holding_bars=max_holding_bars,
             )
             totals["candidates"] += generated["candidate_count"]

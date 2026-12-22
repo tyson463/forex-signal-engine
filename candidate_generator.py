@@ -82,7 +82,8 @@ def _validate(candles, timeframe_seconds):
 
 
 def generate_research_candidates(candles, *, symbol, timeframe_seconds,
-                                 pip_size, spread_pips, max_holding_bars=16):
+                                 pip_size, spread_pips, max_holding_bars=16,
+                                 spread_pips_by_utc_hour=None):
     """Generate trend pullback, range reversal and breakout hypotheses.
 
     entry_index is the actual next-bar entry index; signal_index is the bar
@@ -95,6 +96,23 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
     spread = _finite(spread_pips, "spread_pips")
     if pip <= 0 or spread < 0:
         raise ValueError("pip_size must be positive and spread_pips non-negative")
+    hourly_spreads = {}
+    if spread_pips_by_utc_hour is not None:
+        if not isinstance(spread_pips_by_utc_hour, dict):
+            raise ValueError("spread_pips_by_utc_hour must be a mapping")
+        for raw_hour, raw_spread in spread_pips_by_utc_hour.items():
+            if isinstance(raw_hour, bool):
+                raise ValueError("UTC spread hour must be an integer from 0 to 23")
+            try:
+                hour = int(raw_hour)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("UTC spread hour must be an integer from 0 to 23") from exc
+            if str(hour) != str(raw_hour) and not isinstance(raw_hour, int):
+                raise ValueError("UTC spread hour must be an integer from 0 to 23")
+            value = _finite(raw_spread, "hourly spread_pips")
+            if not 0 <= hour <= 23 or value < 0:
+                raise ValueError("UTC hourly spread must be non-negative and hour must be 0..23")
+            hourly_spreads[hour] = value
     if (isinstance(max_holding_bars, bool) or not isinstance(max_holding_bars, int)
             or max_holding_bars < 1):
         raise ValueError("max_holding_bars must be a positive integer")
@@ -105,6 +123,9 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         history = rows[:signal_index + 1]
         signal_bar = history[-1]
         entry_bar = rows[signal_index + 1]
+        from datetime import datetime, timezone
+        utc_hour = datetime.fromtimestamp(signal_bar["timestamp"], tz=timezone.utc).hour
+        spread = hourly_spreads.get(utc_hour, float(spread_pips))
         closes = [row["close"] for row in history]
         atr = _atr(history, 14)
         atr_slow = _atr(history, 40)

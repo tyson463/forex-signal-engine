@@ -94,3 +94,25 @@ def test_invalid_inputs_are_rejected():
         generate_research_candidates(candles(), symbol="EURUSD", timeframe_seconds=0, pip_size=0.0001, spread_pips=0.5)
     with pytest.raises(ValueError):
         generate_research_candidates(candles(), symbol="EURUSD", timeframe_seconds=60, pip_size=0, spread_pips=0.5)
+
+
+def test_generator_uses_empirical_utc_hour_spread_costs():
+    from datetime import datetime, timezone
+    data = candles()
+    hour = datetime.fromtimestamp(data[65]["timestamp"], tz=timezone.utc).hour
+    result = generate_research_candidates(
+        data, symbol="EURUSD", timeframe_seconds=60,
+        pip_size=0.0001, spread_pips=0.5,
+        spread_pips_by_utc_hour={hour: 2.5},
+    )
+    assert result["candidate_count"] > 0
+    assert all(candidate["costs_pips"] == 2.5 for candidate in result["candidates"])
+
+
+def test_generator_rejects_invalid_hourly_spread_map():
+    with pytest.raises(ValueError, match="UTC spread hour"):
+        generate_research_candidates(
+            candles(), symbol="EURUSD", timeframe_seconds=60,
+            pip_size=0.0001, spread_pips=0.5,
+            spread_pips_by_utc_hour={24: 1.0},
+        )

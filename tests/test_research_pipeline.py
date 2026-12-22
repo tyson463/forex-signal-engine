@@ -156,3 +156,24 @@ def test_walk_forward_is_integrated_per_contiguous_segment(monkeypatch):
     assert wf["baseline"]["research_only"] is True
     assert wf["baseline"]["orders_submitted"] is False
     assert len(wf["baseline"]["folds"]) >= 1
+
+
+def test_runner_passes_hourly_spread_profiles_into_candidate_generation(monkeypatch):
+    import research_pipeline
+    captured = {}
+    candles = [
+        {"timestamp": 60 * i, "open": 1.1, "high": 1.101,
+         "low": 1.099, "close": 1.1, "complete": True}
+        for i in range(70)
+    ]
+    def candidates(*args, **kwargs):
+        captured.update(kwargs)
+        return {"candidate_count": 0, "candidates": []}
+    monkeypatch.setattr(research_pipeline, "generate_research_candidates", candidates)
+    profile = {8: 1.3, 9: 1.7}
+    run_research_tournament(
+        {"history": {"EURUSD": {"timeframe": "M1", "segments": [candles]}}},
+        pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 1.2},
+        spreads_pips_by_utc_hour={"EURUSD": profile},
+    )
+    assert captured["spread_pips_by_utc_hour"] == profile
