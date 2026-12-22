@@ -79,7 +79,7 @@ def test_insufficient_independent_history_does_not_claim_training():
         [sample(i) for i in range(10)], folds=3,
         min_train_groups=48, min_validation_groups=12,
     )
-    assert result["status"] == "INSUFFICIENT_CHRONOLOGICAL_DATA"
+    assert result["status"] == "INSUFFICIENT_INDEPENDENT_SAMPLES"
     assert result["training_performed"] is False
     assert result["promotion_eligible"] is False
 
