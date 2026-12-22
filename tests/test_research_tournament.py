@@ -223,3 +223,18 @@ def test_simulator_preserves_original_completed_signal_bar_index():
     }, bars)
     assert trade["signal_index"] == 0
     assert trade["entry_index"] == 1
+
+
+def test_simulator_reports_favorable_and_adverse_excursion():
+    bars = candles([
+        (1.1000, 1.1010, 1.0995, 1.1005),
+        (1.1005, 1.1030, 1.1000, 1.1020),
+    ])
+    trade = simulate_candidate({
+        "strategy": "breakout", "regime": "TREND", "direction": "BUY",
+        "entry_index": 0, "entry_price": 1.1000, "stop_price": 1.0990,
+        "target_price": 1.1020, "max_holding_bars": 3,
+    }, bars)
+    assert trade["max_favorable_excursion_pips"] == pytest.approx(30.0)
+    assert trade["max_adverse_excursion_pips"] == pytest.approx(0.0)
+    assert trade["holding_bars"] == 1

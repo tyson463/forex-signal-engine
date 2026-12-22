@@ -64,6 +64,8 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
     exit_price = None
     exit_index = None
     exit_reason = None
+    observed_high = None
+    observed_low = None
     for index in range(entry_bar_index, end):
         bar = candles[index]
         if not isinstance(bar, dict):
@@ -74,6 +76,8 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
         c = _finite(bar.get("close"), f"candle {index} close")
         if min(o, h, l, c) <= 0 or h < max(o, c, l) or l > min(o, c, h):
             raise ValueError(f"candle {index} has invalid OHLC")
+        observed_high = h if observed_high is None else max(observed_high, h)
+        observed_low = l if observed_low is None else min(observed_low, l)
         if direction == "BUY":
             stop_hit, target_hit = l <= stop, h >= target
             if stop_hit:  # Conservative tie-break, including bars touching both.
@@ -101,6 +105,12 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
     sign = 1.0 if direction == "BUY" else -1.0
     gross = sign * (exit_price - entry) / pip_size
     net = gross - costs_pips
+    if direction == "BUY":
+        mfe = (observed_high - entry) / pip_size
+        mae = (observed_low - entry) / pip_size
+    else:
+        mfe = (entry - observed_low) / pip_size
+        mae = (entry - observed_high) / pip_size
     result = {
         "strategy": strategy,
         "regime": regime,
@@ -112,6 +122,9 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
         "gross_pips": round(gross, 6),
         "costs_pips": round(costs_pips, 6),
         "net_pips": round(net, 6),
+        "max_favorable_excursion_pips": round(mfe, 6),
+        "max_adverse_excursion_pips": round(mae, 6),
+        "holding_bars": exit_index - entry_bar_index + 1,
         "research_only": True,
         "orders_submitted": False,
     }
