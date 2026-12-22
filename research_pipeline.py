@@ -5,6 +5,7 @@ from candidate_generator import generate_research_candidates
 from ctrader_trendbars import PERIOD_SECONDS
 from research_tournament import (evaluate_directional_tournament, evaluate_tournament,
                                   evaluate_walk_forward, simulate_candidate)
+from research_dataset import build_context_supervised_dataset
 
 
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
@@ -152,6 +153,37 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             "research_only": True, "orders_submitted": False,
         }
 
+    supervised_dataset = build_context_supervised_dataset(all_trades)
+    supervised_rows = supervised_dataset["rows"]
+    supervised_groups = {}
+    label_counts = {"positive": 0, "negative": 0}
+    direction_counts = {}
+    strategy_regime_counts = {}
+    for sample in supervised_rows:
+        label = "positive" if sample["target"] == 1 else "negative"
+        label_counts[label] += 1
+        direction = sample["direction"]
+        direction_counts.setdefault(direction, {"positive": 0, "negative": 0})
+        direction_counts[direction][label] += 1
+        group = sample["independence_group"]
+        supervised_groups[group] = supervised_groups.get(group, 0.0) + sample["cluster_sample_weight"]
+        key = sample["strategy"] + "|" + sample["regime"]
+        strategy_regime_counts[key] = strategy_regime_counts.get(key, 0) + 1
+    supervised_dataset_summary = {
+        "dataset_version": supervised_dataset["dataset_version"],
+        "feature_names": supervised_dataset["feature_names"],
+        "eligible_label_count": supervised_dataset["label_count"],
+        "independent_group_count": supervised_dataset["independent_group_count"],
+        "label_counts": label_counts,
+        "direction_label_counts": direction_counts,
+        "strategy_regime_sample_counts": strategy_regime_counts,
+        "cluster_weight_sum_min": round(min(supervised_groups.values()), 8) if supervised_groups else None,
+        "cluster_weight_sum_max": round(max(supervised_groups.values()), 8) if supervised_groups else None,
+        "training_performed": False,
+        "research_only": True,
+        "orders_submitted": False,
+    }
+
     stress_1_5x = [
         {**trade, "net_pips": trade["stress_net_pips_1_5x_spread"],
          "net_r": trade["stress_net_r_1_5x_spread"]}
@@ -183,6 +215,6 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             "commission_included": False, "slippage_included": False,
             "swap_included": False, "production_eligible": False,
         },
-        "totals": totals, "research_only": True,
-        "execution_enabled": False, "orders_submitted": False,
+        "totals": totals, "supervised_dataset_summary": supervised_dataset_summary,
+        "research_only": True, "execution_enabled": False, "orders_submitted": False,
     }
