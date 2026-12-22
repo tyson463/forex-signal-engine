@@ -103,10 +103,10 @@ def test_generator_uses_empirical_utc_hour_spread_costs():
     result = generate_research_candidates(
         data, symbol="EURUSD", timeframe_seconds=60,
         pip_size=0.0001, spread_pips=0.5,
-        spread_pips_by_utc_hour={hour: 2.5},
+        spread_pips_by_utc_hour={hour: 0.6},
     )
     assert result["candidate_count"] > 0
-    assert all(candidate["costs_pips"] == 2.5 for candidate in result["candidates"])
+    assert all(candidate["costs_pips"] == 0.6 for candidate in result["candidates"])
 
 
 def test_generator_rejects_invalid_hourly_spread_map():

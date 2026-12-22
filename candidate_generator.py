@@ -111,7 +111,7 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
                 raise ValueError("UTC spread hour must be an integer from 0 to 23")
             value = _finite(raw_spread, "hourly spread_pips")
             if not 0 <= hour <= 23 or value < 0:
-                raise ValueError("UTC hourly spread must be non-negative and hour must be 0..23")
+                raise ValueError("UTC spread hour must be 0..23 and hourly spread must be non-negative")
             hourly_spreads[hour] = value
     if (isinstance(max_holding_bars, bool) or not isinstance(max_holding_bars, int)
             or max_holding_bars < 1):
