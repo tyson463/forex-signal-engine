@@ -43,11 +43,18 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
     bid, ask = float(row["bid"]), float(row["ask"])
     bid_stamp = row.get("bid_timestamp")
     ask_stamp = row.get("ask_timestamp")
-    if bid_stamp is None or ask_stamp is None:
-        raise CandidateError("Broker bid/ask timestamps are incomplete.")
+    bid_received = row.get("bid_received_at")
+    ask_received = row.get("ask_received_at")
+    if any(value is None for value in (bid_stamp, ask_stamp, bid_received, ask_received)):
+        raise CandidateError("Broker bid/ask timestamps or local receive timestamps are incomplete.")
     now = float(now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp())
-    bid_age = now - float(bid_stamp) / 1000.0
-    ask_age = now - float(ask_stamp) / 1000.0
+    # cTrader spot timestamps describe the last market update, not when this
+    # process received the current subscribed snapshot. During quiet/closed
+    # markets those broker timestamps can be old while the just-received
+    # bid/ask remains the latest broker quote. Freshness therefore uses the
+    # local per-side receive times; broker timestamps remain audit metadata.
+    bid_age = now - float(bid_received)
+    ask_age = now - float(ask_received)
     age = max(bid_age, ask_age)
     if any(
         not isfinite(value) or value < 0 or value > DEFAULT_RISK_LIMITS.max_quote_age_seconds
