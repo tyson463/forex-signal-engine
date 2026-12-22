@@ -783,7 +783,7 @@ def fetch_demo_historical_quote_history(
                                 "Historical tick fell outside its requested time window or had an invalid price."
                             )
                         previous = collected[side].get(timestamp)
-                        if previous is not None and previous["price"] != float(price):
+                        if previous is not None and previous != float(price):
                             raise CTraderAuthError(
                                 "Overlapping historical tick pages disagreed at an inclusive boundary."
                             )
