@@ -70,6 +70,7 @@ def test_walk_forward_purges_training_labels_that_reach_validation_start():
         assert fold["model"]["sample_count"] == fold["validation_rows"]
         assert "direction_only_baseline" in fold
         assert "majority_baseline" in fold
+        assert set(fold["model_by_direction"]) == {"BUY", "SELL"}
     assert result["research_only"] is True
     assert result["orders_submitted"] is False
 
@@ -89,3 +90,19 @@ def test_cluster_weights_are_used_and_invalid_weights_rejected():
     rows[0]["cluster_sample_weight"] = 0.0
     with pytest.raises(ValueError):
         fit_weighted_logistic(rows)
+
+
+def test_walk_forward_purges_entire_shared_market_cluster():
+    rows = [sample(i) for i in range(240)]
+    rows[0]["independence_group"] = "cross-boundary-market-block"
+    rows[120]["independence_group"] = "cross-boundary-market-block"
+    result = evaluate_supervised_walk_forward(
+        rows, folds=3, min_train_groups=30, min_validation_groups=10,
+        embargo_seconds=60,
+    )
+    first = next(fold for fold in result["folds"] if fold["fold"] == 1)
+    assert first["status"] == "SCORED"
+    assert first["purged_shared_cluster_count"] == 1
+    assert first["train_validation_group_overlap"] == 0
+    assert result["promotion_eligible"] is False
+    assert result["requires_external_validation"] is True
