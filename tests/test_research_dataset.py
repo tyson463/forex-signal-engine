@@ -219,3 +219,29 @@ def test_context_supervised_dataset_weights_overlapping_cluster_as_one_vote():
     assert weights == [0.5, 0.5]
     assert sum(weights) == 1.0
     assert result["independent_group_count"] == 1
+
+    
+def test_context_dataset_preserves_spread_stress_returns_as_evaluation_metadata():
+    from research_dataset import build_context_supervised_dataset
+
+    context = {
+        "atr_price": 0.001, "atr_fast_to_slow_ratio": 1.0,
+        "ema_separation_atr": 0.1, "ema20_slope_5bar_atr": 0.1,
+        "directional_efficiency_10bar": 0.5, "rsi14": 50.0,
+        "close_position_20bar_range": 0.5, "body_to_range": 0.3,
+        "upper_wick_to_range": 0.2, "lower_wick_to_range": 0.2,
+        "utc_hour": 10, "utc_weekday": 1, "candle_direction": "UP",
+    }
+    trade = {
+        "market_context": context, "net_pips": 2.0, "risk_pips": 10.0,
+        "entry_timestamp": 100, "exit_timestamp": 200,
+        "independence_group": "g1", "direction": "BUY",
+        "strategy": "trend", "regime": "TREND",
+        "stress_net_r_1_5x_spread": 0.15,
+        "stress_net_r_2x_spread": 0.05,
+    }
+    row = build_context_supervised_dataset([trade])["rows"][0]
+    assert row["net_r"] == 0.2
+    assert row["stress_net_r_1_5x_spread"] == 0.15
+    assert row["stress_net_r_2x_spread"] == 0.05
+    assert "stress_net_r_2x_spread" not in row["features"]
