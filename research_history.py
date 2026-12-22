@@ -112,8 +112,10 @@ def fetch_demo_research_history(
             if next_cursor >= cursor:
                 raise ValueError("historical cursor failed to move backwards")
             cursor = next_cursor
-            # Fewer bars than requested indicates the broker exhausted this range.
-            if len(candles) < count:
+            # cTrader's hasMore flag is authoritative when present. The
+            # length fallback supports providers that omit that field.
+            has_more = item.get("has_more")
+            if has_more is False or (has_more is None and len(candles) < count):
                 break
 
         candles = [by_timestamp[key] for key in sorted(by_timestamp)]

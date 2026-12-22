@@ -13,7 +13,7 @@ def page(symbol, rows):
     return {
         symbol: {
             "mode": "DEMO", "read_only": True, "orders_submitted": False,
-            "candles": rows,
+            "candles": rows, "has_more": True,
         }
     }
 
