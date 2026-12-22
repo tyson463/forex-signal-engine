@@ -883,7 +883,8 @@ def _run_m1_shadow_scan_job(
                 FROM candle_shadow_decisions
                 WHERE strategy_version IN (
                     'single-candle-impulse-0.1-M5',
-                    'single-candle-impulse-0.1-M15'
+                    'single-candle-impulse-0.1-M15',
+                    'single-candle-impulse-0.1-H1'
                 )
                 GROUP BY strategy_version
             """).fetchall()

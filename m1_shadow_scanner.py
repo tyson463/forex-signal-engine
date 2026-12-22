@@ -226,11 +226,11 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
     """Fetch broker M1 data concurrently, evaluate and persist closed candles."""
     if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
         raise ValueError("A verified DEMO account ID is required.")
-    if candle_period not in {"M1", "M5", "M15"}:
-        raise ValueError("Only M1, M5 and M15 shadow scans are supported.")
+    if candle_period not in {"M1", "M5", "M15", "H1"}:
+        raise ValueError("Only M1, M5, M15 and H1 shadow scans are supported.")
     if candle_period != "M1" and execute_signal is not None:
         raise ValueError("Higher-timeframe scans are strictly research-only.")
-    period_seconds = {"M1": 60, "M5": 300, "M15": 900}[candle_period]
+    period_seconds = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600}[candle_period]
     strategy_version = "single-candle-direction-consensus-0.2" if candle_period == "M1" else f"single-candle-impulse-0.1-{candle_period}"
     selected = tuple(symbols)
     if not selected or len(set(selected)) != len(selected) or any(s not in PIP_SIZES for s in selected):
