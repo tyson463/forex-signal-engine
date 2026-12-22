@@ -116,7 +116,7 @@ def test_history_pager_continues_after_499_of_500_bars_even_when_has_more_false(
     result = fetch_demo_research_history(
         client_id="id", client_secret="secret", access_token="token",
         account_id=123, symbols=["EURUSD"], period="M1", count=500,
-        pages=4, end_timestamp_ms=9999999, fetch_page=fetcher,
+        pages=4, end_timestamp_ms=999999999, fetch_page=fetcher,
     )
     item = result["history"]["EURUSD"]
     assert len(calls) == 3
