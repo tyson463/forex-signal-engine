@@ -25,12 +25,13 @@ def test_greedily_removes_overlapping_forward_labels():
     assert result["rows"][0]["net_pips"] == 2.0
 
 
-def test_samples_are_separated_by_pair_side_strategy_and_regime():
+def test_samples_are_separated_by_pair_side_and_regime_changes_do_not_duplicate_time():
     result = build_clustered_markout_dataset([
         row(900), row(901, side="SELL"), row(902, symbol="GBPUSD"),
         row(903, regime="RANGE"),
     ])
-    assert result["independent_sample_count"] == 4
+    # Regime changes do not make overlapping labels independent.
+    assert result["independent_sample_count"] == 3
 
 
 def test_same_timestamp_group_id_aligns_competing_strategy_versions():
