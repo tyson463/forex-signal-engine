@@ -154,3 +154,24 @@ def test_streaming_spread_summary_handles_missing_opposite_side_and_crossed_quot
         {1000: 1.1003}, {1000: 1.1002}, pip_size=0.0001,
     )
     assert crossed["overall"]["sample_count"] == 0
+
+
+
+def test_split_tick_windows_covers_range_without_gaps_or_oversized_windows():
+    from ctrader_tick_data import split_tick_windows
+    day_ms = 24 * 60 * 60 * 1000
+    windows = split_tick_windows(1000, 1000 + 7 * day_ms + 123, day_ms)
+    assert len(windows) == 8
+    assert windows[0][0] == 1000
+    assert windows[-1][1] == 1000 + 7 * day_ms + 123
+    assert all(left[1] == right[0] for left, right in zip(windows, windows[1:]))
+    assert all(0 < end - start <= day_ms for start, end in windows)
+
+
+def test_split_tick_windows_rejects_invalid_or_overlong_window_size():
+    from ctrader_tick_data import MAX_TICK_WINDOW_MS, split_tick_windows
+    import pytest
+    with pytest.raises(ValueError):
+        split_tick_windows(1000, 2000, 0)
+    with pytest.raises(ValueError):
+        split_tick_windows(1000, 2000, MAX_TICK_WINDOW_MS + 1)
