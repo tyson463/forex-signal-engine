@@ -338,9 +338,7 @@ def assign_overlapping_market_groups(trades):
             component_end = end
         else:
             component_end = max(component_end, end)
-        groups[original_index] = (
-            f"OVERLAP_BLOCK|{component_index}|{component_start}|{component_end}"
-        )
+        groups[original_index] = f"OVERLAP_BLOCK|{component_index}|{component_start}"
     return [
         {**trade, "independence_group": groups[index]}
         for index, trade in enumerate(trades)
