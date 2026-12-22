@@ -64,3 +64,40 @@ def test_adapter_returns_tournament_and_wait_when_sample_is_too_small():
     assert result["tournament"]["groups"][0]["trade_count"] == 2
     assert result["selector"]["strategy_by_regime"] == {}
     assert result["orders_submitted"] is False
+
+
+def test_overlapping_observations_do_not_double_count_across_regime_labels():
+    result = build_clustered_markout_dataset([
+        row(900, regime="TREND"), row(960, regime="RANGE"),
+        row(1800, regime="TREND"),
+    ])
+    assert [item["entry_timestamp"] for item in result["rows"]] == [900, 1800]
+
+
+def test_paired_dataset_uses_only_shared_market_moments():
+    from research_dataset import build_paired_strategy_dataset
+
+    result = build_paired_strategy_dataset([
+        row(900, version="strategy-a", outcome=1.0),
+        row(900, version="strategy-b", outcome=-1.0),
+        row(1800, version="strategy-a", outcome=2.0),
+        row(2700, version="strategy-b", outcome=3.0),
+    ])
+    assert result["paired_market_moments"] == 1
+    assert result["independent_sample_count"] == 2
+    assert {item["strategy"] for item in result["rows"]} == {"strategy-a", "strategy-b"}
+    assert {item["entry_timestamp"] for item in result["rows"]} == {900}
+
+
+def test_paired_dataset_requires_matching_regime_and_deduplicates_strategy_rows():
+    from research_dataset import build_paired_strategy_dataset
+
+    result = build_paired_strategy_dataset([
+        row(900, version="strategy-a", regime="TREND"),
+        row(900, version="strategy-b", regime="RANGE"),
+        row(1800, version="strategy-a"),
+        row(1800, version="strategy-a"),
+        row(1800, version="strategy-b"),
+    ])
+    assert result["paired_market_moments"] == 1
+    assert result["independent_sample_count"] == 2

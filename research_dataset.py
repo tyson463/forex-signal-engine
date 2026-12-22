@@ -7,7 +7,12 @@ HORIZONS_SECONDS = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400}
 
 
 def build_clustered_markout_dataset(rows, *, horizon="15m", cluster_seconds=None):
-    """Greedily de-overlap forward labels within pair/strategy/side/regime."""
+    """Greedily de-overlap forward labels within pair/strategy/side.
+
+    Regime is retained as a label, not used as an independence partition:
+    otherwise one market interval can be counted more than once when regime
+    labels change between overlapping observations.
+    """
     if horizon not in HORIZONS_SECONDS:
         raise ValueError("horizon must be one of 5m, 15m, 1h or 4h")
     minimum = HORIZONS_SECONDS[horizon]
@@ -45,16 +50,18 @@ def build_clustered_markout_dataset(rows, *, horizon="15m", cluster_seconds=None
         if not isinstance(assessment, dict):
             assessment = {}
         regime = str(assessment.get("market_regime") or "UNKNOWN").upper()
-        key = (str(symbol).upper(), str(version), side, regime)
-        grouped.setdefault(key, []).append((timestamp, float(outcome)))
+        key = (str(symbol).upper(), str(version), side)
+        grouped.setdefault(key, []).append((timestamp, float(outcome), regime))
 
     samples = []
-    for (symbol, version, side, regime), observations in sorted(grouped.items()):
+    for (symbol, version, side), observations in sorted(grouped.items()):
         observations.sort(key=lambda item: item[0])
         next_allowed = 0
-        for timestamp, outcome in observations:
-            if timestamp < next_allowed:
+        seen_timestamps = set()
+        for timestamp, outcome, regime in observations:
+            if timestamp < next_allowed or timestamp in seen_timestamps:
                 continue
+            seen_timestamps.add(timestamp)
             samples.append({
                 "strategy": version,
                 "regime": f"{symbol}|{side}|{regime}",
@@ -109,4 +116,45 @@ def evaluate_clustered_markouts(rows, *, horizon="15m", cluster_seconds=None,
         ),
         "research_only": True,
         "orders_submitted": False,
+    }
+
+ 
+def build_paired_strategy_dataset(rows, *, horizon="15m", cluster_seconds=None):
+    """Keep only identical pair/side/time/regime samples shared by strategies.
+
+    This complete-case panel prevents strategy versions from being compared on
+    different market moments. Timestamps missing from any strategy are not
+    used for paired comparisons.
+    """
+    dataset = build_clustered_markout_dataset(
+        rows, horizon=horizon, cluster_seconds=cluster_seconds
+    )
+    buckets = {}
+    for sample in dataset["rows"]:
+        key = (
+            sample["symbol"], sample["direction"], sample["horizon"],
+            sample["entry_timestamp"], sample["market_regime"],
+        )
+        buckets.setdefault(key, []).append(sample)
+
+    paired = []
+    for members in buckets.values():
+        by_strategy = {}
+        for member in members:
+            by_strategy.setdefault(member["strategy"], member)
+        if len(by_strategy) < 2:
+            continue
+        paired.extend(by_strategy[name] for name in sorted(by_strategy))
+
+    return {
+        **dataset,
+        "dataset_version": "paired-nonoverlap-markouts-0.4",
+        "rows": paired,
+        "independent_sample_count": len(paired),
+        "paired_market_moments": len({
+            (item["symbol"], item["direction"], item["horizon"],
+             item["entry_timestamp"], item["market_regime"])
+            for item in paired
+        }),
+        "strategy_names": sorted({item["strategy"] for item in paired}),
     }
