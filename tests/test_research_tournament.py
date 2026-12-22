@@ -51,6 +51,20 @@ def test_directional_tournament_does_not_count_unclustered_rows_as_independent()
     assert row["metrics_r"]["expectancy_r"] == pytest.approx(0.266667)
 
 
+def test_directional_drawdown_uses_chronological_cluster_order():
+    from research_tournament import evaluate_directional_tournament
+
+    report = evaluate_directional_tournament([
+        {"strategy": "trend", "regime": "TREND", "direction": "BUY",
+         "net_r": -2.0, "independence_group": "c", "entry_timestamp": 3},
+        {"strategy": "trend", "regime": "TREND", "direction": "BUY",
+         "net_r": -2.0, "independence_group": "b", "entry_timestamp": 2},
+        {"strategy": "trend", "regime": "TREND", "direction": "BUY",
+         "net_r": 5.0, "independence_group": "a", "entry_timestamp": 1},
+    ])
+    assert report["groups"][0]["metrics_r"]["max_drawdown_r"] == pytest.approx(2.0)
+
+
 def test_buy_target_and_costs_are_applied():
     bars = candles([(1.1000, 1.1010, 1.0995, 1.1005), (1.1005, 1.1030, 1.1000, 1.1020)])
     trade = simulate_candidate({
