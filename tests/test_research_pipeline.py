@@ -182,7 +182,7 @@ def test_runner_passes_hourly_spread_profiles_into_candidate_generation(monkeypa
 def test_runner_labels_entry_hour_spread_proxy_and_fallback():
     import research_pipeline
     candles = [
-        {"timestamp": 60 * i, "open": 1.1, "high": 1.101,
+        {"timestamp": 1_800_000_000 + 60 * i, "open": 1.1, "high": 1.101,
          "low": 1.099, "close": 1.1, "complete": True}
         for i in range(70)
     ]
