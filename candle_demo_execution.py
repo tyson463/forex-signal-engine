@@ -178,7 +178,14 @@ def _fresh_completed_m1_context(
         raise CandleExecutionPipelineError(
             f"Latest usable completed M1 candle is stale ({age:.1f}s); no order was sent."
         )
-    atr = calculate_atr(normalized, period=14)
+    # If the original trigger candle is still fresh, later completed bars
+    # must not leak into its ATR. Use only history at or before the selected
+    # execution candle so the candidate geometry has no look-ahead data.
+    candle_history = [
+        row for row in normalized
+        if row["timestamp"] <= candle["timestamp"]
+    ]
+    atr = calculate_atr(candle_history, period=14)
     if atr is None or not isfinite(float(atr)) or float(atr) <= 0:
         raise CandleExecutionPipelineError("Fresh M1 history could not produce a valid ATR.")
     return candle, float(atr), age

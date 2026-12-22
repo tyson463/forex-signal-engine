@@ -191,6 +191,29 @@ def test_refreshed_direction_assessment_rejects_missing_execution_candle():
         )
 
 
+
+def test_preferred_execution_candle_atr_excludes_later_completed_bars():
+    from candle_demo_execution import _fresh_completed_m1_context
+    from candle_shadow_evaluator import calculate_atr
+
+    rows, now = _fresh_history_fixture()
+    preferred = rows[-2]["timestamp"]
+    # A large completed candle after the selected trigger must not inflate
+    # the ATR used to size the earlier, still-fresh execution candle.
+    rows[-1]["high"] += 0.0100
+    rows[-1]["low"] -= 0.0100
+
+    candle, atr, age = _fresh_completed_m1_context(
+        {"candles": rows}, now_timestamp=now,
+        preferred_candle_timestamp=preferred,
+    )
+
+    expected = calculate_atr(rows[:-1], period=14)
+    assert candle["timestamp"] == preferred
+    assert atr == expected
+    assert age == 70
+
+
 def test_daily_risk_snapshot_logs_verified_breakdown(caplog):
     import logging
     from candle_demo_execution import _log_daily_risk_snapshot
