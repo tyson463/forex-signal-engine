@@ -1,4 +1,6 @@
 """Research-only orchestration from paginated candle history to simulated outcomes."""
+
+# Validation trigger: exercise production quote paging and market-data lease safeguards.
 from __future__ import annotations
 
 from candidate_generator import generate_research_candidates
