@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
     paths:
-      - ".github/workflows/research-tournament.yml"
       - "ctrader_historical_data.py"
       - "ctrader_tick_data.py"
       - "research_pipeline.py"
