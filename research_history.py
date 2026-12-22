@@ -133,9 +133,9 @@ def fetch_demo_research_history(
             if next_cursor >= cursors[symbol]:
                 raise ValueError(f"historical cursor failed to move backwards for {symbol}")
             cursors[symbol] = next_cursor
-            has_more = item.get("has_more")
-            if has_more is False or (has_more is None and len(candles) < count):
-                active.remove(symbol)
+            # cTrader hasMore only describes the requested time window; it can
+            # be false even when an earlier cursor can retrieve older bars. Continue
+            # backwards until an empty page, the page budget, or the cursor guard.
 
     output = {}
     for symbol in normalized:
