@@ -15,6 +15,21 @@ MAX_TOTAL_QUOTE_PAGES = 256
 QUOTE_WINDOW_MS = 24 * 60 * 60 * 1000
 
 
+def _normalise_quote_count(value):
+    """Accept exact integer counts from JSON/protobuf adapters without truncation."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        return int(value) if isfinite(value) and value >= 0 and value.is_integer() else None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return int(text)
+    return None
+
+
 def collect_empirical_spread_costs(
     history_result, *, client_id, client_secret, access_token, account_id,
     pip_sizes, authorized_accounts=None, fetch_history=None,
@@ -89,13 +104,15 @@ def collect_empirical_spread_costs(
             continue
         distribution = result.get("spread_distribution")
         overall = distribution.get("overall", {}) if isinstance(distribution, dict) else {}
-        sample_count = overall.get("sample_count")
+        raw_sample_count = overall.get("sample_count")
+        sample_count = _normalise_quote_count(raw_sample_count)
         p90 = overall.get("p90")
         if (isinstance(sample_count, bool) or not isinstance(sample_count, int)
                 or sample_count < minimum_paired_quotes):
             errors[symbol] = (
                 f"insufficient_paired_historical_quotes_for_cost_estimate:"
-                f"{sample_count}/{minimum_paired_quotes};"
+                f"{raw_sample_count}/{minimum_paired_quotes};"
+                f"sample_count_type={type(raw_sample_count).__name__};"
                 f"bids={result.get('bid_count')};asks={result.get('ask_count')};"
                 f"pages={result.get('page_count')}"
             )
@@ -118,7 +135,7 @@ def collect_empirical_spread_costs(
             for raw_hour, hour_stats in by_hour.items():
                 if not isinstance(hour_stats, dict):
                     continue
-                hour_count = hour_stats.get("sample_count")
+                hour_count = _normalise_quote_count(hour_stats.get("sample_count"))
                 hour_p90 = hour_stats.get("p90")
                 try:
                     hour = int(raw_hour)

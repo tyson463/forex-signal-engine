@@ -93,3 +93,43 @@ def test_spread_costs_distinguish_zero_p90_from_insufficient_quote_count():
     assert result["spreads_pips"] == {}
     assert result["errors"]["EURUSD"].startswith("nonpositive_empirical_spread_cost_p90:0.0")
     assert "samples=126739" in result["errors"]["EURUSD"]
+
+
+def test_spread_costs_accept_exact_integer_quote_counts_from_json_adapters():
+    def string_counts(**kwargs):
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "bid_count": 127899, "ask_count": 127913, "page_count": 60,
+            "spread_distribution": {
+                "overall": {"sample_count": "126739", "p50": 0.0, "p90": 0.8, "p95": 1.0},
+                "by_utc_hour": {"7": {"sample_count": "80", "p90": 0.7}},
+            },
+        }
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=string_counts,
+    )
+    assert result["spreads_pips"] == {"EURUSD": 0.8}
+    assert result["reports"]["EURUSD"]["paired_quote_count"] == 126739
+    assert result["spreads_pips_by_utc_hour"] == {"EURUSD": {7: 0.7}}
+
+
+def test_spread_costs_reject_fractional_or_boolean_quote_counts():
+    for invalid in (126739.5, True, "126739.5", "unknown"):
+        def invalid_count(**kwargs):
+            return {
+                "mode": "DEMO", "account_id": 123, "read_only": True,
+                "orders_submitted": False, "complete": True,
+                "spread_distribution": {"overall": {"sample_count": invalid, "p90": 0.8}},
+            }
+        result = collect_empirical_spread_costs(
+            {"history": {"EURUSD": _history_item()}},
+            client_id="id", client_secret="secret", access_token="token",
+            account_id=123, pip_sizes={"EURUSD": 0.0001},
+            fetch_history=invalid_count,
+        )
+        assert result["spreads_pips"] == {}
+        assert "sample_count_type=" in result["errors"]["EURUSD"]
