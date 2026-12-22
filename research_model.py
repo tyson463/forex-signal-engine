@@ -75,10 +75,21 @@ def fit_weighted_logistic(rows, *, learning_rate=0.08, epochs=900, l2=0.02):
     """Fit deterministic weighted logistic regression; expects training rows only."""
     if not isinstance(rows, (list, tuple)) or not rows:
         raise ValueError("training rows must be a non-empty list")
-    if any(row.get("target") not in (0, 1) for row in rows):
-        raise ValueError("targets must be binary")
-    if any(float(row.get("cluster_sample_weight", 0)) <= 0 for row in rows):
-        raise ValueError("every sample needs a positive cluster weight")
+    if isinstance(epochs, bool) or not isinstance(epochs, int) or epochs < 1:
+        raise ValueError("epochs must be a positive integer")
+    for name, value in (("learning_rate", learning_rate), ("l2", l2)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)):
+            raise ValueError(f"{name} must be finite")
+    if learning_rate <= 0 or l2 < 0:
+        raise ValueError("learning_rate must be positive and l2 non-negative")
+    if any(isinstance(row.get("target"), bool) or row.get("target") not in (0, 1) for row in rows):
+        raise ValueError("targets must be integer 0 or 1")
+    for row in rows:
+        weight = row.get("cluster_sample_weight", 0)
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+            raise ValueError("every sample needs a finite positive cluster weight")
+        if not isfinite(float(weight)) or float(weight) <= 0:
+            raise ValueError("every sample needs a finite positive cluster weight")
     means, scales, categories, columns = _prepare_training(rows)
     x = [_vector(row["features"], means, scales, categories) for row in rows]
     y = [float(row["target"]) for row in rows]
