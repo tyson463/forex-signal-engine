@@ -200,7 +200,8 @@ def evaluate_directional_tournament(trades):
         value = _finite(trade["net_r"], "net_r")
         group = trade.get("independence_group")
         if not isinstance(group, str) or not group.strip():
-            group = f"UNCLUSTERED|{trade.get('symbol', '')}|{trade.get('entry_index', index)}"
+            # Missing provenance is one unknown cluster, never independent rows.
+            group = "UNCLUSTERED"
         key = (str(trade["strategy"]), str(trade["regime"]), direction, group)
         grouped.setdefault(key, []).append(value)
 
