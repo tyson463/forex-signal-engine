@@ -72,7 +72,9 @@ def test_spread_costs_require_minimum_paired_quotes():
     assert result["spreads_pips"] == {}
     assert result["errors"]["EURUSD"].startswith("insufficient_paired_historical_quotes_for_cost_estimate:499/500")
 
-\n\ndef test_spread_costs_distinguish_zero_p90_from_insufficient_quote_count():
+
+
+def test_spread_costs_distinguish_zero_p90_from_insufficient_quote_count():
     def zero_spread(**kwargs):
         return {
             "mode": "DEMO", "account_id": 123, "read_only": True,
