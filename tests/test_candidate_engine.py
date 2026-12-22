@@ -18,7 +18,7 @@ def fixtures():
         "mode": "DEMO", "account_id": 99,
         "prices": [{
             "symbol": "EURUSD", "status": "available",
-            "bid": 1.1119, "ask": 1.1120, "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000, "bid_received_at": 1000, "ask_received_at": 1000, "bid_received_at": 1000, "ask_received_at": 1000,
+            "bid": 1.1119, "ask": 1.1120, "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000, "bid_received_at": 1000, "ask_received_at": 1000,
         }],
     }
     contract = {
@@ -136,6 +136,8 @@ def test_candidate_engine_rejects_stale_timeframe_features():
     quote["prices"][0]["event_timestamp"] = 2_800_000
     quote["prices"][0]["bid_timestamp"] = 2_800_000
     quote["prices"][0]["ask_timestamp"] = 2_800_000
+    quote["prices"][0]["bid_received_at"] = 2800
+    quote["prices"][0]["ask_received_at"] = 2800
     with pytest.raises(CandidateError, match="M15 completed candle data is stale") as exc_info:
         build_demo_candidate(
             symbol="EURUSD", features_by_timeframe=features,
