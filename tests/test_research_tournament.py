@@ -220,6 +220,7 @@ def test_walk_forward_selector_is_fit_only_on_past_and_scores_future():
     )
     fold = result["folds"][0]
     assert fold["training_trade_count"] == 100
+    assert fold["training_independent_cluster_count"] == 100
     assert fold["selected_strategies"] == {"TREND": "trend"}
     assert fold["selected_trade_count"] == 1
     assert fold["wait_count"] == 1
