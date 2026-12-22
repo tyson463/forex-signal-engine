@@ -1507,7 +1507,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         # Use an expiring DB lease rather than a session advisory lock: Neon
         # pooled connections use PgBouncer transaction pooling, which cannot
         # preserve session-level locks across independent statements.
-        if not _acquire_market_data_lease(market_data_lease_owner, wait_seconds=180):
+        if not _acquire_market_data_lease(market_data_lease_owner, wait_seconds=MARKET_DATA_LEASE_SECONDS + 60):
             raise RuntimeError("research_market_data_lock_wait_timeout")
         market_data_lease_thread = threading.Thread(
             target=_market_data_lease_heartbeat,
