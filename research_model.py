@@ -162,6 +162,13 @@ def evaluate_supervised_walk_forward(
         raise ValueError("embargo_seconds must be a non-negative integer")
     if isinstance(folds, bool) or not isinstance(folds, int) or folds < 1:
         raise ValueError("folds must be a positive integer")
+    for name, value in (
+        ("min_train_groups", min_train_groups),
+        ("min_validation_groups", min_validation_groups),
+        ("min_class_groups", min_class_groups),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
     ordered = sorted(samples, key=lambda row: (row["entry_timestamp"], row["symbol"], row["strategy"]))
     timestamps = sorted({int(row["entry_timestamp"]) for row in ordered})
     if len(timestamps) < folds + 2:
