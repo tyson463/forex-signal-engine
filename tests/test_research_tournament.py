@@ -173,3 +173,18 @@ def test_selector_clustered_confidence_accepts_enough_independent_blocks():
     selector = fit_regime_selector(trades, min_trades=30)
     assert selector["strategy_by_regime"] == {"TREND": "trend"}
     assert selector["uncertainty"]["trend|TREND"]["sample_size"] == 35
+
+
+def test_simulator_preserves_original_completed_signal_bar_index():
+    bars = candles([
+        (1.1000, 1.1010, 1.0995, 1.1005),
+        (1.1005, 1.1015, 1.1000, 1.1010),
+    ])
+    trade = simulate_candidate({
+        "strategy": "pullback", "regime": "TREND", "direction": "BUY",
+        "signal_index": 0, "entry_index": 1, "entry_bar_index": 1,
+        "entry_price": 1.1005, "stop_price": 1.0995,
+        "target_price": 1.1020, "max_holding_bars": 1,
+    }, bars)
+    assert trade["signal_index"] == 0
+    assert trade["entry_index"] == 1

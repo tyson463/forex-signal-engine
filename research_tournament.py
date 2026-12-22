@@ -106,7 +106,7 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
         "regime": regime,
         "direction": direction,
         "entry_index": entry_bar_index,
-        "signal_index": entry_index,
+        "signal_index": candidate.get("signal_index", entry_index),
         "exit_index": exit_index,
         "exit_reason": exit_reason,
         "gross_pips": round(gross, 6),
