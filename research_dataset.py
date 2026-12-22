@@ -158,3 +158,93 @@ def build_paired_strategy_dataset(rows, *, horizon="15m", cluster_seconds=None):
         }),
         "strategy_names": sorted({item["strategy"] for item in paired}),
     }
+
+
+
+_CONTEXT_NUMERIC_FEATURES = (
+    "atr_price", "atr_fast_to_slow_ratio", "ema_separation_atr",
+    "ema20_slope_5bar_atr", "directional_efficiency_10bar", "rsi14",
+    "close_position_20bar_range", "body_to_range", "upper_wick_to_range",
+    "lower_wick_to_range", "utc_hour", "utc_weekday",
+)
+
+
+def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0):
+    """Create leakage-controlled labels from simulated outcomes and causal context.
+
+    Only an explicit allowlist of decision-time market_context fields becomes
+    model input. P&L, exit details, timestamps and post-entry excursions are
+    metadata/labels only and can never enter the feature vector.
+    """
+    if not isinstance(trades, (list, tuple)):
+        raise ValueError("trades must be a list or tuple")
+    if (isinstance(min_abs_net_pips, bool)
+            or not isinstance(min_abs_net_pips, (int, float))
+            or not isfinite(float(min_abs_net_pips))
+            or min_abs_net_pips < 0):
+        raise ValueError("min_abs_net_pips must be finite and non-negative")
+
+    samples = []
+    for index, trade in enumerate(trades):
+        if not isinstance(trade, dict):
+            raise ValueError(f"trade {index} must be a mapping")
+        outcome = trade.get("net_pips")
+        if (isinstance(outcome, bool) or not isinstance(outcome, (int, float))
+                or not isfinite(float(outcome))):
+            continue
+        outcome = float(outcome)
+        if abs(outcome) <= float(min_abs_net_pips):
+            continue
+        context = trade.get("market_context")
+        if not isinstance(context, dict):
+            continue
+
+        features = {}
+        valid = True
+        for name in _CONTEXT_NUMERIC_FEATURES:
+            value = context.get(name)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not isfinite(float(value))):
+                valid = False
+                break
+            features[name] = float(value)
+        candle_direction = context.get("candle_direction")
+        if candle_direction not in {"UP", "DOWN", "FLAT"}:
+            valid = False
+        if not valid:
+            continue
+
+        timestamp = trade.get("entry_timestamp")
+        if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
+            continue
+        group = trade.get("independence_group")
+        if not isinstance(group, str) or not group:
+            continue
+        samples.append({
+            "features": {**features, "candle_direction": candle_direction},
+            "target": 1 if outcome > 0 else 0,
+            "net_pips": outcome,
+            "symbol": str(trade.get("symbol") or "UNKNOWN"),
+            "strategy": str(trade.get("strategy") or "UNKNOWN"),
+            "regime": str(trade.get("regime") or "UNKNOWN"),
+            "direction": str(trade.get("direction") or "UNKNOWN"),
+            "entry_timestamp": timestamp,
+            "label_end_timestamp": trade.get("exit_timestamp"),
+            "independence_group": group,
+        })
+
+    samples.sort(key=lambda item: (
+        item["entry_timestamp"], item["symbol"], item["strategy"],
+        item["direction"],
+    ))
+    return {
+        "dataset_version": "causal-context-supervised-0.1",
+        "feature_names": [*_CONTEXT_NUMERIC_FEATURES, "candle_direction"],
+        "target_definition": "1=positive simulated net pips; 0=negative simulated net pips",
+        "label_count": len(samples),
+        "independent_group_count": len({item["independence_group"] for item in samples}),
+        "rows": samples,
+        "training_performed": False,
+        "research_only": True,
+        "orders_submitted": False,
+    }

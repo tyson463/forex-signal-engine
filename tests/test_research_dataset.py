@@ -102,3 +102,53 @@ def test_paired_dataset_requires_matching_regime_and_deduplicates_strategy_rows(
     ])
     assert result["paired_market_moments"] == 1
     assert result["independent_sample_count"] == 2
+
+
+
+def test_context_supervised_dataset_uses_only_allowlisted_decision_features():
+    from research_dataset import build_context_supervised_dataset
+
+    context = {
+        "atr_price": 0.001, "atr_fast_to_slow_ratio": 0.8,
+        "ema_separation_atr": 0.6, "ema20_slope_5bar_atr": 0.2,
+        "directional_efficiency_10bar": 0.7, "rsi14": 58.0,
+        "close_position_20bar_range": 0.8, "body_to_range": 0.5,
+        "upper_wick_to_range": 0.2, "lower_wick_to_range": 0.3,
+        "utc_hour": 9, "utc_weekday": 2, "candle_direction": "UP",
+        "future_profit_leak": 999,
+    }
+    rows = [
+        {"market_context": context, "net_pips": 2.0, "entry_timestamp": 100,
+         "exit_timestamp": 200, "independence_group": "event-1",
+         "symbol": "EURUSD", "strategy": "trend", "regime": "TREND",
+         "direction": "BUY", "max_favorable_excursion_pips": 50.0},
+        {"market_context": context, "net_pips": -1.0, "entry_timestamp": 300,
+         "exit_timestamp": 400, "independence_group": "event-2"},
+        {"market_context": context, "net_pips": 0.0, "entry_timestamp": 500,
+         "independence_group": "event-3"},
+    ]
+    result = build_context_supervised_dataset(rows)
+    assert result["label_count"] == 2
+    assert result["independent_group_count"] == 2
+    assert [item["target"] for item in result["rows"]] == [1, 0]
+    assert "future_profit_leak" not in result["rows"][0]["features"]
+    assert "max_favorable_excursion_pips" not in result["rows"][0]["features"]
+    assert result["training_performed"] is False
+    assert result["orders_submitted"] is False
+
+
+def test_context_supervised_dataset_skips_incomplete_or_nonfinite_features():
+    from research_dataset import build_context_supervised_dataset
+
+    context = {"candle_direction": "UP"}
+    trade = {"market_context": context, "net_pips": 1.0,
+             "entry_timestamp": 100, "independence_group": "event-1"}
+    result = build_context_supervised_dataset([trade])
+    assert result["label_count"] == 0
+
+
+def test_context_supervised_dataset_validates_deadband():
+    from research_dataset import build_context_supervised_dataset
+
+    with pytest.raises(ValueError):
+        build_context_supervised_dataset([], min_abs_net_pips=-1)
