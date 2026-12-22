@@ -107,3 +107,18 @@ def test_walk_forward_purges_entire_shared_market_cluster():
     assert first["train_validation_group_overlap"] == 0
     assert result["promotion_eligible"] is False
     assert result["requires_external_validation"] is True
+
+
+def test_model_refuses_training_when_one_outcome_has_too_few_independent_groups():
+    rows = [sample(i) for i in range(240)]
+    for row in rows:
+        row["target"] = 0
+    for index in (0, 2, 4):
+        rows[index]["target"] = 1
+    result = evaluate_supervised_walk_forward(
+        rows, folds=3, min_train_groups=30, min_validation_groups=10,
+        min_class_groups=8, embargo_seconds=60,
+    )
+    assert result["training_performed"] is False
+    assert result["status"] == "INSUFFICIENT_INDEPENDENT_SAMPLES"
+    assert all(fold["status"] == "INSUFFICIENT_CLASS_DIVERSITY" for fold in result["folds"])
