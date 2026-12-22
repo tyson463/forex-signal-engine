@@ -229,6 +229,12 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0, min_abs_ne
         candidate_direction = trade.get("direction")
         if candidate_direction not in {"BUY", "SELL"}:
             valid = False
+        candidate_strategy = trade.get("strategy")
+        market_regime = trade.get("regime")
+        if not isinstance(candidate_strategy, str) or not candidate_strategy.strip():
+            valid = False
+        if not isinstance(market_regime, str) or not market_regime.strip():
+            valid = False
         if not valid:
             continue
 
@@ -248,6 +254,8 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0, min_abs_ne
                 **features,
                 "candle_direction": candle_direction,
                 "candidate_direction": candidate_direction,
+                "candidate_strategy": candidate_strategy,
+                "market_regime": market_regime,
             },
             "target": 1 if net_r > 0 else 0,
             "net_pips": outcome,
@@ -277,9 +285,10 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0, min_abs_ne
             1.0 / cluster_sizes[sample["independence_group"]], 8
         )
     return {
-        "dataset_version": "causal-context-supervised-0.3",
+        "dataset_version": "causal-context-supervised-0.4",
         "feature_names": [
-            *_CONTEXT_NUMERIC_FEATURES, "candle_direction", "candidate_direction"
+            *_CONTEXT_NUMERIC_FEATURES, "candle_direction", "candidate_direction",
+            "candidate_strategy", "market_regime",
         ],
         "target_definition": "1=positive net R; 0=negative net R; rows inside min_abs_net_r are excluded",
         "label_count": len(samples),
