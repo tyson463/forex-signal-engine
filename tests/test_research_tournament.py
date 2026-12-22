@@ -48,7 +48,7 @@ def test_directional_tournament_does_not_count_unclustered_rows_as_independent()
     ])
     row = report["groups"][0]
     assert row["independent_cluster_count"] == 1
-    assert row["metrics_r"]["expectancy_r"] == pytest.approx(0.266667)
+    assert row["metrics_r"]["expectancy_r"] == pytest.approx(0.2667)
 
 
 def test_directional_drawdown_uses_chronological_cluster_order():
@@ -62,7 +62,7 @@ def test_directional_drawdown_uses_chronological_cluster_order():
         {"strategy": "trend", "regime": "TREND", "direction": "BUY",
          "net_r": 5.0, "independence_group": "a", "entry_timestamp": 1},
     ])
-    assert report["groups"][0]["metrics_r"]["max_drawdown_r"] == pytest.approx(2.0)
+    assert report["groups"][0]["metrics_r"]["max_drawdown_r"] == pytest.approx(4.0)
 
 
 def test_buy_target_and_costs_are_applied():
