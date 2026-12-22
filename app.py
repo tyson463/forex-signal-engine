@@ -1378,6 +1378,28 @@ def _research_json_safe(value):
 def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> None:
     """Background, read-only DEMO history collection and strategy simulation."""
     market_data_lock_conn = None
+    heartbeat_stop = threading.Event()
+    heartbeat_thread = None
+
+    def heartbeat():
+        while not heartbeat_stop.wait(60):
+            try:
+                with _connect() as heartbeat_conn:
+                    heartbeat_conn.execute(
+                        "UPDATE research_tournament_jobs SET updated_at=NOW() WHERE job_id=%s AND status='running'",
+                        (job_id,),
+                    )
+            except Exception:
+                logger.exception("Research heartbeat update failed; job_id=%s", job_id)
+
+    def progress(stage):
+        logger.info("RESEARCH_JOB stage=%s job_id=%s", stage, job_id)
+        with _connect() as progress_conn:
+            progress_conn.execute(
+                "UPDATE research_tournament_jobs SET updated_at=NOW() WHERE job_id=%s",
+                (job_id,),
+            )
+
     try:
         if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
                 or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
@@ -1403,6 +1425,10 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 "UPDATE research_tournament_jobs SET status='running', updated_at=NOW() WHERE job_id=%s",
                 (job_id,),
             )
+            heartbeat_thread = threading.Thread(
+                target=heartbeat, name=f"research-heartbeat-{job_id[:8]}", daemon=True,
+            )
+            heartbeat_thread.start()
             row = conn.execute("""
                 SELECT access_token_enc, refresh_token_enc, expires_at
                 FROM ctrader_credentials WHERE id=1
@@ -1446,6 +1472,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         if len(demo_accounts) != 1:
             raise RuntimeError("exactly_one_classified_demo_account_required")
         account_id = int(demo_accounts[0]["ctidTraderAccountId"])
+        progress("historical_candle_collection_start")
         history = fetch_demo_research_history(
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
@@ -1453,16 +1480,19 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             count=500, pages=pages, timeout=25,
             authorized_accounts=accounts,
         )
+        progress("historical_candle_collection_complete")
         pip_sizes = {
             symbol: (0.01 if symbol.endswith("JPY") else 0.0001)
             for symbol in MAJOR_PAIRS
         }
+        progress("historical_spread_collection_start")
         spread_costs = collect_empirical_spread_costs(
             history, client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
             pip_sizes=pip_sizes, authorized_accounts=accounts,
             minimum_paired_quotes=500,
         )
+        progress("historical_spread_collection_complete")
         spreads_pips = spread_costs["spreads_pips"]
         usable_history = {
             symbol: item for symbol, item in history["history"].items()
@@ -1473,11 +1503,13 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             diagnostic = {symbol: reason for symbol, reason in sorted(spread_costs.get("errors", {}).items())}
             logger.error("Research spread-cost collection produced no eligible symbols; diagnostics=%s", json.dumps(diagnostic, sort_keys=True)[:3000])
             raise RuntimeError("no_symbols_with_sufficient_historical_bid_ask_spread_data:" + json.dumps(diagnostic, sort_keys=True)[:1200])
+        progress("strategy_tournament_start")
         tournament = run_research_tournament(
             {"history": usable_history},
             pip_sizes=pip_sizes, spreads_pips=spreads_pips,
             spreads_pips_by_utc_hour=spread_costs["spreads_pips_by_utc_hour"],
         )
+        progress("strategy_tournament_complete")
         coverage = {
             symbol: {
                 "candle_count": item["candle_count"],
@@ -1519,6 +1551,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "orders_submitted": False,
         })
         supervised_rows = tournament.get("supervised_dataset", {}).get("rows", [])
+        progress("persisting_research_results")
         with _connect() as conn:
             conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
             if supervised_rows:
@@ -1561,6 +1594,9 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         except Exception:
             logger.exception("Could not persist research job failure; job_id=%s", job_id)
     finally:
+        heartbeat_stop.set()
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=2)
         if market_data_lock_conn is not None:
             try:
                 market_data_lock_conn.execute(

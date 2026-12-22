@@ -210,29 +210,19 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "orders_submitted": False,
     }
 
-    stress_1_5x = [
-        {**trade, "net_pips": trade["stress_net_pips_1_5x_spread"],
-         "net_r": trade["stress_net_r_1_5x_spread"]}
-        for trade in all_trades
-    ]
-    stress_2x = [
-        {**trade, "net_pips": trade["stress_net_pips_2x_spread"],
-         "net_r": trade["stress_net_r_2x_spread"]}
-        for trade in all_trades
-    ]
     return {
         "symbols": symbol_reports, "trade_count": len(all_trades),
         "trades": all_trades, "tournament": evaluate_tournament(all_trades),
         "directional_tournament": evaluate_directional_tournament(all_trades),
         "cost_sensitivity": {
             "baseline": evaluate_tournament(all_trades),
-            "spread_1_5x": evaluate_tournament(stress_1_5x),
-            "spread_2x": evaluate_tournament(stress_2x),
+            "spread_1_5x": evaluate_tournament(all_trades, value_key="stress_net_pips_1_5x_spread"),
+            "spread_2x": evaluate_tournament(all_trades, value_key="stress_net_pips_2x_spread"),
         },
         "directional_cost_sensitivity": {
             "baseline": evaluate_directional_tournament(all_trades),
-            "spread_1_5x": evaluate_directional_tournament(stress_1_5x),
-            "spread_2x": evaluate_directional_tournament(stress_2x),
+            "spread_1_5x": evaluate_directional_tournament(all_trades, value_key="stress_net_r_1_5x_spread"),
+            "spread_2x": evaluate_directional_tournament(all_trades, value_key="stress_net_r_2x_spread"),
         },
         "cost_model": {
             "type": "per_trade_spread_only_proxy",
