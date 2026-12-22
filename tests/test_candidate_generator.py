@@ -182,3 +182,91 @@ def test_new_multi_edge_hypotheses_are_explicit_and_research_only():
         assert candidate["signal_index"] < candidate["entry_index"]
         assert candidate["entry_index"] == candidate["signal_index"] + 1
         assert candidate["strategy_version"] == VERSION
+
+
+def test_liquidity_sweep_reversal_emits_sell_after_failed_high_break():
+    data = candles(62)
+    prior_high = max(row["high"] for row in data[40:60])
+    data[60].update({
+        "open": prior_high - 0.00005,
+        "high": prior_high + 0.00040,
+        "low": prior_high - 0.00040,
+        "close": prior_high - 0.00010,
+    })
+    result = generate(data)
+    assert any(
+        c["strategy"] == "liquidity_sweep_reversal" and c["direction"] == "SELL"
+        and c["signal_index"] == 60
+        for c in result["candidates"]
+    )
+
+
+def test_impulse_continuation_emits_buy_after_large_trend_body():
+    data = candles(62)
+    previous_close = data[59]["close"]
+    impulse_close = previous_close + 0.003
+    data[60].update({
+        "open": previous_close,
+        "high": impulse_close + 0.00005,
+        "low": previous_close - 0.00005,
+        "close": impulse_close,
+    })
+    shift = impulse_close - data[61]["open"]
+    for key in ("open", "high", "low", "close"):
+        data[61][key] += shift
+    result = generate(data)
+    assert any(
+        c["strategy"] == "impulse_continuation" and c["direction"] == "BUY"
+        and c["signal_index"] == 60
+        for c in result["candidates"]
+    )
+
+
+def test_inside_bar_breakout_emits_buy_after_mother_range_break():
+    data = candles(62)
+    base = data[58]["close"]
+    mother_high, mother_low = base + 0.00060, base - 0.00060
+    data[58].update({
+        "open": base, "high": mother_high, "low": mother_low, "close": base + 0.00005,
+    })
+    data[59].update({
+        "open": base + 0.00005, "high": base + 0.00020,
+        "low": base - 0.00020, "close": base + 0.00010,
+    })
+    breakout_open = mother_high - 0.00010
+    breakout_close = mother_high + 0.00010
+    data[60].update({
+        "open": breakout_open, "high": breakout_close + 0.00003,
+        "low": breakout_open - 0.00003, "close": breakout_close,
+    })
+    shift = breakout_close - data[61]["open"]
+    for key in ("open", "high", "low", "close"):
+        data[61][key] += shift
+    result = generate(data)
+    assert any(
+        c["strategy"] == "inside_bar_breakout" and c["direction"] == "BUY"
+        and c["signal_index"] == 60
+        for c in result["candidates"]
+    )
+
+
+def test_three_bar_momentum_emits_buy_after_ordered_impulses():
+    data = candles(62)
+    start = data[57]["close"]
+    for index in (58, 59, 60):
+        op = data[index - 1]["close"]
+        close = op + 0.00025
+        data[index].update({
+            "open": op, "high": close + 0.00002,
+            "low": op - 0.00002, "close": close,
+        })
+    final_close = data[60]["close"]
+    shift = final_close - data[61]["open"]
+    for key in ("open", "high", "low", "close"):
+        data[61][key] += shift
+    result = generate(data)
+    assert any(
+        c["strategy"] == "three_bar_momentum" and c["direction"] == "BUY"
+        and c["signal_index"] == 60
+        for c in result["candidates"]
+    )
