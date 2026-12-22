@@ -1846,7 +1846,7 @@ def get_research_tournament_job(
     with _connect() as conn:
         # A process restart can terminate an in-process background task while
         # leaving its persisted row marked running forever. Match the admission
-        # endpoint's 45-minute lease: stale jobs become explicitly terminal
+        # endpoint's five-minute heartbeat timeout: stale jobs become terminal
         # when polled, so callers and the workflow can recover cleanly.
         interrupted = conn.execute("""
             UPDATE research_tournament_jobs
