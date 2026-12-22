@@ -158,6 +158,9 @@ def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_
 
     bid_times = sorted(bid_prices)
     ask_times = sorted(ask_prices)
+    if not bid_times or not ask_times:
+        return {"overall": {"sample_count": 0, "p50": None, "p90": None, "p95": None, "max": None},
+                "by_utc_hour": {}, "clock": "UTC", "method": "nearest_rank_empirical"}
     event_times = sorted(set(bid_times).union(ask_times))
     bid_index = ask_index = 0
     spreads = []
@@ -171,6 +174,8 @@ def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_
         if bid_index >= len(bid_times) or ask_index >= len(ask_times):
             continue
         bid_ts, ask_ts = bid_times[bid_index], ask_times[ask_index]
+        if bid_ts > timestamp or ask_ts > timestamp:
+            continue
         bid, ask = float(bid_prices[bid_ts]), float(ask_prices[ask_ts])
         bid_event, ask_event = timestamp in bid_prices, timestamp in ask_prices
         aligned = ((bid_event and timestamp - ask_ts <= max_quote_age_ms)
