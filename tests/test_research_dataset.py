@@ -119,11 +119,11 @@ def test_context_supervised_dataset_uses_only_allowlisted_decision_features():
     }
     rows = [
         {"market_context": context, "net_pips": 2.0, "entry_timestamp": 100,
-         "exit_timestamp": 200, "independence_group": "event-1",
+         "exit_timestamp": 200, "risk_pips": 10.0, "independence_group": "event-1",
          "symbol": "EURUSD", "strategy": "trend", "regime": "TREND",
          "direction": "BUY", "max_favorable_excursion_pips": 50.0},
         {"market_context": context, "net_pips": -1.0, "entry_timestamp": 300,
-         "exit_timestamp": 400, "independence_group": "event-2",
+         "exit_timestamp": 400, "risk_pips": 20.0, "independence_group": "event-2",
          "direction": "SELL"},
         {"market_context": context, "net_pips": 0.0, "entry_timestamp": 500,
          "independence_group": "event-3"},
@@ -132,6 +132,7 @@ def test_context_supervised_dataset_uses_only_allowlisted_decision_features():
     assert result["label_count"] == 2
     assert result["independent_group_count"] == 2
     assert [item["target"] for item in result["rows"]] == [1, 0]
+    assert [item["net_r"] for item in result["rows"]] == [0.2, -0.05]
     assert [item["features"]["candidate_direction"] for item in result["rows"]] == [
         "BUY", "SELL"
     ]
@@ -158,3 +159,33 @@ def test_context_supervised_dataset_validates_deadband():
 
     with pytest.raises(ValueError):
         build_context_supervised_dataset([], min_abs_net_pips=-1)
+    with pytest.raises(ValueError):
+        build_context_supervised_dataset([], min_abs_net_r=-0.1)
+
+
+def test_context_supervised_dataset_uses_risk_normalized_deadband_and_valid_horizon():
+    from research_dataset import build_context_supervised_dataset
+
+    features = {
+        "atr_price": 0.001, "atr_fast_to_slow_ratio": 1.0,
+        "ema_separation_atr": 0.1, "ema20_slope_5bar_atr": 0.1,
+        "directional_efficiency_10bar": 0.5, "rsi14": 50.0,
+        "close_position_20bar_range": 0.5, "body_to_range": 0.3,
+        "upper_wick_to_range": 0.2, "lower_wick_to_range": 0.2,
+        "utc_hour": 10, "utc_weekday": 1, "candle_direction": "UP",
+    }
+    base = {
+        "market_context": features, "entry_timestamp": 100,
+        "exit_timestamp": 200, "risk_pips": 10.0,
+        "independence_group": "g1", "direction": "BUY",
+    }
+    rows = [
+        {**base, "net_pips": 2.0},
+        {**base, "net_pips": 0.5, "independence_group": "g2"},
+        {**base, "net_pips": -2.0, "exit_timestamp": 100,
+         "independence_group": "g3"},
+    ]
+    result = build_context_supervised_dataset(rows, min_abs_net_r=0.1)
+    assert result["label_count"] == 1
+    assert result["rows"][0]["net_r"] == 0.2
+    assert result["rows"][0]["label_end_timestamp"] == 200
