@@ -7,12 +7,12 @@ from ctrader_historical_data import fetch_demo_historical_quote_history
 
 
 MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
-# cTrader's historical tick endpoint caps a single request window at seven days.
-# Keep the sample to one bounded window so the page budget is spent traversing
-# active quote history rather than repeatedly opening mostly empty old windows.
+# cTrader permits up to seven days per request, but daily subwindows reset the
+# broker's per-window pagination cap. The total budget remains bounded per pair.
 MAX_SPREAD_HISTORY_DAYS = 7
 MAX_PAGES_PER_QUOTE_WINDOW = 32
-MAX_TOTAL_QUOTE_PAGES = 128
+MAX_TOTAL_QUOTE_PAGES = 256
+QUOTE_WINDOW_MS = 24 * 60 * 60 * 1000
 
 
 def collect_empirical_spread_costs(
@@ -75,6 +75,7 @@ def collect_empirical_spread_costs(
                 authorized_accounts=authorized_accounts,
                 max_pages_per_quote_window=MAX_PAGES_PER_QUOTE_WINDOW,
                 max_total_pages=MAX_TOTAL_QUOTE_PAGES,
+                window_size_ms=QUOTE_WINDOW_MS,
             )
         except Exception as exc:
             errors[symbol] = f"{type(exc).__name__}:{str(exc)[:140]}"
@@ -94,7 +95,12 @@ def collect_empirical_spread_costs(
                 or sample_count < minimum_paired_quotes
                 or isinstance(p90, bool) or not isinstance(p90, (int, float))
                 or not isfinite(float(p90)) or p90 <= 0):
-            errors[symbol] = "insufficient_paired_historical_quotes_for_cost_estimate"
+            errors[symbol] = (
+                f"insufficient_paired_historical_quotes_for_cost_estimate:"
+                f"{sample_count}/{minimum_paired_quotes};"
+                f"bids={result.get('bid_count')};asks={result.get('ask_count')};"
+                f"pages={result.get('page_count')}"
+            )
             continue
         costs[symbol] = float(p90)
         hourly = {}
@@ -127,6 +133,7 @@ def collect_empirical_spread_costs(
             "page_count": result.get("page_count"),
             "by_utc_hour": distribution.get("by_utc_hour", {}),
             "sample_window_days": MAX_SPREAD_HISTORY_DAYS,
+            "quote_window_hours": QUOTE_WINDOW_MS // (60 * 60 * 1000),
             "source": "historical_demo_bid_ask_ticks",
             "cost_method": "per_symbol_empirical_p90_spread_proxy",
         }
@@ -140,6 +147,7 @@ def collect_empirical_spread_costs(
         "page_limits": {
             "per_quote_window": MAX_PAGES_PER_QUOTE_WINDOW,
             "total": MAX_TOTAL_QUOTE_PAGES,
+            "quote_window_hours": QUOTE_WINDOW_MS // (60 * 60 * 1000),
         },
         "source": "historical_demo_bid_ask_ticks",
         "research_only": True,

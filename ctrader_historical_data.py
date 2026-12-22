@@ -16,7 +16,7 @@ from ctrader_spot_prices import _normalise_symbol_name
 from config import WATCH_SYMBOLS
 from ctrader_trendbars import build_trendbars_request, decode_trendbars
 from ctrader_tick_data import (
-    MAX_TICK_WINDOW_MS, MAX_TO_TIMESTAMP_MS, build_tick_request,
+    MAX_TICK_WINDOW_MS, MAX_TO_TIMESTAMP_MS, build_tick_request, split_tick_windows,
     decode_tick_series, next_tick_page_to_timestamp,
     pair_bid_ask_ticks, summarize_spread_distribution, summarize_bid_ask_tick_maps,
 )
@@ -600,6 +600,7 @@ def fetch_demo_historical_quote_history(
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
     max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
     max_quote_age_ms: int = 1000,
+    window_size_ms: int = MAX_TICK_WINDOW_MS,
 ):
     """Fetch bounded historical BID+ASK pages over one authenticated DEMO connection.
 
@@ -634,8 +635,11 @@ def fetch_demo_historical_quote_history(
             or not 1 <= max_pages_per_quote_window <= 32):
         raise CTraderAuthError("Per-window page limit must be between 1 and 32.")
     if (isinstance(max_total_pages, bool) or not isinstance(max_total_pages, int)
-            or not 2 <= max_total_pages <= 128):
-        raise CTraderAuthError("Total page limit must be between 2 and 128.")
+            or not 2 <= max_total_pages <= 256):
+        raise CTraderAuthError("Total page limit must be between 2 and 256.")
+    if (isinstance(window_size_ms, bool) or not isinstance(window_size_ms, int)
+            or not 1 <= window_size_ms <= MAX_TICK_WINDOW_MS):
+        raise CTraderAuthError("Historical quote window size must be between 1 millisecond and seven days.")
 
     accounts = _resolve_authorized_accounts(
         client_id=client_id, client_secret=client_secret,
@@ -643,12 +647,7 @@ def fetch_demo_historical_quote_history(
         timeout=timeout, authorized_accounts=authorized_accounts,
     )
     account_auth_request = build_demo_account_auth_request(accounts, account_id, access_token)
-    windows = []
-    start = from_timestamp_ms
-    while start < to_timestamp_ms:
-        end = min(to_timestamp_ms, start + MAX_TICK_WINDOW_MS)
-        windows.append((start, end))
-        start = end
+    windows = split_tick_windows(from_timestamp_ms, to_timestamp_ms, window_size_ms)
 
     collected = {"BID": {}, "ASK": {}}
     state = {

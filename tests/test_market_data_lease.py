@@ -1,0 +1,61 @@
+import app
+
+
+class _Cursor:
+    def __init__(self, row=None, rowcount=1):
+        self._row = row
+        self.rowcount = rowcount
+
+    def fetchone(self):
+        return self._row
+
+
+class _Connection:
+    def __init__(self, responses=None):
+        self.responses = list(responses or [])
+        self.calls = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def execute(self, sql, params=None):
+        self.calls.append((sql, params))
+        response = self.responses.pop(0) if self.responses else ("owner",)
+        return _Cursor(response)
+
+
+def test_market_data_lease_acquire_uses_atomic_expiring_upsert(monkeypatch):
+    connection = _Connection(responses=[("worker-a",)])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    assert app._acquire_market_data_lease("worker-a", wait_seconds=0) is True
+    sql, params = connection.calls[0]
+    assert "INSERT INTO market_data_scan_leases" in sql
+    assert "ON CONFLICT (lock_key) DO UPDATE" in sql
+    assert "WHERE market_data_scan_leases.lease_until <= NOW()" in sql
+    assert "RETURNING owner_id" in sql
+    assert params[0] == app.MARKET_DATA_SCAN_LOCK_KEY
+    assert params[1] == "worker-a"
+
+
+def test_market_data_lease_acquire_returns_false_when_another_worker_owns_it(monkeypatch):
+    connection = _Connection(responses=[None])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    assert app._acquire_market_data_lease("worker-b", wait_seconds=0) is False
+
+
+def test_market_data_lease_renew_and_release_are_owner_scoped(monkeypatch):
+    connection = _Connection(responses=[("worker-a",), None])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    assert app._renew_market_data_lease("worker-a") is True
+    assert app._renew_market_data_lease("worker-b") is False
+    app._release_market_data_lease("worker-a")
+
+    assert "owner_id=%s" in connection.calls[0][0]
+    assert "owner_id=%s" in connection.calls[1][0]
+    assert "DELETE FROM market_data_scan_leases" in connection.calls[2][0]

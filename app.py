@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import gc
 import logging
 import os
 import threading
@@ -58,6 +59,7 @@ from research_pipeline import run_research_tournament
 from research_spread_costs import collect_empirical_spread_costs
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 _M1_BACKGROUND_LOCK = threading.Lock()
 MARKET_DATA_SCAN_LOCK_KEY = 20261220
 _PROFIT_MANAGER_LOCK = threading.Lock()
@@ -87,6 +89,86 @@ def _required(name: str) -> str:
 def _connect():
     return psycopg.connect(_required("DATABASE_URL"), connect_timeout=10)
 
+MARKET_DATA_LEASE_SECONDS = 300
+MARKET_DATA_LEASE_HEARTBEAT_SECONDS = 30
+
+
+def _acquire_market_data_lease(owner_id: str, *, wait_seconds: float = 0) -> bool:
+    """Atomically acquire the shared market-data lease; safe with PgBouncer transaction pooling."""
+    deadline = time.monotonic() + max(0.0, float(wait_seconds))
+    while True:
+        with _connect() as conn:
+            row = conn.execute("""
+                INSERT INTO market_data_scan_leases (
+                    lock_key, owner_id, acquired_at, heartbeat_at, lease_until
+                ) VALUES (
+                    %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
+                )
+                ON CONFLICT (lock_key) DO UPDATE
+                SET owner_id=EXCLUDED.owner_id,
+                    acquired_at=NOW(),
+                    heartbeat_at=NOW(),
+                    lease_until=NOW() + (%s * INTERVAL '1 second')
+                WHERE market_data_scan_leases.lease_until <= NOW()
+                RETURNING owner_id
+            """, (
+                MARKET_DATA_SCAN_LOCK_KEY, owner_id,
+                MARKET_DATA_LEASE_SECONDS, MARKET_DATA_LEASE_SECONDS,
+            )).fetchone()
+        if row:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(min(5.0, max(0.1, deadline - time.monotonic())))
+
+
+def _renew_market_data_lease(owner_id: str) -> bool:
+    """Renew only the lease still owned by this worker."""
+    with _connect() as conn:
+        row = conn.execute("""
+            UPDATE market_data_scan_leases
+            SET heartbeat_at=NOW(),
+                lease_until=NOW() + (%s * INTERVAL '1 second')
+            WHERE lock_key=%s AND owner_id=%s AND lease_until > NOW()
+            RETURNING owner_id
+        """, (
+            MARKET_DATA_LEASE_SECONDS,
+            MARKET_DATA_SCAN_LOCK_KEY, owner_id,
+        )).fetchone()
+    return bool(row)
+
+
+def _release_market_data_lease(owner_id: str) -> None:
+    """Release only this worker's lease; never clear another worker's lock."""
+    with _connect() as conn:
+        conn.execute(
+            "DELETE FROM market_data_scan_leases WHERE lock_key=%s AND owner_id=%s",
+            (MARKET_DATA_SCAN_LOCK_KEY, owner_id),
+        )
+
+
+def _market_data_lease_heartbeat(owner_id, stop_event, lost_event, worker_name):
+    while not stop_event.wait(MARKET_DATA_LEASE_HEARTBEAT_SECONDS):
+        try:
+            if not _renew_market_data_lease(owner_id):
+                lost_event.set()
+                logger.error(
+                    "MARKET_DATA_LEASE stage=lost worker=%s owner_id=%s",
+                    worker_name, owner_id,
+                )
+                return
+        except Exception:
+            logger.exception(
+                "MARKET_DATA_LEASE stage=heartbeat_error worker=%s owner_id=%s",
+                worker_name, owner_id,
+            )
+
+
+def _assert_market_data_lease(lost_event, worker_name):
+    if lost_event.is_set():
+        raise RuntimeError(f"{worker_name}_market_data_lease_lost")
+
+
 
 def _cipher() -> Fernet:
     try:
@@ -115,6 +197,15 @@ def _init_schema() -> None:
                 token_type TEXT NOT NULL,
                 expires_at TIMESTAMPTZ NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS market_data_scan_leases (
+                lock_key BIGINT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                acquired_at TIMESTAMPTZ NOT NULL,
+                heartbeat_at TIMESTAMPTZ NOT NULL,
+                lease_until TIMESTAMPTZ NOT NULL
             )
         """)
         conn.execute("""
@@ -894,18 +985,11 @@ def _run_m1_shadow_scan_job(
     # Keep only one full M1 scan active across Render instances. The
     # Cloudflare trigger runs every minute; a slow seven-pair scan must not
     # create a queue of overlapping cTrader sessions.
-    logger.info("M1_WORKER_SCAN stage=advisory_lock_start")
+    logger.info("M1_WORKER_SCAN stage=market_data_lease_start")
     with _connect() as scan_lock_conn:
-        # The session-level advisory lock must survive broker I/O, but an open
-        # transaction must not: Neon terminates idle-in-transaction sessions
-        # while the seven-symbol scan is waiting on cTrader. Autocommit keeps
-        # each short DB statement independent while retaining the session lock.
         scan_lock_conn.autocommit = True
-        lock_key = MARKET_DATA_SCAN_LOCK_KEY
-        acquired = scan_lock_conn.execute(
-            "SELECT pg_try_advisory_lock(%s)", (lock_key,)
-        ).fetchone()[0]
-        if not acquired:
+        lease_owner = uuid4().hex
+        if not _acquire_market_data_lease(lease_owner, wait_seconds=0):
             return {
                 "mode": "DEMO", "status": "M1_SCAN_SKIPPED_ALREADY_RUNNING",
                 "profit_manager": manager_result,
@@ -914,6 +998,16 @@ def _run_m1_shadow_scan_job(
                 "live_trading_enabled": False,
                 "entry_scan_started": False,
             }
+        lease_stop = threading.Event()
+        lease_lost = threading.Event()
+        lease_thread = threading.Thread(
+            target=_market_data_lease_heartbeat,
+            args=(lease_owner, lease_stop, lease_lost, "m1_scanner"),
+            name=f"market-data-lease-m1-{lease_owner[:8]}",
+            daemon=True,
+        )
+        lease_thread.start()
+        logger.info("M1_WORKER_SCAN stage=market_data_lease_acquired")
         try:
             # Snapshot PostgreSQL time before the M1 broker calls. M1 can take
             # long enough to cross a minute boundary; scheduling from the start
@@ -943,6 +1037,7 @@ def _run_m1_shadow_scan_job(
             result = _run_ctrader_candle_shadow_scan(
                 x_start_key, "M1", force_research_only=force_research_only,
             )
+            _assert_market_data_lease(lease_lost, "m1_scanner")
             logger.info("M1_WORKER_SCAN stage=m1_scan_complete evaluated=%s signals=%s", result.get("evaluated_symbols"), result.get("signals"))
 
             # Keep MTF directional learning alive while the profit/risk gate
@@ -1010,6 +1105,7 @@ def _run_m1_shadow_scan_job(
                 result, gate, unresolved_intents, enabled=mtf_fallback_enabled,
                 fallback_symbol=fallback_symbol,
             ):
+                _assert_market_data_lease(lease_lost, "m1_scanner")
                 logger.info(
                     "M1_WORKER_SCAN stage=mtf_fallback_start symbol=%s",
                     fallback_symbol,
@@ -1147,6 +1243,7 @@ def _run_m1_shadow_scan_job(
                 None if any(value is None for value in order_submission_states)
                 else any(value is True for value in order_submission_states)
             )
+            _assert_market_data_lease(lease_lost, "m1_scanner")
             research_scans = {}
             logger.info("Higher-timeframe research scans due from database clock: %s", due_periods)
             for period in due_periods:
@@ -1166,9 +1263,9 @@ def _run_m1_shadow_scan_job(
             result["scheduled_research_scans"] = research_scans
             return result
         finally:
-            scan_lock_conn.execute(
-                "SELECT pg_advisory_unlock(%s)", (lock_key,)
-            )
+            lease_stop.set()
+            lease_thread.join(timeout=2)
+            _release_market_data_lease(lease_owner)
 
 
 @app.post("/ctrader/m5-shadow-scan")
@@ -1377,7 +1474,10 @@ def _research_json_safe(value):
 
 def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> None:
     """Background, read-only DEMO history collection and strategy simulation."""
-    market_data_lock_conn = None
+    market_data_lease_owner = uuid4().hex
+    market_data_lease_stop = threading.Event()
+    market_data_lease_lost = threading.Event()
+    market_data_lease_thread = None
     heartbeat_stop = threading.Event()
     heartbeat_thread = None
 
@@ -1405,20 +1505,19 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
             raise RuntimeError("research_requires_demo_only_configuration")
 
-        # Research pagination and the seven-pair scanner are both memory-heavy.
-        # Share the scanner's PostgreSQL session lock to prevent concurrent runs
-        # on the 512 MiB web instance. Profit-manager ticks remain independent.
-        market_data_lock_conn = _connect()
-        market_data_lock_conn.autocommit = True
-        lock_deadline = time.monotonic() + 180
-        while not market_data_lock_conn.execute(
-            "SELECT pg_try_advisory_lock(%s)", (MARKET_DATA_SCAN_LOCK_KEY,)
-        ).fetchone()[0]:
-            if time.monotonic() >= lock_deadline:
-                raise RuntimeError("research_market_data_lock_wait_timeout")
-            logger.info("Research tournament waiting for exclusive market-data lock; job_id=%s", job_id)
-            time.sleep(5)
-        logger.info("Research tournament acquired exclusive market-data lock; job_id=%s", job_id)
+        # Use an expiring DB lease rather than a session advisory lock: Neon
+        # pooled connections use PgBouncer transaction pooling, which cannot
+        # preserve session-level locks across independent statements.
+        if not _acquire_market_data_lease(market_data_lease_owner, wait_seconds=MARKET_DATA_LEASE_SECONDS + 60):
+            raise RuntimeError("research_market_data_lock_wait_timeout")
+        market_data_lease_thread = threading.Thread(
+            target=_market_data_lease_heartbeat,
+            args=(market_data_lease_owner, market_data_lease_stop, market_data_lease_lost, "research"),
+            name=f"market-data-lease-research-{job_id[:8]}",
+            daemon=True,
+        )
+        market_data_lease_thread.start()
+        logger.info("Research tournament acquired expiring market-data lease; job_id=%s", job_id)
 
         with _connect() as conn:
             conn.execute(
@@ -1472,6 +1571,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         if len(demo_accounts) != 1:
             raise RuntimeError("exactly_one_classified_demo_account_required")
         account_id = int(demo_accounts[0]["ctidTraderAccountId"])
+        _assert_market_data_lease(market_data_lease_lost, "research")
         progress("historical_candle_collection_start")
         history = fetch_demo_research_history(
             client_id=client_id, client_secret=client_secret,
@@ -1480,6 +1580,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             count=500, pages=pages, timeout=25,
             authorized_accounts=accounts,
         )
+        _assert_market_data_lease(market_data_lease_lost, "research")
         progress("historical_candle_collection_complete")
         pip_sizes = {
             symbol: (0.01 if symbol.endswith("JPY") else 0.0001)
@@ -1492,6 +1593,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             pip_sizes=pip_sizes, authorized_accounts=accounts,
             minimum_paired_quotes=500,
         )
+        _assert_market_data_lease(market_data_lease_lost, "research")
         progress("historical_spread_collection_complete")
         spreads_pips = spread_costs["spreads_pips"]
         usable_history = {
@@ -1503,6 +1605,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             diagnostic = {symbol: reason for symbol, reason in sorted(spread_costs.get("errors", {}).items())}
             logger.error("Research spread-cost collection produced no eligible symbols; diagnostics=%s", json.dumps(diagnostic, sort_keys=True)[:3000])
             raise RuntimeError("no_symbols_with_sufficient_historical_bid_ask_spread_data:" + json.dumps(diagnostic, sort_keys=True)[:1200])
+        _assert_market_data_lease(market_data_lease_lost, "research")
         progress("strategy_tournament_start")
         tournament = run_research_tournament(
             {"history": usable_history},
@@ -1551,6 +1654,11 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "orders_submitted": False,
         })
         supervised_rows = tournament.get("supervised_dataset", {}).get("rows", [])
+        # Keep only the compact persisted summary and the supervised rows needed
+        # for DB insertion. Release candles, simulated trades and spread inputs
+        # before serializing/persisting to keep peak RSS below the service limit.
+        del tournament, history, usable_history, spread_costs, pip_sizes, spreads_pips
+        gc.collect()
         progress("persisting_research_results")
         with _connect() as conn:
             conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
@@ -1564,7 +1672,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                         %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb,
                         %s, %s, %s, %s
                     )
-                """, [
+                """, (
                     (
                         job_id, index, sample["symbol"], sample["strategy"],
                         sample["regime"], sample["direction"],
@@ -1575,7 +1683,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                         sample["cluster_sample_weight"],
                     )
                     for index, sample in enumerate(supervised_rows)
-                ])
+                ))
             conn.execute("""
                 UPDATE research_tournament_jobs
                 SET status='completed', result_json=%s::jsonb, error_code=NULL, updated_at=NOW()
@@ -1597,17 +1705,13 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         heartbeat_stop.set()
         if heartbeat_thread is not None:
             heartbeat_thread.join(timeout=2)
-        if market_data_lock_conn is not None:
-            try:
-                market_data_lock_conn.execute(
-                    "SELECT pg_advisory_unlock(%s)", (MARKET_DATA_SCAN_LOCK_KEY,)
-                )
-            except Exception:
-                logger.exception("Could not release research market-data lock; job_id=%s", job_id)
-            try:
-                market_data_lock_conn.close()
-            except Exception:
-                logger.exception("Could not close research market-data lock connection; job_id=%s", job_id)
+        market_data_lease_stop.set()
+        if market_data_lease_thread is not None:
+            market_data_lease_thread.join(timeout=2)
+        try:
+            _release_market_data_lease(market_data_lease_owner)
+        except Exception:
+            logger.exception("Could not release research market-data lease; job_id=%s", job_id)
 
 
 @app.post("/research/tournament", status_code=202)

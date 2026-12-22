@@ -35,7 +35,8 @@ def test_spread_costs_use_verified_historical_p90_and_preserve_session_profile()
     assert calls[0]["symbol_id"] == 12
     assert calls[0]["digits"] == 5
     assert calls[0]["max_pages_per_quote_window"] == 32
-    assert calls[0]["max_total_pages"] == 128
+    assert calls[0]["max_total_pages"] == 256
+    assert calls[0]["window_size_ms"] == 24 * 60 * 60 * 1000
 
 
 def test_spread_costs_reject_incomplete_or_under_sampled_history_without_fallback():
@@ -69,4 +70,4 @@ def test_spread_costs_require_minimum_paired_quotes():
         fetch_history=under_sampled,
     )
     assert result["spreads_pips"] == {}
-    assert result["errors"]["EURUSD"] == "insufficient_paired_historical_quotes_for_cost_estimate"
+    assert result["errors"]["EURUSD"].startswith("insufficient_paired_historical_quotes_for_cost_estimate:499/500")

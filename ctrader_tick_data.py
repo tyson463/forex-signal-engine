@@ -16,6 +16,24 @@ MAX_TO_TIMESTAMP_MS = 2_147_483_646_000
 QUOTE_TYPES = {"BID": 1, "ASK": 2}
 
 
+def split_tick_windows(from_timestamp_ms: int, to_timestamp_ms: int,
+                       window_size_ms: int = MAX_TICK_WINDOW_MS):
+    """Split a valid historical range into contiguous, bounded inclusive windows."""
+    values = (from_timestamp_ms, to_timestamp_ms, window_size_ms)
+    if any(isinstance(value, bool) or not isinstance(value, int) for value in values):
+        raise ValueError("Historical tick window bounds must be integers.")
+    if (from_timestamp_ms < 0 or to_timestamp_ms <= from_timestamp_ms
+            or window_size_ms <= 0 or window_size_ms > MAX_TICK_WINDOW_MS):
+        raise ValueError("Historical tick window range or size is invalid.")
+    windows = []
+    start = from_timestamp_ms
+    while start < to_timestamp_ms:
+        end = min(to_timestamp_ms, start + window_size_ms)
+        windows.append((start, end))
+        start = end
+    return windows
+
+
 def build_tick_request(account_id: int, symbol_id: int, quote_type: str,
                        from_timestamp_ms: int, to_timestamp_ms: int):
     """Build a bounded historical BID or ASK request for a verified DEMO account."""
