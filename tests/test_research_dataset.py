@@ -123,7 +123,8 @@ def test_context_supervised_dataset_uses_only_allowlisted_decision_features():
          "symbol": "EURUSD", "strategy": "trend", "regime": "TREND",
          "direction": "BUY", "max_favorable_excursion_pips": 50.0},
         {"market_context": context, "net_pips": -1.0, "entry_timestamp": 300,
-         "exit_timestamp": 400, "independence_group": "event-2"},
+         "exit_timestamp": 400, "independence_group": "event-2",
+         "direction": "SELL"},
         {"market_context": context, "net_pips": 0.0, "entry_timestamp": 500,
          "independence_group": "event-3"},
     ]
@@ -131,6 +132,10 @@ def test_context_supervised_dataset_uses_only_allowlisted_decision_features():
     assert result["label_count"] == 2
     assert result["independent_group_count"] == 2
     assert [item["target"] for item in result["rows"]] == [1, 0]
+    assert [item["features"]["candidate_direction"] for item in result["rows"]] == [
+        "BUY", "SELL"
+    ]
+    assert "candidate_direction" in result["feature_names"]
     assert "future_profit_leak" not in result["rows"][0]["features"]
     assert "max_favorable_excursion_pips" not in result["rows"][0]["features"]
     assert result["training_performed"] is False
@@ -142,7 +147,8 @@ def test_context_supervised_dataset_skips_incomplete_or_nonfinite_features():
 
     context = {"candle_direction": "UP"}
     trade = {"market_context": context, "net_pips": 1.0,
-             "entry_timestamp": 100, "independence_group": "event-1"}
+             "entry_timestamp": 100, "independence_group": "event-1",
+             "direction": "BUY"}
     result = build_context_supervised_dataset([trade])
     assert result["label_count"] == 0
 
