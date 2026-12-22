@@ -280,8 +280,12 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
             if len(lows) >= 2:
                 first, second = lows[-2], lows[-1]
                 if second - first >= 3:
-                    first_rsi = _rsi([row["close"] for row in window[:first + 1]])
-                    second_rsi = _rsi([row["close"] for row in window[:second + 1]])
+                    window_offset = len(history) - len(window)
+                    # RSI at each pivot must use the full causal history up to
+                    # that pivot, not a truncated 25-bar window. Truncation can
+                    # leave fewer than 14 changes and distort RSI divergence.
+                    first_rsi = _rsi(closes[:window_offset + first + 1])
+                    second_rsi = _rsi(closes[:window_offset + second + 1])
                     if (window[second]["low"] < window[first]["low"]
                             and second_rsi >= first_rsi + 3
                             and close > history[-2]["high"]):
@@ -289,8 +293,12 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
             if len(highs) >= 2:
                 first, second = highs[-2], highs[-1]
                 if second - first >= 3:
-                    first_rsi = _rsi([row["close"] for row in window[:first + 1]])
-                    second_rsi = _rsi([row["close"] for row in window[:second + 1]])
+                    window_offset = len(history) - len(window)
+                    # RSI at each pivot must use the full causal history up to
+                    # that pivot, not a truncated 25-bar window. Truncation can
+                    # leave fewer than 14 changes and distort RSI divergence.
+                    first_rsi = _rsi(closes[:window_offset + first + 1])
+                    second_rsi = _rsi(closes[:window_offset + second + 1])
                     if (window[second]["high"] > window[first]["high"]
                             and second_rsi <= first_rsi - 3
                             and close < history[-2]["low"]):
