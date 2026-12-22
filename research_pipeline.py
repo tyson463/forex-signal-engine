@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from candidate_generator import generate_research_candidates
 from ctrader_trendbars import PERIOD_SECONDS
-from research_tournament import evaluate_tournament, evaluate_walk_forward, simulate_candidate
+from research_tournament import (evaluate_directional_tournament, evaluate_tournament,\n                                  evaluate_walk_forward, simulate_candidate)
 
 
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
@@ -164,10 +164,16 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     return {
         "symbols": symbol_reports, "trade_count": len(all_trades),
         "trades": all_trades, "tournament": evaluate_tournament(all_trades),
+        "directional_tournament": evaluate_directional_tournament(all_trades),
         "cost_sensitivity": {
             "baseline": evaluate_tournament(all_trades),
             "spread_1_5x": evaluate_tournament(stress_1_5x),
             "spread_2x": evaluate_tournament(stress_2x),
+        },
+        "directional_cost_sensitivity": {
+            "baseline": evaluate_directional_tournament(all_trades),
+            "spread_1_5x": evaluate_directional_tournament(stress_1_5x),
+            "spread_2x": evaluate_directional_tournament(stress_2x),
         },
         "cost_model": {
             "type": "per_trade_spread_only_proxy",
