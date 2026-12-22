@@ -152,3 +152,32 @@ def test_probability_selection_reports_return_per_independent_group_and_coverage
     assert report["overall"][0]["selected_candidate_count"] == 4
     assert report["by_direction"]["BUY"][0]["selected_candidate_count"] == 2
     assert report["by_direction"]["SELL"][0]["selected_candidate_count"] == 2
+
+
+
+@pytest.mark.parametrize("weight", [float("nan"), float("inf"), -float("inf"), True])
+def test_weighted_logistic_rejects_nonfinite_or_boolean_cluster_weights(weight):
+    rows = [sample(i) for i in range(80)]
+    rows[0]["cluster_sample_weight"] = weight
+    with pytest.raises(ValueError):
+        fit_weighted_logistic(rows)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"epochs": 0},
+    {"epochs": True},
+    {"learning_rate": 0},
+    {"learning_rate": float("nan")},
+    {"l2": -0.1},
+    {"l2": float("inf")},
+])
+def test_weighted_logistic_rejects_invalid_optimizer_configuration(kwargs):
+    with pytest.raises(ValueError):
+        fit_weighted_logistic([sample(i) for i in range(80)], **kwargs)
+
+
+def test_weighted_logistic_rejects_boolean_targets():
+    rows = [sample(i) for i in range(80)]
+    rows[0]["target"] = True
+    with pytest.raises(ValueError):
+        fit_weighted_logistic(rows)
