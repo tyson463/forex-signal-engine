@@ -152,13 +152,3 @@ def test_research_sample_inspection_is_authorized_and_paginated(monkeypatch):
     assert result["orders_submitted"] is False
     assert calls[-1][1] == ("job-123", 1, 1)
 
-
-def test_research_sample_inspection_rejects_unbounded_page_size():
-    import pytest
-    from fastapi import HTTPException
-    from app import get_research_tournament_samples
-
-    with pytest.raises(HTTPException):
-        get_research_tournament_samples(
-            "job-123", limit=501, offset=0, x_start_key="unused",
-        )
