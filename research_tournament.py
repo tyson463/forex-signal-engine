@@ -250,7 +250,8 @@ def walk_forward_folds(total_bars, *, min_train_bars, validation_bars, step_bars
 
 def evaluate_walk_forward(trades, *, total_bars, min_train_bars,
                           validation_bars, step_bars=None, embargo_bars=4,
-                          min_trades=30, confidence_z=1.96):
+                          min_trades=48, confidence_z=2.576,
+                          min_edge_pips=1.5):
     """Fit on past outcomes, then score only later unseen validation outcomes.
 
     Each trade needs entry_index and label_end_index. The latter is the final
@@ -279,8 +280,10 @@ def evaluate_walk_forward(trades, *, total_bars, min_train_bars,
         validation = [t for t in trades
                       if fold["validation_start"] <= t["entry_index"] < fold["validation_end"]
                       and t["label_end_index"] < fold["validation_end"]]
-        selector = fit_regime_selector(training, min_trades=min_trades,
-                                       confidence_z=confidence_z)
+        selector = fit_regime_selector(
+            training, min_trades=min_trades,
+            confidence_z=confidence_z, min_edge_pips=min_edge_pips,
+        )
         chosen = selector["strategy_by_regime"]
         selected = [t for t in validation
                     if chosen.get(str(t["regime"])) == str(t["strategy"])]

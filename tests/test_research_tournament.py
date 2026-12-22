@@ -70,12 +70,43 @@ def test_candidate_cannot_enter_without_future_bar():
     assert simulate_candidate(candidate, bars) is None
 
 
-def test_selector_waits_for_sufficient_positive_evidence():
-    trades = [{"strategy": "trend", "regime": "TREND", "net_pips": 2.0} for _ in range(35)]
-    trades += [{"strategy": "range", "regime": "RANGE", "net_pips": -1.0} for _ in range(40)]
-    selector = fit_regime_selector(trades, min_trades=30)
+def test_selector_waits_for_insufficient_independent_blocks():
+    trades = [
+        {"strategy": "trend", "regime": "TREND", "net_pips": 2.0,
+         "independence_group": f"trend-{i}"}
+        for i in range(35)
+    ]
+    trades += [
+        {"strategy": "range", "regime": "RANGE", "net_pips": -1.0,
+         "independence_group": f"range-{i}"}
+        for i in range(40)
+    ]
+    selector = fit_regime_selector(trades)
+    assert selector["strategy_by_regime"] == {}
+    assert selector["untrained_regimes"] == ["RANGE", "TREND"]
+
+
+def test_selector_requires_clustered_99_percent_edge_above_costs():
+    trades = [
+        {"strategy": "trend", "regime": "TREND", "net_pips": 2.0,
+         "independence_group": f"hour-{i}"}
+        for i in range(50)
+    ]
+    selector = fit_regime_selector(trades)
     assert selector["strategy_by_regime"] == {"TREND": "trend"}
-    assert selector["untrained_regimes"] == ["RANGE"]
+    assert selector["min_trades"] == 48
+    assert selector["confidence_z"] == pytest.approx(2.576)
+    assert selector["min_edge_pips"] == 1.5
+
+
+def test_selector_never_treats_unclustered_rows_as_independent():
+    trades = [
+        {"strategy": "trend", "regime": "TREND", "net_pips": 5.0}
+        for _ in range(100)
+    ]
+    selector = fit_regime_selector(trades)
+    assert selector["strategy_by_regime"] == {}
+    assert selector["uncertainty"]["trend|TREND"]["method"] == "independence_groups_required"
 
 
 def test_selector_rejects_small_samples_and_uncertain_edge():
@@ -114,23 +145,27 @@ def test_walk_forward_selector_is_fit_only_on_past_and_scores_future():
     from research_tournament import evaluate_walk_forward
 
     trades = []
-    for i in range(35):
+    for i in range(50):
         trades.append({"strategy": "trend", "regime": "TREND", "net_pips": 2.0,
-                       "entry_index": i, "label_end_index": i + 1})
+                       "entry_index": i, "label_end_index": i + 1,
+                       "independence_group": f"hour-{i}"})
         trades.append({"strategy": "range", "regime": "TREND", "net_pips": -1.0,
-                       "entry_index": i, "label_end_index": i + 1})
+                       "entry_index": i, "label_end_index": i + 1,
+                       "independence_group": f"hour-{i}"})
     trades += [
         {"strategy": "trend", "regime": "TREND", "net_pips": 3.0,
-         "entry_index": 45, "label_end_index": 46},
+         "entry_index": 65, "label_end_index": 66,
+         "independence_group": "validation-hour"},
         {"strategy": "range", "regime": "TREND", "net_pips": -2.0,
-         "entry_index": 45, "label_end_index": 46},
+         "entry_index": 65, "label_end_index": 66,
+         "independence_group": "validation-hour"},
     ]
     result = evaluate_walk_forward(
-        trades, total_bars=70, min_train_bars=40,
-        validation_bars=20, embargo_bars=4, min_trades=30,
+        trades, total_bars=100, min_train_bars=60,
+        validation_bars=20, embargo_bars=4, min_trades=48,
     )
     fold = result["folds"][0]
-    assert fold["training_trade_count"] == 70
+    assert fold["training_trade_count"] == 100
     assert fold["selected_strategies"] == {"TREND": "trend"}
     assert fold["selected_trade_count"] == 1
     assert fold["wait_count"] == 1
