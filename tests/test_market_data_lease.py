@@ -59,3 +59,20 @@ def test_market_data_lease_renew_and_release_are_owner_scoped(monkeypatch):
     assert "owner_id=%s" in connection.calls[0][0]
     assert "owner_id=%s" in connection.calls[1][0]
     assert "DELETE FROM market_data_scan_leases" in connection.calls[2][0]
+
+
+
+def test_m1_lease_acquisition_yields_atomically_when_research_is_queued(monkeypatch):
+    connection = _Connection(responses=[None])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    assert app._acquire_market_data_lease(
+        "m1-worker", wait_seconds=0, yield_to_research=True
+    ) is False
+    sql, params = connection.calls[0]
+    assert "INSERT INTO market_data_scan_leases" in sql
+    assert "SELECT %s, %s" in sql
+    assert "NOT EXISTS" in sql
+    assert "research_tournament_jobs" in sql
+    assert "status='queued'" in sql
+    assert params[0] == app.MARKET_DATA_SCAN_LOCK_KEY
