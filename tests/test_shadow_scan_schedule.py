@@ -10,7 +10,7 @@ NOW = datetime(2026, 12, 18, 12, 30, 7, tzinfo=UTC)
 
 
 def test_missing_history_schedules_both_research_periods():
-    assert due_research_timeframes(NOW) == ("M5", "M15")
+    assert due_research_timeframes(NOW) == ("M5", "M15", "H1")
 
 
 def test_only_overdue_periods_are_scheduled():
@@ -26,7 +26,7 @@ def test_both_periods_schedule_after_long_delay():
         "M5": NOW - timedelta(minutes=5),
         "M15": NOW - timedelta(minutes=15),
     }
-    assert due_research_timeframes(NOW, last) == ("M5", "M15")
+    assert due_research_timeframes(NOW, last) == ("M5", "M15", "H1")
 
 
 def test_recent_scans_do_not_schedule_early():
