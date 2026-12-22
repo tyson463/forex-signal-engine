@@ -121,30 +121,60 @@ def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: lis
 
 MARKET_DATA_LEASE_SECONDS = 300
 MARKET_DATA_LEASE_HEARTBEAT_SECONDS = 30
+MARKET_DATA_RESEARCH_WAIT_SECONDS = 20 * 60
 
 
-def _acquire_market_data_lease(owner_id: str, *, wait_seconds: float = 0) -> bool:
-    """Atomically acquire the shared market-data lease; safe with PgBouncer transaction pooling."""
+def _acquire_market_data_lease(
+    owner_id: str, *, wait_seconds: float = 0, yield_to_research: bool = False,
+) -> bool:
+    """Atomically acquire the shared lease; M1 yields whenever research is queued."""
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
     while True:
         with _connect() as conn:
-            row = conn.execute("""
-                INSERT INTO market_data_scan_leases (
-                    lock_key, owner_id, acquired_at, heartbeat_at, lease_until
-                ) VALUES (
-                    %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
-                )
-                ON CONFLICT (lock_key) DO UPDATE
-                SET owner_id=EXCLUDED.owner_id,
-                    acquired_at=NOW(),
-                    heartbeat_at=NOW(),
-                    lease_until=NOW() + (%s * INTERVAL '1 second')
-                WHERE market_data_scan_leases.lease_until <= NOW()
-                RETURNING owner_id
-            """, (
-                MARKET_DATA_SCAN_LOCK_KEY, owner_id,
-                MARKET_DATA_LEASE_SECONDS, MARKET_DATA_LEASE_SECONDS,
-            )).fetchone()
+            if yield_to_research:
+                # Check queue priority in the same SQL statement as lease
+                # acquisition, so a newly queued tournament cannot be overtaken
+                # by the next one-minute scanner tick.
+                row = conn.execute("""
+                    INSERT INTO market_data_scan_leases (
+                        lock_key, owner_id, acquired_at, heartbeat_at, lease_until
+                    )
+                    SELECT %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM research_tournament_jobs WHERE status='queued'
+                    )
+                    ON CONFLICT (lock_key) DO UPDATE
+                    SET owner_id=EXCLUDED.owner_id,
+                        acquired_at=NOW(),
+                        heartbeat_at=NOW(),
+                        lease_until=NOW() + (%s * INTERVAL '1 second')
+                    WHERE market_data_scan_leases.lease_until <= NOW()
+                      AND NOT EXISTS (
+                          SELECT 1 FROM research_tournament_jobs WHERE status='queued'
+                      )
+                    RETURNING owner_id
+                """, (
+                    MARKET_DATA_SCAN_LOCK_KEY, owner_id,
+                    MARKET_DATA_LEASE_SECONDS, MARKET_DATA_LEASE_SECONDS,
+                )).fetchone()
+            else:
+                row = conn.execute("""
+                    INSERT INTO market_data_scan_leases (
+                        lock_key, owner_id, acquired_at, heartbeat_at, lease_until
+                    ) VALUES (
+                        %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
+                    )
+                    ON CONFLICT (lock_key) DO UPDATE
+                    SET owner_id=EXCLUDED.owner_id,
+                        acquired_at=NOW(),
+                        heartbeat_at=NOW(),
+                        lease_until=NOW() + (%s * INTERVAL '1 second')
+                    WHERE market_data_scan_leases.lease_until <= NOW()
+                    RETURNING owner_id
+                """, (
+                    MARKET_DATA_SCAN_LOCK_KEY, owner_id,
+                    MARKET_DATA_LEASE_SECONDS, MARKET_DATA_LEASE_SECONDS,
+                )).fetchone()
         if row:
             return True
         if time.monotonic() >= deadline:
@@ -1019,7 +1049,7 @@ def _run_m1_shadow_scan_job(
     with _connect() as scan_lock_conn:
         scan_lock_conn.autocommit = True
         lease_owner = uuid4().hex
-        if not _acquire_market_data_lease(lease_owner, wait_seconds=0):
+        if not _acquire_market_data_lease(lease_owner, wait_seconds=0, yield_to_research=True):
             return {
                 "mode": "DEMO", "status": "M1_SCAN_SKIPPED_ALREADY_RUNNING",
                 "profit_manager": manager_result,
@@ -1538,7 +1568,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         # Use an expiring DB lease rather than a session advisory lock: Neon
         # pooled connections use PgBouncer transaction pooling, which cannot
         # preserve session-level locks across independent statements.
-        if not _acquire_market_data_lease(market_data_lease_owner, wait_seconds=MARKET_DATA_LEASE_SECONDS + 60):
+        if not _acquire_market_data_lease(market_data_lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS):
             raise RuntimeError("research_market_data_lock_wait_timeout")
         market_data_lease_thread = threading.Thread(
             target=_market_data_lease_heartbeat,
