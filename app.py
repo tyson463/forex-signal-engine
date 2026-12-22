@@ -1598,6 +1598,23 @@ def get_research_tournament_job(
     """Read the persisted summary of a read-only DEMO research run."""
     _require_start_key(x_start_key)
     with _connect() as conn:
+        # A process restart can terminate an in-process background task while
+        # leaving its persisted row marked running forever. Match the admission
+        # endpoint's 45-minute lease: stale jobs become explicitly terminal
+        # when polled, so callers and the workflow can recover cleanly.
+        interrupted = conn.execute("""
+            UPDATE research_tournament_jobs
+            SET status='failed', error_code='worker_interrupted', updated_at=NOW()
+            WHERE job_id=%s
+              AND status IN ('queued','running')
+              AND updated_at < NOW() - INTERVAL '45 minutes'
+            RETURNING job_id
+        """, (job_id,)).fetchone()
+        if interrupted:
+            logger.error(
+                "Research tournament worker lease expired; job_id=%s",
+                job_id,
+            )
         row = conn.execute("""
             SELECT status,timeframe,pages,created_at,updated_at,result_json,error_code
             FROM research_tournament_jobs WHERE job_id=%s
