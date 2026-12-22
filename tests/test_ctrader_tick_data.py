@@ -92,3 +92,14 @@ def test_spread_distribution_reports_empirical_tail_costs_by_utc_hour():
 def test_spread_distribution_empty_data_is_explicit():
     from ctrader_tick_data import summarize_spread_distribution
     assert summarize_spread_distribution([])["overall"]["sample_count"] == 0
+
+
+def test_tick_request_builds_official_bid_and_ask_protobuf_messages():
+    bid = build_tick_request(123, 456, "BID", 1_800_000_000_000, 1_800_000_001_000)
+    ask = build_tick_request(123, 456, "ASK", 1_800_000_000_000, 1_800_000_001_000)
+    assert bid.ctidTraderAccountId == 123
+    assert ask.ctidTraderAccountId == 123
+    assert bid.symbolId == ask.symbolId == 456
+    assert bid.type != ask.type
+    assert bid.fromTimestamp == ask.fromTimestamp == 1_800_000_000_000
+    assert bid.toTimestamp == ask.toTimestamp == 1_800_000_001_000
