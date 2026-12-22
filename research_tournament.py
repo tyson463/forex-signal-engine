@@ -160,17 +160,20 @@ def evaluate_tournament(trades):
     return {"groups": results, "research_only": True, "orders_submitted": False}
 
 
-def fit_regime_selector(trades, *, min_trades=30, confidence_z=1.96):
-    """Fit a conservative regime->strategy map from TRAINING outcomes only.
+def fit_regime_selector(trades, *, min_trades=48, confidence_z=2.576,
+                         min_edge_pips=1.5):
+    """Fit a strict regime selector from independent TRAINING clusters only.
 
-    A strategy is eligible only when its mean net pips minus z*standard-error
-    is positive. Insufficient evidence maps to WAIT, not a forced strategy.
+    Minute-level rows are never treated as independent trades. A strategy is
+    eligible only with enough distinct independence groups and a 99% lower
+    confidence bound greater than the required net edge. Otherwise it is WAIT.
     """
     if isinstance(min_trades, bool) or not isinstance(min_trades, int) or min_trades < 2:
         raise ValueError("min_trades must be an integer >= 2")
     z = _finite(confidence_z, "confidence_z")
-    if z <= 0:
-        raise ValueError("confidence_z must be positive")
+    edge = _finite(min_edge_pips, "min_edge_pips")
+    if z <= 0 or edge <= 0:
+        raise ValueError("confidence_z and min_edge_pips must be positive")
     report = evaluate_tournament(trades)
     by_regime = {}
     uncertainty = {}
@@ -178,13 +181,11 @@ def fit_regime_selector(trades, *, min_trades=30, confidence_z=1.96):
         matching = [t for t in trades
                     if str(t["strategy"]) == row["strategy"]
                     and str(t["regime"]) == row["regime"]]
-        # Minute-by-minute markouts overlap heavily. When callers provide an
-        # independence_group (e.g. a non-overlapping market-event block), use
-        # one mean observation per group for uncertainty and sample sufficiency.
         grouped = {}
         for trade in matching:
-            if trade.get("independence_group") is not None:
-                grouped.setdefault(str(trade["independence_group"]), []).append(
+            group = trade.get("independence_group")
+            if group is not None and str(group).strip():
+                grouped.setdefault(str(group), []).append(
                     _finite(trade["net_pips"], "net_pips"))
         if grouped:
             cluster_means = [sum(values) / len(values) for values in grouped.values()]
@@ -195,35 +196,38 @@ def fit_regime_selector(trades, *, min_trades=30, confidence_z=1.96):
             standard_error = sqrt(variance / sample_size) if sample_size > 1 else float("inf")
             method = "independence_group_clustered"
         else:
-            sample_size = row["trade_count"]
+            sample_size = 0
             mean = row["expectancy_pips"]
-            standard_error = row["standard_error_pips"]
-            method = "trade_level_iid_fallback"
+            standard_error = float("inf")
+            method = "independence_groups_required"
+        lower_bound = mean - z * standard_error if isfinite(standard_error) else None
         uncertainty[f'{row["strategy"]}|{row["regime"]}'] = {
             "sample_size": sample_size, "method": method,
             "standard_error": round(standard_error, 6)
             if isfinite(standard_error) else None,
+            "lower_bound_pips": round(lower_bound, 6)
+            if lower_bound is not None else None,
         }
-        if sample_size < min_trades or not isfinite(standard_error):
+        if sample_size < min_trades or lower_bound is None:
             continue
-        lower_bound = mean - z * standard_error
-        if lower_bound > 0:
+        if lower_bound > edge:
             by_regime.setdefault(row["regime"], []).append((lower_bound, row["strategy"]))
     selected = {
         regime: max(options, key=lambda item: (item[0], item[1]))[1]
         for regime, options in by_regime.items()
     }
     return {
-        "selector_version": "regime-tournament-0.2",
+        "selector_version": "regime-tournament-0.3",
         "strategy_by_regime": selected,
         "untrained_regimes": sorted({str(row["regime"]) for row in trades} - set(selected)),
         "uncertainty": uncertainty,
         "min_trades": min_trades,
         "confidence_z": z,
+        "min_edge_pips": edge,
+        "policy": "independent_clusters_99pct_lower_bound_above_1.5_pips",
         "research_only": True,
         "orders_submitted": False,
     }
-
 
 def walk_forward_folds(total_bars, *, min_train_bars, validation_bars, step_bars=None, embargo_bars=4):
     """Return chronological expanding-window folds with a purge/embargo gap."""
