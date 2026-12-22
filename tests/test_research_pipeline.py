@@ -86,3 +86,36 @@ def test_runner_clusters_correlated_pairs_in_the_same_utc_block(monkeypatch):
     )
     assert result["trade_count"] == 2
     assert result["trades"][0]["independence_group"] == result["trades"][1]["independence_group"]
+
+
+def test_runner_reports_spread_stress_and_marks_missing_costs(monkeypatch):
+    import research_pipeline
+
+    candles = [
+        {"timestamp": 60 * i, "open": 1.1, "high": 1.101,
+         "low": 1.099, "close": 1.1, "complete": True}
+        for i in range(70)
+    ]
+    monkeypatch.setattr(
+        research_pipeline, "generate_research_candidates",
+        lambda *args, **kwargs: {
+            "candidate_count": 1,
+            "candidates": [{
+                "strategy": "test", "regime": "TREND", "direction": "BUY",
+                "entry_index": 50, "entry_bar_index": 50,
+                "entry_price": 1.1, "stop_price": 1.09,
+                "target_price": 1.12, "max_holding_bars": 16,
+                "costs_pips": 1.0, "entry_timestamp": 3000,
+                "signal_timestamp": 2940, "strategy_version": "test-1",
+            }],
+        },
+    )
+    result = run_research_tournament(
+        {"history": {"EURUSD": {"timeframe": "M1", "segments": [candles]}}},
+        pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 1.0},
+    )
+    trade = result["trades"][0]
+    assert trade["stress_net_pips_1_5x_spread"] == -1.5
+    assert trade["stress_net_pips_2x_spread"] == -2.0
+    assert result["cost_model"]["commission_included"] is False
+    assert result["cost_model"]["production_eligible"] is False

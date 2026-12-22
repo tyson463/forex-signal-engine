@@ -18,6 +18,9 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         raise ValueError("history_result must contain a history mapping")
     if not isinstance(pip_sizes, dict) or not isinstance(spreads_pips, dict):
         raise ValueError("pip_sizes and spreads_pips must be mappings")
+    if (isinstance(max_holding_bars, bool) or not isinstance(max_holding_bars, int)
+            or max_holding_bars < 1):
+        raise ValueError("max_holding_bars must be a positive integer")
 
     all_trades = []
     symbol_reports = {}
@@ -65,6 +68,12 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                 entry_ts = int(candidate["entry_timestamp"])
                 exit_ts = int(candles[trade["exit_index"]]["timestamp"])
                 cluster_seconds = max(3600, max_holding_bars * PERIOD_SECONDS[period])
+                spread_cost = float(candidate["costs_pips"])
+                trade["stress_net_pips_1_5x_spread"] = round(
+                    float(trade["gross_pips"]) - 1.5 * spread_cost, 6)
+                trade["stress_net_pips_2x_spread"] = round(
+                    float(trade["gross_pips"]) - 2.0 * spread_cost, 6)
+                trade["cost_model"] = "fixed_spread_only_proxy"
                 trade.update({
                     "symbol": symbol, "timeframe": period,
                     "strategy_version": candidate["strategy_version"],
@@ -88,9 +97,27 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             "research_only": True, "orders_submitted": False,
         }
 
+    stress_1_5x = [
+        {**trade, "net_pips": trade["stress_net_pips_1_5x_spread"]}
+        for trade in all_trades
+    ]
+    stress_2x = [
+        {**trade, "net_pips": trade["stress_net_pips_2x_spread"]}
+        for trade in all_trades
+    ]
     return {
         "symbols": symbol_reports, "trade_count": len(all_trades),
         "trades": all_trades, "tournament": evaluate_tournament(all_trades),
+        "cost_sensitivity": {
+            "baseline": evaluate_tournament(all_trades),
+            "spread_1_5x": evaluate_tournament(stress_1_5x),
+            "spread_2x": evaluate_tournament(stress_2x),
+        },
+        "cost_model": {
+            "type": "fixed_spread_only_proxy",
+            "commission_included": False, "slippage_included": False,
+            "swap_included": False, "production_eligible": False,
+        },
         "totals": totals, "research_only": True,
         "execution_enabled": False, "orders_submitted": False,
     }
