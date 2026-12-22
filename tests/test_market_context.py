@@ -59,3 +59,41 @@ def test_incomplete_or_non_chronological_data_is_rejected():
 def test_invalid_threshold_parameters_are_rejected():
     with pytest.raises(ValueError, match="volatility_lookback"):
         assess_market_context(_candles(), volatility_lookback=5)
+
+def _monotonic(count=110, *, rising=True):
+    rows = []
+    price = 1.1000
+    step = 0.0002 if rising else -0.0002
+    for index in range(count):
+        close = price + step
+        rows.append({
+            "timestamp": 1_800_000_000 + index * 60,
+            "open": price,
+            "high": max(price, close) + 0.0001,
+            "low": min(price, close) - 0.0001,
+            "close": close,
+            "complete": True,
+        })
+        price = close
+    return rows
+
+
+def test_identifies_same_direction_higher_timeframe_alignment():
+    result = assess_market_context(
+        _monotonic(rising=True),
+        higher_timeframe_candles=_monotonic(70, rising=True),
+    )
+    assert result["trend"]["state"] == "TRENDING"
+    assert result["trend"]["direction"] == "UP"
+    assert result["higher_timeframe"]["direction"] == "UP"
+    assert result["timeframe_alignment"] == "ALIGNED"
+
+
+def test_identifies_opposed_higher_timeframe_direction():
+    result = assess_market_context(
+        _monotonic(rising=True),
+        higher_timeframe_candles=_monotonic(70, rising=False),
+    )
+    assert result["trend"]["direction"] == "UP"
+    assert result["higher_timeframe"]["direction"] == "DOWN"
+    assert result["timeframe_alignment"] == "OPPOSED"
