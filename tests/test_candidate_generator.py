@@ -270,3 +270,32 @@ def test_three_bar_momentum_emits_buy_after_ordered_impulses():
         and c["signal_index"] == 60
         for c in result["candidates"]
     )
+
+
+
+def test_rsi_divergence_uses_full_causal_history_at_confirmed_pivots(monkeypatch):
+    import candidate_generator
+
+    data = candles(90)
+    # Two confirmed local lows in the final 25-bar pivot window. Their
+    # positions are early in that window, where a truncated RSI input would
+    # contain fewer than 14 changes.
+    for index in (68, 73):
+        base = data[index]["low"]
+        data[index]["low"] = base - 0.00020
+    observed_lengths = []
+    original_rsi = candidate_generator._rsi
+
+    def recording_rsi(closes, period=14):
+        observed_lengths.append(len(closes))
+        return original_rsi(closes, period)
+
+    monkeypatch.setattr(candidate_generator, "_rsi", recording_rsi)
+    candidate_generator.generate_research_candidates(
+        data, symbol="EURUSD", timeframe_seconds=60,
+        pip_size=0.0001, spread_pips=0.5,
+    )
+    # The initial RSI and both pivot RSI values must have sufficient
+    # pre-pivot history; none may be calculated from a short window prefix.
+    assert len(observed_lengths) >= 3
+    assert min(observed_lengths) >= 60
