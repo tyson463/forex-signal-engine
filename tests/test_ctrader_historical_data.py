@@ -112,7 +112,7 @@ def test_tick_page_response_is_account_scoped_and_decodes_ticks():
         hasMore=True,
         tickData=[
             SimpleNamespace(timestamp=1_800_000_000_100, tick=110020),
-            SimpleNamespace(timestamp=-100, tick=-10),
+            SimpleNamespace(timestamp=-100, tick=110010),
         ],
     )
     page = _decode_demo_tick_page_response(response, account_id=123, digits=5)
