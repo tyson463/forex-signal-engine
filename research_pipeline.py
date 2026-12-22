@@ -75,7 +75,6 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                     continue
                 entry_ts = int(candidate["entry_timestamp"])
                 exit_ts = int(candles[trade["exit_index"]]["timestamp"]) + PERIOD_SECONDS[period]
-                cluster_seconds = max(3600, max_holding_bars * PERIOD_SECONDS[period])
                 spread_cost = float(candidate["costs_pips"])
                 trade["stress_net_pips_1_5x_spread"] = round(
                     float(trade["gross_pips"]) - 1.5 * spread_cost, 6)
