@@ -1,0 +1,95 @@
+name: DEMO Research Tournament (read-only)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/research-tournament.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forex-research-tournament
+  cancel-in-progress: false
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Start and monitor read-only research tournament
+        env:
+          OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://forex-signal-engine-v2.onrender.com"
+          if [ -z "${OAUTH_START_KEY}" ]; then
+            echo "::error::Repository secret OAUTH_START_KEY is missing."
+            exit 1
+          fi
+
+          health="$(curl --silent --show-error --fail --max-time 20 "${base}/health")"
+          echo "${health}" | jq -e '
+            .status == "ok"
+            and .mode == "DEMO"
+            and .live_trading_enabled == false
+          ' >/dev/null
+          echo "Verified service health: DEMO mode; live trading disabled."
+
+          response="$(mktemp)"
+          code="$(curl --silent --show-error --max-time 30 \
+            --output "${response}" --write-out "%{http_code}" \
+            --request POST \
+            --header "X-Start-Key: ${OAUTH_START_KEY}" \
+            "${base}/research/tournament?timeframe=M15&pages=8")"
+          if [ "${code}" != "202" ]; then
+            echo "::error::Research job was not accepted (HTTP ${code})."
+            cat "${response}"
+            exit 1
+          fi
+
+          job_id="$(jq -er '.job_id' "${response}")"
+          jq '{job_id,status,timeframe,pages,symbols,research_only,execution_enabled,orders_submitted}' "${response}"
+          echo "Research job accepted. Monitoring persisted status; no broker orders are permitted."
+
+          for attempt in $(seq 1 150); do
+            sleep 60
+            status_file="$(mktemp)"
+            status_code="$(curl --silent --show-error --max-time 30 \
+              --output "${status_file}" --write-out "%{http_code}" \
+              --header "X-Start-Key: ${OAUTH_START_KEY}" \
+              "${base}/research/tournament/${job_id}")"
+            if [ "${status_code}" != "200" ]; then
+              echo "::warning::Status poll ${attempt} returned HTTP ${status_code}; retrying."
+              continue
+            fi
+            state="$(jq -r '.status' "${status_file}")"
+            echo "Research job state: ${state} (poll ${attempt}/150)"
+            if [ "${state}" = "completed" ]; then
+              jq -e '.research_only == true and .orders_submitted == false' "${status_file}" >/dev/null
+              jq '{
+                job_id,status,timeframe,pages,research_only,orders_submitted,
+                tournament: {
+                  trade_count: .result.tournament.trade_count,
+                  totals: .result.tournament.totals,
+                  directional_tournament: .result.tournament.directional_tournament,
+                  cost_sensitivity: .result.tournament.cost_sensitivity,
+                  supervised_dataset_summary: .result.tournament.supervised_dataset_summary,
+                  supervised_model_evaluation: .result.tournament.supervised_model_evaluation
+                },
+                history_coverage: .result.history_coverage,
+                cost_warning: .result.cost_warning
+              }' "${status_file}"
+              exit 0
+            fi
+            if [ "${state}" = "failed" ]; then
+              jq '{job_id,status,error_code,research_only,orders_submitted}' "${status_file}"
+              exit 1
+            fi
+          done
+
+          echo "::error::Research job did not reach a terminal state within 150 minutes."
+          exit 1
