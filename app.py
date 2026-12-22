@@ -1449,7 +1449,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             key: tournament[key] for key in (
                 "symbols", "trade_count", "tournament",
                 "directional_tournament", "cost_sensitivity",
-                "directional_cost_sensitivity", "cost_model", "totals",
+                "directional_cost_sensitivity", "cost_model", "totals", "supervised_dataset_summary",
             )
         }
         summary = _research_json_safe({
