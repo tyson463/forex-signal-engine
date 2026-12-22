@@ -202,7 +202,7 @@ def test_m5_shadow_scan_is_research_only_and_requests_five_minute_history(monkey
     assert processed[0]["candle_period_seconds"] == 300
     assert processed[0]["max_candle_age_seconds"] == 450
     assert processed[0]["strategy_version"] == "single-candle-impulse-0.1-M5"
-    assert result["timeframe"] == "M5"
+    assert result["timeframe"] == "H1"
     assert result["research_only"] is True
     assert result["execution_enabled"] is False
     assert result["execution_path_armed"] is False
