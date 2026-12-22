@@ -1,0 +1,68 @@
+from research_spread_costs import collect_empirical_spread_costs
+
+
+def _history_item():
+    return {
+        "symbol_id": 12, "digits": 5,
+        "candles": [{"timestamp": 1_800_000_000}, {"timestamp": 1_800_000_900}],
+    }
+
+
+def test_spread_costs_use_verified_historical_p90_and_preserve_session_profile():
+    calls = []
+    def fetcher(**kwargs):
+        calls.append(kwargs)
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "bid_count": 700, "ask_count": 710, "page_count": 3,
+            "spread_distribution": {
+                "overall": {"sample_count": 650, "p50": 0.8, "p90": 1.4, "p95": 1.8},
+                "by_utc_hour": {"7": {"sample_count": 80, "p90": 1.0}},
+            },
+        }
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+    )
+    assert result["spreads_pips"] == {"EURUSD": 1.4}
+    assert result["reports"]["EURUSD"]["paired_quote_count"] == 650
+    assert result["reports"]["EURUSD"]["by_utc_hour"]["7"]["p90"] == 1.0
+    assert calls[0]["symbol_id"] == 12
+    assert calls[0]["digits"] == 5
+
+
+def test_spread_costs_reject_incomplete_or_under_sampled_history_without_fallback():
+    def incomplete(**kwargs):
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": False,
+            "spread_distribution": {"overall": {"sample_count": 900, "p90": 0.8}},
+        }
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=incomplete,
+    )
+    assert result["spreads_pips"] == {}
+    assert result["errors"]["EURUSD"].startswith("historical_quote_response")
+
+
+def test_spread_costs_require_minimum_paired_quotes():
+    def under_sampled(**kwargs):
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {"overall": {"sample_count": 499, "p90": 0.8}},
+        }
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=under_sampled,
+    )
+    assert result["spreads_pips"] == {}
+    assert result["errors"]["EURUSD"] == "insufficient_paired_historical_quotes_for_cost_estimate"

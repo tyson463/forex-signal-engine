@@ -1,0 +1,113 @@
+"""Research-only conversion of observed historical BID/ASK ticks into cost inputs."""
+from __future__ import annotations
+
+from math import isfinite
+
+from ctrader_historical_data import fetch_demo_historical_quote_history
+
+
+MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
+MAX_SPREAD_HISTORY_DAYS = 31
+
+
+def collect_empirical_spread_costs(
+    history_result, *, client_id, client_secret, access_token, account_id,
+    pip_sizes, authorized_accounts=None, fetch_history=None,
+    minimum_paired_quotes=MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE,
+):
+    """Use per-symbol historical spread p90; never fall back to a live snapshot.
+
+    The quote history overlaps the candle sample's most recent period. A symbol
+    is cost-eligible only when it has enough aligned, non-crossed historical
+    BID/ASK observations. The p90 is a conservative fixed proxy for this
+    research run; commissions, slippage and swap remain excluded.
+    """
+    if not isinstance(history_result, dict) or not isinstance(history_result.get("history"), dict):
+        raise ValueError("history_result must contain a history mapping")
+    if not isinstance(pip_sizes, dict):
+        raise ValueError("pip_sizes must be a mapping")
+    if (isinstance(minimum_paired_quotes, bool)
+            or not isinstance(minimum_paired_quotes, int)
+            or minimum_paired_quotes < 1):
+        raise ValueError("minimum_paired_quotes must be a positive integer")
+
+    fetcher = fetch_history or fetch_demo_historical_quote_history
+    costs, reports, errors = {}, {}, {}
+    for symbol, item in sorted(history_result["history"].items()):
+        if not isinstance(item, dict):
+            errors[symbol] = "invalid_candle_history_record"
+            continue
+        candles = item.get("candles")
+        symbol_id, digits = item.get("symbol_id"), item.get("digits")
+        pip_size = pip_sizes.get(symbol)
+        if (not isinstance(candles, list) or not candles
+                or isinstance(symbol_id, bool) or not isinstance(symbol_id, int) or symbol_id <= 0
+                or isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10
+                or isinstance(pip_size, bool) or not isinstance(pip_size, (int, float))
+                or not isfinite(float(pip_size)) or pip_size <= 0):
+            errors[symbol] = "missing_verified_symbol_metadata_or_candles"
+            continue
+        timestamps = []
+        for candle in candles:
+            timestamp = candle.get("timestamp") if isinstance(candle, dict) else None
+            if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
+                continue
+            timestamps.append(timestamp * 1000)
+        if not timestamps:
+            errors[symbol] = "no_valid_candle_timestamps"
+            continue
+        end_ms = max(timestamps)
+        start_ms = max(min(timestamps), end_ms - MAX_SPREAD_HISTORY_DAYS * 24 * 60 * 60 * 1000)
+        if end_ms <= start_ms:
+            errors[symbol] = "insufficient_candle_time_span"
+            continue
+        try:
+            result = fetcher(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                symbol_id=symbol_id, digits=digits, pip_size=float(pip_size),
+                from_timestamp_ms=start_ms, to_timestamp_ms=end_ms,
+                authorized_accounts=authorized_accounts,
+            )
+        except Exception as exc:
+            errors[symbol] = f"{type(exc).__name__}:{str(exc)[:140]}"
+            continue
+        if (not isinstance(result, dict) or result.get("mode") != "DEMO"
+                or result.get("account_id") != account_id
+                or result.get("read_only") is not True
+                or result.get("orders_submitted") is not False
+                or result.get("complete") is not True):
+            errors[symbol] = "historical_quote_response_not_verified_complete_demo_read_only"
+            continue
+        distribution = result.get("spread_distribution")
+        overall = distribution.get("overall", {}) if isinstance(distribution, dict) else {}
+        sample_count = overall.get("sample_count")
+        p90 = overall.get("p90")
+        if (isinstance(sample_count, bool) or not isinstance(sample_count, int)
+                or sample_count < minimum_paired_quotes
+                or isinstance(p90, bool) or not isinstance(p90, (int, float))
+                or not isfinite(float(p90)) or p90 <= 0):
+            errors[symbol] = "insufficient_paired_historical_quotes_for_cost_estimate"
+            continue
+        costs[symbol] = float(p90)
+        reports[symbol] = {
+            "spread_cost_pips_p50": overall.get("p50"),
+            "spread_cost_pips_p90": float(p90),
+            "spread_cost_pips_p95": overall.get("p95"),
+            "paired_quote_count": sample_count,
+            "bid_count": result.get("bid_count"),
+            "ask_count": result.get("ask_count"),
+            "page_count": result.get("page_count"),
+            "by_utc_hour": distribution.get("by_utc_hour", {}),
+            "source": "historical_demo_bid_ask_ticks",
+            "cost_method": "per_symbol_empirical_p90_spread_proxy",
+        }
+    return {
+        "spreads_pips": costs,
+        "reports": reports,
+        "errors": errors,
+        "minimum_paired_quotes": minimum_paired_quotes,
+        "source": "historical_demo_bid_ask_ticks",
+        "research_only": True,
+        "orders_submitted": False,
+    }
