@@ -147,7 +147,7 @@ def _metrics(rows, probabilities):
             (sensitivity + specificity) / 2
             if sensitivity is not None and specificity is not None else None
         ),
-        "weighted_mean_net_r": mean_net_r,
+        "observed_sample_mean_net_r": mean_net_r,
     }
 
 
@@ -207,6 +207,15 @@ def evaluate_supervised_walk_forward(
         model = fit_weighted_logistic(train)
         predictions = [predict_probability(model, row["features"]) for row in validation]
         metrics = _metrics(validation, predictions)
+        directional_metrics = {}
+        for direction in ("BUY", "SELL"):
+            selected = [
+                (row, probability) for row, probability in zip(validation, predictions)
+                if row["features"]["candidate_direction"] == direction
+            ]
+            directional_metrics[direction] = _metrics(
+                [item[0] for item in selected], [item[1] for item in selected]
+            )
         prevalence = sum(
             float(row.get("cluster_sample_weight", 1.0)) * int(row["target"])
             for row in train
