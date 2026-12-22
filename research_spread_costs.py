@@ -92,14 +92,23 @@ def collect_empirical_spread_costs(
         sample_count = overall.get("sample_count")
         p90 = overall.get("p90")
         if (isinstance(sample_count, bool) or not isinstance(sample_count, int)
-                or sample_count < minimum_paired_quotes
-                or isinstance(p90, bool) or not isinstance(p90, (int, float))
-                or not isfinite(float(p90)) or p90 <= 0):
+                or sample_count < minimum_paired_quotes):
             errors[symbol] = (
                 f"insufficient_paired_historical_quotes_for_cost_estimate:"
                 f"{sample_count}/{minimum_paired_quotes};"
                 f"bids={result.get('bid_count')};asks={result.get('ask_count')};"
                 f"pages={result.get('page_count')}"
+            )
+            continue
+        if (isinstance(p90, bool) or not isinstance(p90, (int, float))
+                or not isfinite(float(p90))):
+            errors[symbol] = f"invalid_empirical_spread_cost_p90:{p90}"
+            continue
+        if p90 <= 0:
+            errors[symbol] = (
+                f"nonpositive_empirical_spread_cost_p90:{p90};"
+                f"samples={sample_count};bids={result.get('bid_count')};"
+                f"asks={result.get('ask_count')};pages={result.get('page_count')}"
             )
             continue
         costs[symbol] = float(p90)
