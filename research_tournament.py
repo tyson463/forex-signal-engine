@@ -202,16 +202,22 @@ def evaluate_directional_tournament(trades):
         if not isinstance(group, str) or not group.strip():
             # Missing provenance is one unknown cluster, never independent rows.
             group = "UNCLUSTERED"
+        raw_time = trade.get("entry_timestamp", trade.get("entry_index", index))
+        timestamp = _finite(raw_time, "entry timestamp")
         key = (str(trade["strategy"]), str(trade["regime"]), direction, group)
-        grouped.setdefault(key, []).append(value)
+        grouped.setdefault(key, []).append((value, timestamp))
 
     buckets = {}
-    for (strategy, regime, direction, group), values in grouped.items():
+    for (strategy, regime, direction, group), observations in grouped.items():
+        cluster_value = sum(value for value, _ in observations) / len(observations)
+        cluster_time = min(timestamp for _, timestamp in observations)
         buckets.setdefault((strategy, regime, direction), []).append(
-            sum(values) / len(values)
+            (cluster_time, cluster_value)
         )
     rows = []
-    for (strategy, regime, direction), values in sorted(buckets.items()):
+    for (strategy, regime, direction), observations in sorted(buckets.items()):
+        # Drawdown is path-dependent, so evaluate cluster outcomes chronologically.
+        values = [value for _, value in sorted(observations)]
         metric_rows = [{"net_pips": value} for value in values]
         metrics = _metrics(metric_rows)
         rows.append({
