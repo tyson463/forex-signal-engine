@@ -9,10 +9,11 @@ import os
 import threading
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
+from uuid import uuid4
 
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code, refresh_access_token
@@ -39,7 +40,7 @@ from order_ledger import (
 from ctrader_session import build_demo_market_order_request
 from ctrader_expected_margin import candidate_margin_volumes, select_margin_compatible_volume, fetch_demo_expected_margin
 from ctrader_auth import select_demo_account
-from config import EXECUTION_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
+from config import EXECUTION_SYMBOLS, MAJOR_PAIRS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
 from mtf_fallback_policy import select_mtf_fallback_symbol, should_run_mtf_fallback
 from m1_shadow_scanner import run_m1_shadow_scan
 from shadow_scan_schedule import due_research_timeframes
@@ -51,6 +52,8 @@ from profit_exit_manager import (
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
+from research_history import fetch_demo_research_history
+from research_pipeline import run_research_tournament
 
 logger = logging.getLogger(__name__)
 _M1_BACKGROUND_LOCK = threading.Lock()
@@ -109,6 +112,18 @@ def _init_schema() -> None:
                 token_type TEXT NOT NULL,
                 expires_at TIMESTAMPTZ NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_tournament_jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                pages INTEGER NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                result_json JSONB,
+                error_code TEXT
             )
         """)
         conn.execute("""
@@ -1317,6 +1332,215 @@ def ctrader_demo_historical_candles(
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Read-only cTrader DEMO historical-candle retrieval failed.") from exc
+
+
+
+
+
+def _research_json_safe(value):
+    """Convert non-finite metrics to JSON null before persisting research output."""
+    if isinstance(value, dict):
+        return {str(key): _research_json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_research_json_safe(item) for item in value]
+    if isinstance(value, float) and not __import__("math").isfinite(value):
+        return None
+    return value
+
+
+def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> None:
+    """Background, read-only DEMO history collection and strategy simulation."""
+    try:
+        if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
+                or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
+            raise RuntimeError("research_requires_demo_only_configuration")
+        with _connect() as conn:
+            conn.execute(
+                "UPDATE research_tournament_jobs SET status='running', updated_at=NOW() WHERE job_id=%s",
+                (job_id,),
+            )
+            row = conn.execute("""
+                SELECT access_token_enc, refresh_token_enc, expires_at
+                FROM ctrader_credentials WHERE id=1
+            """).fetchone()
+        if not row:
+            raise RuntimeError("ctrader_credentials_missing")
+        access_enc, refresh_enc, expires_at = row
+        cipher = _cipher()
+        access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
+        refresh_token = cipher.decrypt(refresh_enc.encode("ascii")).decode("utf-8")
+        expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        client_id = _required("CTRADER_CLIENT_ID")
+        client_secret = _required("CTRADER_CLIENT_SECRET")
+        if expiry <= datetime.now(timezone.utc) + timedelta(minutes=5):
+            tokens = refresh_access_token(
+                client_id=client_id, client_secret=client_secret,
+                refresh_token=refresh_token,
+            )
+            access_token, refresh_token = tokens.access_token, tokens.refresh_token
+            expiry = datetime.now(timezone.utc) + timedelta(seconds=tokens.expires_in)
+            with _connect() as conn:
+                conn.execute("""
+                    UPDATE ctrader_credentials
+                    SET access_token_enc=%s, refresh_token_enc=%s, token_type=%s,
+                        expires_at=%s, updated_at=NOW() WHERE id=1
+                """, (
+                    cipher.encrypt(access_token.encode()).decode(),
+                    cipher.encrypt(refresh_token.encode()).decode(),
+                    tokens.token_type, expiry,
+                ))
+        accounts = discover_authorized_accounts(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, timeout=25,
+        ).get("accounts", [])
+        demo_accounts = [
+            account for account in accounts
+            if account.get("isLive") is False
+            and account.get("classification_confirmed") is True
+            and isinstance(account.get("ctidTraderAccountId"), int)
+        ]
+        if len(demo_accounts) != 1:
+            raise RuntimeError("exactly_one_classified_demo_account_required")
+        account_id = int(demo_accounts[0]["ctidTraderAccountId"])
+        history = fetch_demo_research_history(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            symbols=list(MAJOR_PAIRS), period=timeframe,
+            count=500, pages=pages, timeout=25,
+            authorized_accounts=accounts,
+        )
+        quotes = fetch_demo_spot_prices(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            symbols=list(MAJOR_PAIRS), timeout=25,
+            authorized_accounts=accounts,
+        )
+        quote_by_symbol = {
+            row["symbol"]: row for row in quotes.get("prices", [])
+            if row.get("status") == "available"
+            and isinstance(row.get("spread"), (int, float))
+            and row.get("spread") > 0
+        }
+        pip_sizes = {
+            symbol: (0.01 if symbol.endswith("JPY") else 0.0001)
+            for symbol in MAJOR_PAIRS
+        }
+        spreads_pips = {
+            symbol: float(quote_by_symbol[symbol]["spread"]) / pip_sizes[symbol]
+            for symbol in MAJOR_PAIRS if symbol in quote_by_symbol
+        }
+        usable_history = {
+            symbol: item for symbol, item in history["history"].items()
+            if symbol in spreads_pips
+        }
+        if not usable_history:
+            raise RuntimeError("no_symbols_with_both_history_and_fresh_quotes")
+        tournament = run_research_tournament(
+            {"history": usable_history},
+            pip_sizes=pip_sizes, spreads_pips=spreads_pips,
+        )
+        coverage = {
+            symbol: {
+                "candle_count": item["candle_count"],
+                "pages_fetched": item["pages_fetched"],
+                "segment_lengths": item["segment_lengths"],
+                "gap_count": item["gap_count"],
+                "contiguous": item["contiguous"],
+                "errors": item["errors"],
+                "quote_spread_pips": round(spreads_pips[symbol], 4)
+                    if symbol in spreads_pips else None,
+            }
+            for symbol, item in history["history"].items()
+        }
+        summary = _research_json_safe({
+            "timeframe": timeframe, "pages_requested": pages,
+            "history_coverage": coverage,
+            "quote_snapshot_at": quotes.get("retrieved_at"),
+            "quote_snapshot_complete": quotes.get("complete"),
+            "tournament": tournament,
+            "cost_warning": (
+                "Historical outcomes use one current DEMO spread snapshot per pair "
+                "as a fixed proxy; historical variable spreads, commission, slippage "
+                "and swap are not available in this run. Research only."
+            ),
+            "research_only": True, "execution_enabled": False,
+            "orders_submitted": False,
+        })
+        with _connect() as conn:
+            conn.execute("""
+                UPDATE research_tournament_jobs
+                SET status='completed', result_json=%s, error_code=NULL, updated_at=NOW()
+                WHERE job_id=%s
+            """, (json.dumps(summary, allow_nan=False), job_id))
+    except Exception as exc:
+        logger.exception("Research tournament job failed; job_id=%s", job_id)
+        error_code = type(exc).__name__[:80]
+        try:
+            with _connect() as conn:
+                conn.execute("""
+                    UPDATE research_tournament_jobs
+                    SET status='failed', error_code=%s, updated_at=NOW()
+                    WHERE job_id=%s
+                """, (error_code, job_id))
+        except Exception:
+            logger.exception("Could not persist research job failure; job_id=%s", job_id)
+
+
+@app.post("/research/tournament", status_code=202)
+def start_research_tournament(
+    background_tasks: BackgroundTasks,
+    timeframe: str = Query(default="M15", pattern="^(M15|H1)$"),
+    pages: int = Query(default=8, ge=1, le=8),
+    x_start_key: str | None = Header(default=None),
+):
+    """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
+    _require_start_key(x_start_key)
+    if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
+            or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
+        raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
+    job_id = uuid4().hex
+    with _connect() as conn:
+        active = conn.execute("""
+            SELECT job_id FROM research_tournament_jobs
+            WHERE status IN ('queued','running')
+            ORDER BY created_at DESC LIMIT 1
+        """).fetchone()
+        if active:
+            raise HTTPException(status_code=409, detail="A research tournament is already running.")
+        conn.execute("""
+            INSERT INTO research_tournament_jobs (job_id,status,timeframe,pages)
+            VALUES (%s,'queued',%s,%s)
+        """, (job_id, timeframe, pages))
+    background_tasks.add_task(_run_research_tournament_job, job_id, timeframe, pages)
+    return {
+        "job_id": job_id, "status": "queued", "timeframe": timeframe,
+        "pages": pages, "symbols": list(MAJOR_PAIRS),
+        "research_only": True, "execution_enabled": False,
+        "orders_submitted": False,
+    }
+
+
+@app.get("/research/tournament/{job_id}")
+def get_research_tournament_job(
+    job_id: str, x_start_key: str | None = Header(default=None),
+):
+    """Read the persisted summary of a read-only DEMO research run."""
+    _require_start_key(x_start_key)
+    with _connect() as conn:
+        row = conn.execute("""
+            SELECT status,timeframe,pages,created_at,updated_at,result_json,error_code
+            FROM research_tournament_jobs WHERE job_id=%s
+        """, (job_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Research job was not found.")
+    status,timeframe,pages,created_at,updated_at,result_json,error_code = row
+    return {
+        "job_id": job_id, "status": status, "timeframe": timeframe,
+        "pages": pages, "created_at": created_at.isoformat(),
+        "updated_at": updated_at.isoformat(),
+        "result": result_json, "error_code": error_code,
+        "research_only": True, "orders_submitted": False,
+    }
 
 
 @app.get("/oauth/start")
