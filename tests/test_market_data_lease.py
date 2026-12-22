@@ -76,3 +76,19 @@ def test_m1_lease_acquisition_yields_atomically_when_research_is_queued(monkeypa
     assert "research_tournament_jobs" in sql
     assert "status='queued'" in sql
     assert params[0] == app.MARKET_DATA_SCAN_LOCK_KEY
+
+
+def test_market_data_lease_assertion_yields_when_research_is_queued(monkeypatch):
+    connection = _Connection(responses=[(True,)])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+    lost_event = app.threading.Event()
+
+    try:
+        app._assert_market_data_lease(lost_event, "m1_scanner")
+    except RuntimeError as exc:
+        assert str(exc) == "m1_scanner_market_data_lease_lost"
+    else:
+        raise AssertionError("M1 worker must yield at a safe checkpoint")
+    assert lost_event.is_set()
+    assert "research_tournament_jobs" in connection.calls[0][0]
+    assert "status='queued'" in connection.calls[0][0]
