@@ -142,6 +142,71 @@ def pair_bid_ask_ticks(bid_ticks, ask_ticks, *, digits: int,
     return [unique[ts] for ts in sorted(unique)]
 
 
+def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_quote_age_ms: int = 1000):
+    """Compute aligned spread percentiles from timestamp->price maps without materializing tick rows."""
+    from datetime import datetime, timezone
+    from math import ceil, isfinite
+
+    if not isinstance(bid_prices, dict) or not isinstance(ask_prices, dict):
+        raise ValueError("BID and ASK prices must be timestamp mappings")
+    if (isinstance(pip_size, bool) or not isinstance(pip_size, (int, float))
+            or not isfinite(float(pip_size)) or pip_size <= 0):
+        raise ValueError("A positive instrument pip size is required")
+    if (isinstance(max_quote_age_ms, bool) or not isinstance(max_quote_age_ms, int)
+            or not 0 <= max_quote_age_ms <= 60000):
+        raise ValueError("Quote alignment age must be between zero and 60000 milliseconds")
+
+    bid_times = sorted(bid_prices)
+    ask_times = sorted(ask_prices)
+    event_times = sorted(set(bid_times).union(ask_times))
+    bid_index = ask_index = 0
+    spreads = []
+    hourly = {}
+
+    for timestamp in event_times:
+        while bid_index + 1 < len(bid_times) and bid_times[bid_index + 1] <= timestamp:
+            bid_index += 1
+        while ask_index + 1 < len(ask_times) and ask_times[ask_index + 1] <= timestamp:
+            ask_index += 1
+        if bid_index >= len(bid_times) or ask_index >= len(ask_times):
+            continue
+        bid_ts, ask_ts = bid_times[bid_index], ask_times[ask_index]
+        bid, ask = float(bid_prices[bid_ts]), float(ask_prices[ask_ts])
+        bid_event, ask_event = timestamp in bid_prices, timestamp in ask_prices
+        aligned = ((bid_event and timestamp - ask_ts <= max_quote_age_ms)
+                   or (ask_event and timestamp - bid_ts <= max_quote_age_ms))
+        if not aligned or ask < bid:
+            continue
+        spread = (ask - bid) / float(pip_size)
+        if not isfinite(spread) or spread < 0:
+            continue
+        spreads.append(spread)
+        hour = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).hour
+        hourly.setdefault(hour, []).append(spread)
+
+    def stats(samples):
+        ordered = sorted(samples)
+        count = len(ordered)
+        if not count:
+            return {"sample_count": 0, "p50": None, "p90": None, "p95": None, "max": None}
+        def nearest_rank(percent):
+            return ordered[max(0, ceil(percent * count) - 1)]
+        return {
+            "sample_count": count,
+            "p50": round(nearest_rank(0.50), 6),
+            "p90": round(nearest_rank(0.90), 6),
+            "p95": round(nearest_rank(0.95), 6),
+            "max": round(ordered[-1], 6),
+        }
+
+    return {
+        "overall": stats(spreads),
+        "by_utc_hour": {str(hour): stats(samples) for hour, samples in sorted(hourly.items())},
+        "clock": "UTC",
+        "method": "nearest_rank_empirical",
+    }
+
+
 def summarize_spread_distribution(paired_ticks):
     """Summarize observed spread costs overall and by UTC hour (no interpolation)."""
     from datetime import datetime, timezone
