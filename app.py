@@ -89,6 +89,36 @@ def _required(name: str) -> str:
 def _connect():
     return psycopg.connect(_required("DATABASE_URL"), connect_timeout=10)
 
+
+def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: list[dict]) -> int:
+    """Bulk-insert research labels using a psycopg cursor within the caller's transaction."""
+    if not supervised_rows:
+        return 0
+    rows = (
+        (
+            job_id, index, sample["symbol"], sample["strategy"],
+            sample["regime"], sample["direction"],
+            sample["entry_timestamp"], sample["label_end_timestamp"],
+            sample["independence_group"],
+            json.dumps(sample["features"], allow_nan=False),
+            sample["target"], sample["net_pips"], sample["net_r"],
+            sample["cluster_sample_weight"],
+        )
+        for index, sample in enumerate(supervised_rows)
+    )
+    with conn.cursor() as cursor:
+        cursor.executemany("""
+            INSERT INTO research_supervised_samples (
+                job_id, sample_index, symbol, strategy, regime, direction,
+                entry_timestamp, label_end_timestamp, independence_group,
+                features_json, target, net_pips, net_r, cluster_sample_weight
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb,
+                %s, %s, %s, %s
+            )
+        """, rows)
+    return len(supervised_rows)
+
 MARKET_DATA_LEASE_SECONDS = 300
 MARKET_DATA_LEASE_HEARTBEAT_SECONDS = 30
 
@@ -1663,27 +1693,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         with _connect() as conn:
             conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
             if supervised_rows:
-                conn.executemany("""
-                    INSERT INTO research_supervised_samples (
-                        job_id, sample_index, symbol, strategy, regime, direction,
-                        entry_timestamp, label_end_timestamp, independence_group,
-                        features_json, target, net_pips, net_r, cluster_sample_weight
-                    ) VALUES (
-                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb,
-                        %s, %s, %s, %s
-                    )
-                """, (
-                    (
-                        job_id, index, sample["symbol"], sample["strategy"],
-                        sample["regime"], sample["direction"],
-                        sample["entry_timestamp"], sample["label_end_timestamp"],
-                        sample["independence_group"],
-                        json.dumps(sample["features"], allow_nan=False),
-                        sample["target"], sample["net_pips"], sample["net_r"],
-                        sample["cluster_sample_weight"],
-                    )
-                    for index, sample in enumerate(supervised_rows)
-                ))
+                _persist_research_supervised_samples(conn, job_id, supervised_rows)
             conn.execute("""
                 UPDATE research_tournament_jobs
                 SET status='completed', result_json=%s::jsonb, error_code=NULL, updated_at=NOW()
