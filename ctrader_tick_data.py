@@ -52,7 +52,7 @@ def build_tick_request(account_id: int, symbol_id: int, quote_type: str,
 
 
 def decode_tick_series(tick_data, *, digits: int):
-    """Decode newest-first cTrader delta timestamps into sorted UTC price ticks."""
+    """Accumulate newest-first signed timestamp and price deltas into sorted ticks."""
     if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10:
         raise ValueError("Broker price precision must be between zero and ten digits.")
     quantum = Decimal(1).scaleb(-digits)
@@ -74,7 +74,7 @@ def decode_tick_series(tick_data, *, digits: int):
             price = float((Decimal(price_units) / Decimal(100000)).quantize(quantum))
             if price > 0:
                 rows.append({"timestamp_ms": timestamp_ms, "price": price})
-    except (AttributeError, TypeError, OverflowError, InvalidOperation) as exc:
+    except (AttributeError, TypeError, ValueError, OverflowError, InvalidOperation) as exc:
         raise ValueError("cTrader returned malformed historical tick data.") from exc
     by_timestamp = {row["timestamp_ms"]: row["price"] for row in rows}
     return [{"timestamp_ms": ts, "price": by_timestamp[ts]} for ts in sorted(by_timestamp)]
