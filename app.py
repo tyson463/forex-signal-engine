@@ -1506,6 +1506,14 @@ def start_research_tournament(
         raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
     job_id = uuid4().hex
     with _connect() as conn:
+        # Serialize queue admission so simultaneous requests cannot start two
+        # long-running cTrader history collectors on the same account.
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (2026122201,))
+        conn.execute("""
+            DELETE FROM research_tournament_jobs
+            WHERE created_at < NOW() - INTERVAL '30 days'
+              AND status IN ('completed','failed')
+        """)
         conn.execute("""
             UPDATE research_tournament_jobs
             SET status='failed', error_code='worker_interrupted', updated_at=NOW()
