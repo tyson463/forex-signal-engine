@@ -181,3 +181,34 @@ def test_weighted_logistic_rejects_boolean_targets():
     rows[0]["target"] = True
     with pytest.raises(ValueError):
         fit_weighted_logistic(rows)
+
+    
+def test_probability_selection_reports_spread_stress_without_changing_selection():
+    from research_model import _probability_selection_report
+
+    rows = [
+        {"independence_group": "block-a", "net_r": 0.5,
+         "stress_net_r_1_5x_spread": 0.3, "stress_net_r_2x_spread": 0.1,
+         "features": {"candidate_direction": "BUY"}},
+        {"independence_group": "block-b", "net_r": -0.1,
+         "stress_net_r_1_5x_spread": -0.3, "stress_net_r_2x_spread": -0.5,
+         "features": {"candidate_direction": "SELL"}},
+    ]
+    report = _probability_selection_report(rows, [0.9, 0.8])
+    base = report["overall"][0]
+    stress_15 = report["cost_sensitivity"]["spread_1_5x"]["overall"][0]
+    stress_2 = report["cost_sensitivity"]["spread_2x"]["overall"][0]
+    assert base["selected_candidate_count"] == stress_15["selected_candidate_count"] == 2
+    assert stress_15["mean_net_r_per_selected_group"] == pytest.approx(0.0)
+    assert stress_2["mean_net_r_per_selected_group"] == pytest.approx(-0.2)
+    assert stress_2["return_data_available"] is True
+    assert report["orders_submitted"] is False
+
+
+def test_probability_selection_marks_missing_stress_data_unavailable():
+    from research_model import _probability_selection_report
+
+    rows = [{"independence_group": "block-a", "net_r": 0.2,
+             "features": {"candidate_direction": "BUY"}}]
+    report = _probability_selection_report(rows, [0.9])
+    assert report["cost_sensitivity"]["spread_1_5x"]["overall"][0]["return_data_available"] is False
