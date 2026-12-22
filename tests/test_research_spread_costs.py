@@ -71,3 +71,25 @@ def test_spread_costs_require_minimum_paired_quotes():
     )
     assert result["spreads_pips"] == {}
     assert result["errors"]["EURUSD"].startswith("insufficient_paired_historical_quotes_for_cost_estimate:499/500")
+
+
+
+def test_spread_costs_distinguish_zero_p90_from_insufficient_quote_count():
+    def zero_spread(**kwargs):
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "bid_count": 127899, "ask_count": 127913, "page_count": 60,
+            "spread_distribution": {
+                "overall": {"sample_count": 126739, "p50": 0.0, "p90": 0.0, "p95": 0.0},
+            },
+        }
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=zero_spread,
+    )
+    assert result["spreads_pips"] == {}
+    assert result["errors"]["EURUSD"].startswith("nonpositive_empirical_spread_cost_p90:0.0")
+    assert "samples=126739" in result["errors"]["EURUSD"]
