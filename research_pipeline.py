@@ -220,5 +220,6 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             "swap_included": False, "production_eligible": False,
         },
         "totals": totals, "supervised_dataset_summary": supervised_dataset_summary,
+        "supervised_dataset": supervised_dataset,
         "research_only": True, "execution_enabled": False, "orders_submitted": False,
     }
