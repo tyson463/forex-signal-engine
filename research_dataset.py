@@ -169,7 +169,7 @@ _CONTEXT_NUMERIC_FEATURES = (
 )
 
 
-def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0):
+def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0, min_abs_net_r=0.0):
     """Create leakage-controlled labels from simulated outcomes and causal context.
 
     Only an explicit allowlist of decision-time market_context fields becomes
@@ -184,6 +184,11 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0):
             or min_abs_net_pips < 0):
         raise ValueError("min_abs_net_pips must be finite and non-negative")
 
+    if (isinstance(min_abs_net_r, bool)
+            or not isinstance(min_abs_net_r, (int, float))
+            or not isfinite(float(min_abs_net_r)) or min_abs_net_r < 0):
+        raise ValueError("min_abs_net_r must be finite and non-negative")
+
     samples = []
     for index, trade in enumerate(trades):
         if not isinstance(trade, dict):
@@ -194,6 +199,13 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0):
             continue
         outcome = float(outcome)
         if abs(outcome) <= float(min_abs_net_pips):
+            continue
+        risk_pips = trade.get("risk_pips")
+        if (isinstance(risk_pips, bool) or not isinstance(risk_pips, (int, float))
+                or not isfinite(float(risk_pips)) or float(risk_pips) <= 0):
+            continue
+        net_r = outcome / float(risk_pips)
+        if abs(net_r) <= float(min_abs_net_r):
             continue
         context = trade.get("market_context")
         if not isinstance(context, dict):
@@ -226,20 +238,26 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0):
         group = trade.get("independence_group")
         if not isinstance(group, str) or not group:
             continue
+        label_end_timestamp = trade.get("exit_timestamp")
+        if (isinstance(label_end_timestamp, bool)
+                or not isinstance(label_end_timestamp, int)
+                or label_end_timestamp <= timestamp):
+            continue
         samples.append({
             "features": {
                 **features,
                 "candle_direction": candle_direction,
                 "candidate_direction": candidate_direction,
             },
-            "target": 1 if outcome > 0 else 0,
+            "target": 1 if net_r > 0 else 0,
             "net_pips": outcome,
+            "net_r": round(net_r, 8),
             "symbol": str(trade.get("symbol") or "UNKNOWN"),
             "strategy": str(trade.get("strategy") or "UNKNOWN"),
             "regime": str(trade.get("regime") or "UNKNOWN"),
             "direction": str(trade.get("direction") or "UNKNOWN"),
             "entry_timestamp": timestamp,
-            "label_end_timestamp": trade.get("exit_timestamp"),
+            "label_end_timestamp": label_end_timestamp,
             "independence_group": group,
         })
 
@@ -252,7 +270,7 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0):
         "feature_names": [
             *_CONTEXT_NUMERIC_FEATURES, "candle_direction", "candidate_direction"
         ],
-        "target_definition": "1=positive simulated net pips; 0=negative simulated net pips",
+        "target_definition": "1=positive net R; 0=negative net R; rows inside min_abs_net_r are excluded",
         "label_count": len(samples),
         "independent_group_count": len({item["independence_group"] for item in samples}),
         "rows": samples,
