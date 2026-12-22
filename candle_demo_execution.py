@@ -520,8 +520,8 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
                 # audit/learning metadata only; it never changes order decisions.
                 **candidate_audit,
                 "direction_assessment": (
-                    decision.get("direction_assessment")
-                    if isinstance(decision.get("direction_assessment"), dict) else None
+                    candidate.get("direction_assessment")
+                    if isinstance(candidate.get("direction_assessment"), dict) else None
                 ),
                 "candle_context": {
                     key: decision.get(key)
