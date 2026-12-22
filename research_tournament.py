@@ -130,6 +130,9 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
     }
     if "independence_group" in candidate:
         result["independence_group"] = str(candidate["independence_group"])
+    context = candidate.get("market_context")
+    if isinstance(context, dict):
+        result["market_context"] = dict(context)
     return result
 
 

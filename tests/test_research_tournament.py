@@ -238,3 +238,23 @@ def test_simulator_reports_favorable_and_adverse_excursion():
     assert trade["max_favorable_excursion_pips"] == pytest.approx(30.0)
     assert trade["max_adverse_excursion_pips"] == pytest.approx(0.0)
     assert trade["holding_bars"] == 1
+
+
+def test_simulator_preserves_causal_market_context_for_training_dataset():
+    bars = candles([
+        (1.1000, 1.1010, 1.0995, 1.1005),
+        (1.1005, 1.1030, 1.1000, 1.1020),
+    ])
+    context = {
+        "atr_fast_to_slow_ratio": 0.8,
+        "directional_efficiency_10bar": 0.72,
+        "utc_hour": 9,
+    }
+    trade = simulate_candidate({
+        "strategy": "breakout", "regime": "TREND", "direction": "BUY",
+        "entry_index": 0, "entry_price": 1.1000, "stop_price": 1.0990,
+        "target_price": 1.1020, "max_holding_bars": 3,
+        "market_context": context,
+    }, bars)
+    assert trade["market_context"] == context
+    assert trade["market_context"] is not context
