@@ -107,6 +107,12 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                 all_trades.append(trade)
                 totals["simulated"] += 1
 
+            # Cluster overlapping outcome intervals before per-segment walk-forward
+            # fitting. Otherwise repeated signals on the same market move can be
+            # counted as independent training evidence. Cross-symbol clustering is
+            # still applied globally below for the combined tournament.
+            segment_trades = assign_overlapping_market_groups(segment_trades)
+
             # Each contiguous segment is validated independently. Local candle
             # indices never leak across real market gaps or weekend boundaries.
             if len(candles) >= 200:
