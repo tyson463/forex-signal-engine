@@ -258,3 +258,38 @@ def test_simulator_preserves_causal_market_context_for_training_dataset():
     }, bars)
     assert trade["market_context"] == context
     assert trade["market_context"] is not context
+
+
+
+def test_walk_forward_validation_scores_correlated_pair_signals_as_one_cluster():
+    from research_tournament import evaluate_walk_forward
+
+    trades = []
+    for i in range(50):
+        trades.append({
+            "strategy": "trend", "regime": "TREND", "net_pips": 2.0,
+            "entry_index": i, "label_end_index": i + 1,
+            "independence_group": f"train-{i}",
+        })
+    trades.extend([
+        {
+            "strategy": "trend", "regime": "TREND", "net_pips": 4.0,
+            "entry_index": 65, "label_end_index": 66,
+            "independence_group": "same-market-block", "symbol": "EURUSD",
+        },
+        {
+            "strategy": "trend", "regime": "TREND", "net_pips": -2.0,
+            "entry_index": 65, "label_end_index": 66,
+            "independence_group": "same-market-block", "symbol": "GBPUSD",
+        },
+    ])
+    result = evaluate_walk_forward(
+        trades, total_bars=100, min_train_bars=60,
+        validation_bars=20, embargo_bars=4, min_trades=48,
+    )
+    fold = result["folds"][0]
+    assert fold["selected_trade_count"] == 2
+    assert fold["selected_independent_cluster_count"] == 1
+    assert fold["validation_metrics"]["trade_count"] == 1
+    assert fold["validation_metrics"]["net_pips"] == 1.0
+    assert fold["validation_metric_unit"] == "mean_net_pips_per_independence_cluster"
