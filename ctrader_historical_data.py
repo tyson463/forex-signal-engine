@@ -598,7 +598,7 @@ def fetch_demo_historical_quote_history(
     account_id: int, symbol_id: int, digits: int, pip_size: float,
     from_timestamp_ms: int, to_timestamp_ms: int,
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
-    max_pages_per_quote_window: int = 8, max_total_pages: int = 32,
+    max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
     max_quote_age_ms: int = 1000,
 ):
     """Fetch bounded historical BID+ASK pages over one authenticated DEMO connection.
@@ -658,7 +658,7 @@ def fetch_demo_historical_quote_history(
     sides = ("BID", "ASK")
     reactor = _get_reactor()
     result = Future()
-    overall_timeout = max(90.0, min(300.0, timeout * 4.0))
+    overall_timeout = max(180.0, min(600.0, timeout * 8.0))
 
     def start_connection():
         from ctrader_open_api import Client, Protobuf, TcpProtocol
