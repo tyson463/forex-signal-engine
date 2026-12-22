@@ -137,3 +137,32 @@ def test_tick_page_response_rejects_wrong_account_and_missing_pagination():
             SimpleNamespace(ctidTraderAccountId=123, hasMore=None, tickData=[]),
             account_id=123, digits=5,
         )
+
+
+def test_quote_history_rejects_unbounded_ranges_before_broker_access():
+    import pytest
+    from ctrader_auth import CTraderAuthError
+    from ctrader_historical_data import fetch_demo_historical_quote_history
+
+    with pytest.raises(CTraderAuthError, match="31 days"):
+        fetch_demo_historical_quote_history(
+            client_id="client", client_secret="secret", access_token="token",
+            account_id=123, symbol_id=10, digits=5, pip_size=0.0001,
+            from_timestamp_ms=1_700_000_000_000,
+            to_timestamp_ms=1_700_000_000_000 + 32 * 24 * 60 * 60 * 1000,
+        )
+
+
+def test_quote_history_rejects_unbounded_page_configuration_before_broker_access():
+    import pytest
+    from ctrader_auth import CTraderAuthError
+    from ctrader_historical_data import fetch_demo_historical_quote_history
+
+    with pytest.raises(CTraderAuthError, match="Total page limit"):
+        fetch_demo_historical_quote_history(
+            client_id="client", client_secret="secret", access_token="token",
+            account_id=123, symbol_id=10, digits=5, pip_size=0.0001,
+            from_timestamp_ms=1_700_000_000_000,
+            to_timestamp_ms=1_700_000_000_000 + 60_000,
+            max_total_pages=1000,
+        )
