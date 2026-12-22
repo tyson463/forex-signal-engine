@@ -1103,6 +1103,7 @@ def _run_m1_shadow_scan_job(
                 result, gate, unresolved_intents, enabled=mtf_fallback_enabled,
                 fallback_symbol=fallback_symbol,
             ):
+                _assert_market_data_lease(lease_lost, "m1_scanner")
                 logger.info(
                     "M1_WORKER_SCAN stage=mtf_fallback_start symbol=%s",
                     fallback_symbol,
