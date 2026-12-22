@@ -78,7 +78,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                     float(trade["gross_pips"]) - 1.5 * spread_cost, 6)
                 trade["stress_net_pips_2x_spread"] = round(
                     float(trade["gross_pips"]) - 2.0 * spread_cost, 6)
-                trade["cost_model"] = "fixed_spread_only_proxy"
+                trade["cost_model"] = "per_trade_spread_only_proxy"
                 trade.update({
                     "symbol": symbol, "timeframe": period,
                     "strategy_version": candidate["strategy_version"],
@@ -161,7 +161,9 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             "spread_2x": evaluate_tournament(stress_2x),
         },
         "cost_model": {
-            "type": "fixed_spread_only_proxy",
+            "type": "per_trade_spread_only_proxy",
+            "hourly_entry_profile_used": bool(spreads_pips_by_utc_hour),
+            "spread_estimator": "utc_hour_empirical_p90_with_overall_p90_fallback" if spreads_pips_by_utc_hour else "caller_supplied_per_symbol_spread",
             "commission_included": False, "slippage_included": False,
             "swap_included": False, "production_eligible": False,
         },

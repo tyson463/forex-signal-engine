@@ -177,3 +177,20 @@ def test_runner_passes_hourly_spread_profiles_into_candidate_generation(monkeypa
         spreads_pips_by_utc_hour={"EURUSD": profile},
     )
     assert captured["spread_pips_by_utc_hour"] == profile
+
+
+def test_runner_labels_entry_hour_spread_proxy_and_fallback():
+    import research_pipeline
+    candles = [
+        {"timestamp": 60 * i, "open": 1.1, "high": 1.101,
+         "low": 1.099, "close": 1.1, "complete": True}
+        for i in range(70)
+    ]
+    result = run_research_tournament(
+        {"history": {"EURUSD": {"timeframe": "M1", "segments": [candles]}}},
+        pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 1.0},
+        spreads_pips_by_utc_hour={"EURUSD": {8: 0.8}},
+    )
+    assert result["cost_model"]["type"] == "per_trade_spread_only_proxy"
+    assert result["cost_model"]["hourly_entry_profile_used"] is True
+    assert result["cost_model"]["spread_estimator"] == "utc_hour_empirical_p90_with_overall_p90_fallback"

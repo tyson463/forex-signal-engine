@@ -1461,8 +1461,9 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "tournament": tournament_summary,
             "cost_warning": (
                 "Backtests use each pair's empirical 90th-percentile spread from "
-                "aligned historical DEMO BID/ASK ticks. This is a conservative fixed "
-                "spread proxy, not a session-specific fill simulation. Commission, "
+                "aligned historical DEMO BID/ASK ticks by UTC entry hour when at "
+                "least 20 observations exist, otherwise overall p90. This remains "
+                "a spread proxy, not a tick-level fill simulation. Commission, "
                 "slippage and swap are excluded. Symbols without sufficient complete "
                 "tick samples are excluded; no current-spread fallback is used."
             ),
