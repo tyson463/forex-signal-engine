@@ -151,6 +151,82 @@ def _metrics(rows, probabilities):
     }
 
 
+
+def _selection_metrics(rows, probabilities, *, threshold):
+    """Score confidence-gated candidates by independent market block, not row count."""
+    if len(rows) != len(probabilities):
+        raise ValueError("rows and probabilities must have equal length")
+    if not isfinite(float(threshold)) or not 0.0 <= float(threshold) <= 1.0:
+        raise ValueError("threshold must be between zero and one")
+    selected = []
+    for row, probability in zip(rows, probabilities):
+        probability = float(probability)
+        if not isfinite(probability) or not 0.0 <= probability <= 1.0:
+            raise ValueError("probabilities must be finite values between zero and one")
+        if probability >= threshold:
+            selected.append(row)
+    by_group = {}
+    for row in selected:
+        group = row.get("independence_group")
+        if not isinstance(group, str) or not group:
+            raise ValueError("every selected row needs an independence_group")
+        by_group.setdefault(group, []).append(float(row.get("net_r", 0.0)))
+    cluster_returns = [sum(values) / len(values) for values in by_group.values()]
+    positive = sum(value for value in cluster_returns if value > 0)
+    negative = -sum(value for value in cluster_returns if value < 0)
+    total_rows = len(rows)
+    total_groups = len({row["independence_group"] for row in rows})
+    selected_groups = len(cluster_returns)
+    return {
+        "threshold": float(threshold),
+        "selected_candidate_count": len(selected),
+        "validation_candidate_count": total_rows,
+        "candidate_coverage": len(selected) / total_rows if total_rows else 0.0,
+        "selected_independent_group_count": selected_groups,
+        "validation_independent_group_count": total_groups,
+        "independent_group_coverage": selected_groups / total_groups if total_groups else 0.0,
+        "mean_net_r_per_selected_group": sum(cluster_returns) / selected_groups if selected_groups else None,
+        "positive_group_rate": sum(value > 0 for value in cluster_returns) / selected_groups if selected_groups else None,
+        "profit_factor_r_by_group": positive / negative if negative > 0 else (None if positive == 0 else "infinite"),
+        "research_only": True,
+        "orders_submitted": False,
+    }
+
+
+def _probability_selection_report(rows, probabilities):
+    """Show the coverage/return trade-off; this is diagnostic, never an execution rule."""
+    thresholds = (0.0, 0.5, 0.55, 0.6, 0.65, 0.7)
+    overall = [
+        _selection_metrics(rows, probabilities, threshold=threshold)
+        for threshold in thresholds
+    ]
+    by_direction = {}
+    for direction in ("BUY", "SELL"):
+        selected = [
+            (row, probability) for row, probability in zip(rows, probabilities)
+            if row["features"]["candidate_direction"] == direction
+        ]
+        by_direction[direction] = [
+            _selection_metrics(
+                [item[0] for item in selected],
+                [item[1] for item in selected],
+                threshold=threshold,
+            )
+            for threshold in thresholds
+        ]
+    return {
+        "overall": overall,
+        "by_direction": by_direction,
+        "interpretation": (
+            "Thresholds are research diagnostics only. Compare net R per independent "
+            "market block alongside candidate and block coverage; no threshold is "
+            "approved for execution."
+        ),
+        "research_only": True,
+        "orders_submitted": False,
+    }
+
+
 def evaluate_supervised_walk_forward(
     samples, *, folds=3, min_train_groups=48, min_validation_groups=12,
     min_class_groups=8, embargo_seconds=0,
@@ -295,6 +371,7 @@ def evaluate_supervised_walk_forward(
             "validation_start": validation_start, "validation_end": validation_end,
             "model": metrics,
             "model_by_direction": directional_metrics,
+            "probability_selection": _probability_selection_report(validation, predictions),
             "majority_baseline": _metrics(validation, global_baseline),
             "direction_only_baseline": _metrics(validation, direction_baseline),
             "strategy_regime_direction_baseline": _metrics(validation, context_bucket_baseline),
