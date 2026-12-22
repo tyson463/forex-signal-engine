@@ -203,3 +203,52 @@ def walk_forward_folds(total_bars, *, min_train_bars, validation_bars, step_bars
         })
         validation_start += step
     return folds
+
+
+def evaluate_walk_forward(trades, *, total_bars, min_train_bars,
+                          validation_bars, step_bars=None, embargo_bars=4,
+                          min_trades=30, confidence_z=1.96):
+    """Fit on past outcomes, then score only later unseen validation outcomes.
+
+    Each trade needs entry_index and label_end_index. The latter is the final
+    candle used to determine its outcome, so overlapping labels are purged.
+    """
+    if not isinstance(trades, (list, tuple)):
+        raise ValueError("trades must be a list or tuple")
+    for trade in trades:
+        if not isinstance(trade, dict) or not {
+            "strategy", "regime", "net_pips", "entry_index", "label_end_index"
+        } <= trade.keys():
+            raise ValueError("walk-forward trades need strategy, regime, net_pips, entry_index and label_end_index")
+        start, end = trade["entry_index"], trade["label_end_index"]
+        if (isinstance(start, bool) or not isinstance(start, int)
+                or isinstance(end, bool) or not isinstance(end, int)
+                or start < 0 or end < start or end >= total_bars):
+            raise ValueError("trade indices are invalid")
+    folds = walk_forward_folds(
+        total_bars, min_train_bars=min_train_bars,
+        validation_bars=validation_bars, step_bars=step_bars,
+        embargo_bars=embargo_bars,
+    )
+    results = []
+    for fold in folds:
+        training = [t for t in trades if t["label_end_index"] < fold["train_end"]]
+        validation = [t for t in trades
+                      if fold["validation_start"] <= t["entry_index"] < fold["validation_end"]
+                      and t["label_end_index"] < fold["validation_end"]]
+        selector = fit_regime_selector(training, min_trades=min_trades,
+                                       confidence_z=confidence_z)
+        chosen = selector["strategy_by_regime"]
+        selected = [t for t in validation
+                    if chosen.get(str(t["regime"])) == str(t["strategy"])]
+        results.append({
+            **fold,
+            "training_trade_count": len(training),
+            "validation_candidate_count": len(validation),
+            "selected_trade_count": len(selected),
+            "wait_count": len(validation) - len(selected),
+            "selected_strategies": chosen,
+            "validation_metrics": _metrics(selected),
+            "research_only": True,
+        })
+    return {"folds": results, "research_only": True, "orders_submitted": False}

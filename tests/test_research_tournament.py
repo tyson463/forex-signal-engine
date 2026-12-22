@@ -108,3 +108,40 @@ def test_walk_forward_folds_are_chronological_and_embargoed():
 def test_walk_forward_rejects_invalid_sizes():
     with pytest.raises(ValueError):
         walk_forward_folds(100, min_train_bars=0, validation_bars=20)
+
+
+def test_walk_forward_selector_is_fit_only_on_past_and_scores_future():
+    from research_tournament import evaluate_walk_forward
+
+    trades = []
+    for i in range(35):
+        trades.append({"strategy": "trend", "regime": "TREND", "net_pips": 2.0,
+                       "entry_index": i, "label_end_index": i + 1})
+        trades.append({"strategy": "range", "regime": "TREND", "net_pips": -1.0,
+                       "entry_index": i, "label_end_index": i + 1})
+    trades += [
+        {"strategy": "trend", "regime": "TREND", "net_pips": 3.0,
+         "entry_index": 45, "label_end_index": 46},
+        {"strategy": "range", "regime": "TREND", "net_pips": -2.0,
+         "entry_index": 45, "label_end_index": 46},
+    ]
+    result = evaluate_walk_forward(
+        trades, total_bars=70, min_train_bars=40,
+        validation_bars=20, embargo_bars=4, min_trades=30,
+    )
+    fold = result["folds"][0]
+    assert fold["training_trade_count"] == 70
+    assert fold["selected_strategies"] == {"TREND": "trend"}
+    assert fold["selected_trade_count"] == 1
+    assert fold["wait_count"] == 1
+    assert fold["validation_metrics"]["net_pips"] == 3.0
+
+
+def test_walk_forward_rejects_missing_outcome_end_index():
+    from research_tournament import evaluate_walk_forward
+    with pytest.raises(ValueError):
+        evaluate_walk_forward(
+            [{"strategy": "trend", "regime": "TREND", "net_pips": 1.0,
+              "entry_index": 1}],
+            total_bars=100, min_train_bars=40, validation_bars=20,
+        )
