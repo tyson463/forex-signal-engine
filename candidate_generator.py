@@ -245,6 +245,57 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
             if inside_bar and close < mother["low"] and close_location <= 0.35:
                 hypotheses.append(("inside_bar_breakout", "SELL"))
 
+        # Three-bar directional drive: ordered closes plus a meaningful move.
+        if len(history) >= 4:
+            drive = history[-3:]
+            up_drive = all(drive[j]["close"] > drive[j - 1]["close"] for j in (1, 2))
+            down_drive = all(drive[j]["close"] < drive[j - 1]["close"] for j in (1, 2))
+            drive_move = drive[-1]["close"] - drive[0]["open"]
+            if up_drive and drive_move >= 1.2 * atr and ema20 > ema50 and close > ema20:
+                hypotheses.append(("three_bar_momentum", "BUY"))
+            if down_drive and -drive_move >= 1.2 * atr and ema20 < ema50 and close < ema20:
+                hypotheses.append(("three_bar_momentum", "SELL"))
+
+        # EMA reclaim: cross the dynamic mean with trend support and moderate RSI.
+        if len(history) >= 22:
+            prior_ema20 = _ema(closes[:-1][-80:], 20)
+            if (history[-2]["close"] <= prior_ema20 and close > ema20
+                    and signal_bar["close"] > signal_bar["open"]
+                    and close > ema50 and 45 <= rsi <= 68):
+                hypotheses.append(("ema_reclaim", "BUY"))
+            if (history[-2]["close"] >= prior_ema20 and close < ema20
+                    and signal_bar["close"] < signal_bar["open"]
+                    and close < ema50 and 32 <= rsi <= 55):
+                hypotheses.append(("ema_reclaim", "SELL"))
+
+        # RSI divergence: confirmed local pivots, followed by a price-action trigger.
+        if len(history) >= 25:
+            window = history[-25:]
+            lows = [i for i in range(1, len(window) - 1)
+                    if window[i]["low"] <= window[i - 1]["low"]
+                    and window[i]["low"] < window[i + 1]["low"]]
+            highs = [i for i in range(1, len(window) - 1)
+                     if window[i]["high"] >= window[i - 1]["high"]
+                     and window[i]["high"] > window[i + 1]["high"]]
+            if len(lows) >= 2:
+                first, second = lows[-2], lows[-1]
+                if second - first >= 3:
+                    first_rsi = _rsi([row["close"] for row in window[:first + 1]])
+                    second_rsi = _rsi([row["close"] for row in window[:second + 1]])
+                    if (window[second]["low"] < window[first]["low"]
+                            and second_rsi >= first_rsi + 3
+                            and close > history[-2]["high"]):
+                        hypotheses.append(("rsi_divergence_reversal", "BUY"))
+            if len(highs) >= 2:
+                first, second = highs[-2], highs[-1]
+                if second - first >= 3:
+                    first_rsi = _rsi([row["close"] for row in window[:first + 1]])
+                    second_rsi = _rsi([row["close"] for row in window[:second + 1]])
+                    if (window[second]["high"] > window[first]["high"]
+                            and second_rsi <= first_rsi - 3
+                            and close < history[-2]["low"]):
+                        hypotheses.append(("rsi_divergence_reversal", "SELL"))
+
         range_high = max(row["high"] for row in history[-30:])
         range_low = min(row["low"] for row in history[-30:])
         range_width_atr = (range_high - range_low) / atr

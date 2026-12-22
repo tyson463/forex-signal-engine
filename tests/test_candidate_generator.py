@@ -154,9 +154,9 @@ def test_earlier_candidate_context_is_independent_of_future_candles():
 
 def test_context_feature_generator_version_is_explicit():
     result = generate(candles())
-    assert result["generator_version"] == "candidate-generator-0.2-context"
+    assert result["generator_version"] == "candidate-generator-0.3-multi-edge"
     assert all(
-        candidate["strategy_version"] == "candidate-generator-0.2-context"
+        candidate["strategy_version"] == "candidate-generator-0.3-multi-edge"
         for candidate in result["candidates"]
     )
 
@@ -171,6 +171,9 @@ def test_new_multi_edge_hypotheses_are_explicit_and_research_only():
     assert '"liquidity_sweep_reversal"' in source
     assert '"impulse_continuation"' in source
     assert '"inside_bar_breakout"' in source
+    assert '"three_bar_momentum"' in source
+    assert '"ema_reclaim"' in source
+    assert '"rsi_divergence_reversal"' in source
     result = generate(candles())
     assert result["research_only"] is True
     assert result["execution_enabled"] is False
