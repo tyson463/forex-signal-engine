@@ -266,7 +266,7 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0, min_abs_ne
         item["direction"],
     ))
     return {
-        "dataset_version": "causal-context-supervised-0.1",
+        "dataset_version": "causal-context-supervised-0.2",
         "feature_names": [
             *_CONTEXT_NUMERIC_FEATURES, "candle_direction", "candidate_direction"
         ],
