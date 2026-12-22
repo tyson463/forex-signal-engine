@@ -181,18 +181,21 @@ def evaluate_supervised_walk_forward(
             continue
         validation_start, validation_end = validation_times[0], validation_times[-1]
         cutoff = validation_start - embargo_seconds
-        train = [
-            row for row in ordered
-            if int(row["entry_timestamp"]) < validation_start
-            and int(row["label_end_timestamp"]) < cutoff
-        ]
         validation = [
             row for row in ordered
             if validation_start <= int(row["entry_timestamp"]) <= validation_end
             and int(row["label_end_timestamp"]) > int(row["entry_timestamp"])
         ]
-        train_groups = {row["independence_group"] for row in train}
+        # Purge the complete validation cluster from training, not merely the
+        # overlapping row. A market block must never vote on both sides.
         validation_groups = {row["independence_group"] for row in validation}
+        train = [
+            row for row in ordered
+            if int(row["entry_timestamp"]) < validation_start
+            and int(row["label_end_timestamp"]) < cutoff
+            and row["independence_group"] not in validation_groups
+        ]
+        train_groups = {row["independence_group"] for row in train}
         if (len(train_groups) < min_train_groups or len(validation_groups) < min_validation_groups
                 or len({row["target"] for row in train}) < 2):
             reports.append({
