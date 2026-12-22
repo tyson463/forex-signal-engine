@@ -24,6 +24,10 @@ def test_buy_target_and_costs_are_applied():
     }, bars, costs_pips=0.5)
     assert trade["exit_reason"] == "TARGET"
     assert trade["net_pips"] == pytest.approx(19.5)
+    assert trade["risk_pips"] == pytest.approx(10.0)
+    assert trade["gross_r"] == pytest.approx(2.0)
+    assert trade["costs_r"] == pytest.approx(0.05)
+    assert trade["net_r"] == pytest.approx(1.95)
     assert trade["orders_submitted"] is False
 
 
@@ -276,11 +280,13 @@ def test_walk_forward_validation_scores_correlated_pair_signals_as_one_cluster()
             "strategy": "trend", "regime": "TREND", "net_pips": 4.0,
             "entry_index": 65, "label_end_index": 66,
             "independence_group": "same-market-block", "symbol": "EURUSD",
+            "net_r": 0.4,
         },
         {
             "strategy": "trend", "regime": "TREND", "net_pips": -2.0,
             "entry_index": 65, "label_end_index": 66,
             "independence_group": "same-market-block", "symbol": "GBPUSD",
+            "net_r": -0.2,
         },
     ])
     result = evaluate_walk_forward(
@@ -293,3 +299,6 @@ def test_walk_forward_validation_scores_correlated_pair_signals_as_one_cluster()
     assert fold["validation_metrics"]["trade_count"] == 1
     assert fold["validation_metrics"]["net_pips"] == 1.0
     assert fold["validation_metric_unit"] == "mean_net_pips_per_independence_cluster"
+    assert fold["validation_r_cluster_count"] == 1
+    assert fold["validation_metrics_r"]["net_pips"] == pytest.approx(0.1)
+    assert fold["validation_r_metric_unit"] == "mean_net_r_per_independence_cluster"
