@@ -142,6 +142,55 @@ def test_fresh_refresh_uses_newest_candle_when_original_trigger_is_too_old():
 
 
 
+
+def test_refreshed_direction_assessment_uses_exact_execution_candle_and_no_future_bars(monkeypatch):
+    from candle_demo_execution import _assess_refreshed_direction
+
+    base = 1_800_000_000
+    rows = []
+    for index in range(70):
+        close = 1.1000 + index * 0.00001
+        rows.append({
+            "timestamp": (base + index * 60) * 1000,
+            "open": close - 0.00002,
+            "high": close + 0.00003,
+            "low": close - 0.00003,
+            "close": close,
+            "complete": True,
+        })
+    target = base + 64 * 60
+    captured = {}
+
+    def fake_assess(candles):
+        captured["candles"] = candles
+        return {"status": "ASSESSED", "preferred_side": "BUY", "score": 66}
+
+    monkeypatch.setattr("candle_demo_execution.assess_direction", fake_assess)
+    result = _assess_refreshed_direction(
+        {"candles": rows}, candle_timestamp=target,
+        now_timestamp=base + 70 * 60,
+    )
+
+    assert result["status"] == "ASSESSED"
+    assert len(captured["candles"]) == 65
+    assert captured["candles"][-1]["timestamp"] == target
+    assert all(row["timestamp"] <= target for row in captured["candles"])
+
+
+def test_refreshed_direction_assessment_rejects_missing_execution_candle():
+    import pytest
+    from candle_demo_execution import (
+        CandleExecutionPipelineError, _assess_refreshed_direction,
+    )
+
+    rows, now = _fresh_history_fixture()
+    with pytest.raises(CandleExecutionPipelineError, match="exact execution candle"):
+        _assess_refreshed_direction(
+            {"candles": rows}, candle_timestamp=now + 10,
+            now_timestamp=now + 100,
+        )
+
+
 def test_daily_risk_snapshot_logs_verified_breakdown(caplog):
     import logging
     from candle_demo_execution import _log_daily_risk_snapshot
