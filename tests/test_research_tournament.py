@@ -15,6 +15,29 @@ def candles(rows):
     ]
 
 
+def test_directional_tournament_compares_buy_sell_in_independent_r_clusters():
+    from research_tournament import evaluate_directional_tournament
+
+    rows = [
+        {"strategy": "trend", "regime": "TREND", "direction": "BUY",
+         "net_r": 0.5, "independence_group": "block-1"},
+        {"strategy": "trend", "regime": "TREND", "direction": "BUY",
+         "net_r": -0.1, "independence_group": "block-1"},
+        {"strategy": "trend", "regime": "TREND", "direction": "SELL",
+         "net_r": 0.3, "independence_group": "block-1"},
+        {"strategy": "trend", "regime": "TREND", "direction": "SELL",
+         "net_r": -0.1, "independence_group": "block-2"},
+    ]
+    report = evaluate_directional_tournament(rows)
+    buy = next(row for row in report["groups"] if row["direction"] == "BUY")
+    sell = next(row for row in report["groups"] if row["direction"] == "SELL")
+    assert buy["independent_cluster_count"] == 1
+    assert buy["metrics_r"]["expectancy_r"] == pytest.approx(0.2)
+    assert sell["independent_cluster_count"] == 2
+    assert sell["metrics_r"]["expectancy_r"] == pytest.approx(0.1)
+    assert report["orders_submitted"] is False
+
+
 def test_buy_target_and_costs_are_applied():
     bars = candles([(1.1000, 1.1010, 1.0995, 1.1005), (1.1005, 1.1030, 1.1000, 1.1020)])
     trade = simulate_candidate({
