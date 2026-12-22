@@ -81,7 +81,7 @@ jobs:
                   supervised_model_evaluation: .result.tournament.supervised_model_evaluation
                 },
                 history_coverage: .result.history_coverage,
-                cost_warning: .result.cost_warning
+                cost_warning: .cost_warning
               }' "${status_file}"
               exit 0
             fi
@@ -94,4 +94,5 @@ jobs:
           echo "::error::Research job did not reach a terminal state within 150 minutes."
           exit 1
 
-# Trigger a fresh read-only research run after the spread-history pagination repair.
+# Trigger a fresh read-only research run after the shared market-data lock deployment.
+# Run initiated by a workflow-file-only commit; this does not change trading configuration.
