@@ -163,7 +163,7 @@ def _metrics(rows, probabilities):
 
 
 
-def _selection_metrics(rows, probabilities, *, threshold, return_field="net_r")
+def _selection_metrics(rows, probabilities, *, threshold, return_field="net_r"):
     """Score confidence-gated candidates by independent market block, not row count."""
     if len(rows) != len(probabilities):
         raise ValueError("rows and probabilities must have equal length")
