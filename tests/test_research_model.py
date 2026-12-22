@@ -122,3 +122,33 @@ def test_model_refuses_training_when_one_outcome_has_too_few_independent_groups(
     assert result["training_performed"] is False
     assert result["status"] == "INSUFFICIENT_INDEPENDENT_SAMPLES"
     assert all(fold["status"] == "INSUFFICIENT_CLASS_DIVERSITY" for fold in result["folds"])
+
+
+
+def test_probability_selection_reports_return_per_independent_group_and_coverage():
+    from research_model import _selection_metrics, _probability_selection_report
+
+    rows = [
+        {"independence_group": "block-a", "net_r": 0.4,
+         "features": {"candidate_direction": "BUY"}},
+        {"independence_group": "block-a", "net_r": -0.2,
+         "features": {"candidate_direction": "SELL"}},
+        {"independence_group": "block-b", "net_r": -0.5,
+         "features": {"candidate_direction": "SELL"}},
+        {"independence_group": "block-c", "net_r": 0.8,
+         "features": {"candidate_direction": "BUY"}},
+    ]
+    result = _selection_metrics(rows, [0.9, 0.8, 0.4, 0.7], threshold=0.7)
+    assert result["selected_candidate_count"] == 3
+    assert result["selected_independent_group_count"] == 2
+    assert result["validation_independent_group_count"] == 3
+    assert result["independent_group_coverage"] == pytest.approx(2 / 3)
+    # Correlated rows in block-a count as one block with mean +0.1R.
+    assert result["mean_net_r_per_selected_group"] == pytest.approx(0.45)
+    assert result["positive_group_rate"] == 1.0
+    assert result["orders_submitted"] is False
+
+    report = _probability_selection_report(rows, [0.9, 0.8, 0.4, 0.7])
+    assert report["overall"][0]["selected_candidate_count"] == 4
+    assert report["by_direction"]["BUY"][0]["selected_candidate_count"] == 2
+    assert report["by_direction"]["SELL"][0]["selected_candidate_count"] == 2
