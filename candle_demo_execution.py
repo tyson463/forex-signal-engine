@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from config import DEFAULT_RISK_LIMITS
 from candle_candidate_engine import build_demo_candle_candidate
+from directional_assessment import assess_direction
 from candle_shadow_evaluator import calculate_atr
 from ctrader_account_state import fetch_demo_account_state
 from ctrader_contract_data import fetch_demo_symbol_contract
@@ -183,6 +184,38 @@ def _fresh_completed_m1_context(
     return candle, float(atr), age
 
 
+def _assess_refreshed_direction(history_result, *, candle_timestamp, now_timestamp):
+    """Assess only completed M1 bars up to the exact candle selected for execution."""
+    rows = history_result.get("candles") if isinstance(history_result, dict) else None
+    if not isinstance(rows, list):
+        raise CandleExecutionPipelineError("Fresh M1 history is unavailable for directional reassessment.")
+    completed = []
+    target = float(candle_timestamp)
+    if target > 10_000_000_000:
+        target /= 1000.0
+    for row in rows:
+        if not isinstance(row, dict) or row.get("complete") is not True:
+            continue
+        item = dict(row)
+        try:
+            stamp = float(item.get("timestamp"))
+        except (TypeError, ValueError):
+            continue
+        if stamp > 10_000_000_000:
+            stamp /= 1000.0
+        if not isfinite(stamp) or stamp <= 0 or stamp + 60 > now_timestamp or stamp > target:
+            continue
+        item["timestamp"] = stamp
+        completed.append(item)
+    completed.sort(key=lambda item: item["timestamp"])
+    if not completed or completed[-1]["timestamp"] != target:
+        raise CandleExecutionPipelineError(
+            "Directional reassessment does not contain the exact execution candle."
+        )
+    assessment = assess_direction(completed)
+    return assessment
+
+
 def execute_completed_candle(*, decision, account_id, token_provider, db_connect, authorized_accounts=None, refresh_history=None):
     """Serialize account-level entry checks and submit at most one protected DEMO order."""
     if not isinstance(decision, dict) or decision.get("signal") not in {"BUY", "SELL"}:
@@ -254,13 +287,22 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
     # M1 candle may be over 90 seconds old by this point. We never relax the
     # freshness limit: a newer completed candle must independently reproduce
     # an entry signal or the candidate is safely not sent.
+    execution_direction_assessment = decision.get("direction_assessment")
     if refresh_history is not None:
         refresh_started = time.perf_counter()
         fresh_history = refresh_history(symbol=symbol, period="M1", count=200)
+        refreshed_now = datetime.now(timezone.utc).timestamp()
         candle, atr, refreshed_age = _fresh_completed_m1_context(
             fresh_history,
-            now_timestamp=datetime.now(timezone.utc).timestamp(),
+            now_timestamp=refreshed_now,
             preferred_candle_timestamp=decision.get("_completed_candle", {}).get("timestamp"),
+        )
+        # Never pair a refreshed execution candle with a stale scan-time assessment.
+        # Recompute from the same completed history, ending exactly at the candle
+        # that will be sized and submitted.
+        execution_direction_assessment = _assess_refreshed_direction(
+            fresh_history, candle_timestamp=candle["timestamp"],
+            now_timestamp=refreshed_now,
         )
         logger.info(
             "CANDLE_PREFLIGHT_TIMING symbol=%s stage=fresh_m1_refresh_ms duration_ms=%s candle_age_seconds=%.1f candle_timestamp=%s",
@@ -324,9 +366,11 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
         quote_snapshot=spot, contract_response=contract,
         conversion_snapshot=conversion, account_state=verified_account,
         now_timestamp=datetime.now(timezone.utc).timestamp(),
-        direction_assessment=decision.get("direction_assessment"),
-        assessment_candle_timestamp=decision.get("candle_timestamp"),
+        direction_assessment=execution_direction_assessment,
+        assessment_candle_timestamp=candle.get("timestamp"),
     )
+    if isinstance(execution_direction_assessment, dict):
+        candidate["direction_assessment"] = execution_direction_assessment
     candidate_build_ms = round((time.perf_counter() - stage_started) * 1000)
     logger.info(
         "CANDLE_PREFLIGHT_TIMING symbol=%s stage=candidate_build_ms duration_ms=%s total_before_candidate_ms=%s",
