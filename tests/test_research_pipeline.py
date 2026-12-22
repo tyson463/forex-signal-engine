@@ -133,9 +133,15 @@ def test_walk_forward_is_integrated_per_contiguous_segment(monkeypatch):
          "low": 1.099, "close": 1.1, "complete": True}
         for i in range(300)
     ]
+    captured_groups = []
+    original_evaluator = research_pipeline.evaluate_walk_forward
+    def capture_walk_forward(trades, **kwargs):
+        captured_groups.extend(t.get("independence_group") for t in trades)
+        return original_evaluator(trades, **kwargs)
+    monkeypatch.setattr(research_pipeline, "evaluate_walk_forward", capture_walk_forward)
     def candidates(*args, **kwargs):
         rows = []
-        for i in range(80, 280, 5):
+        for i in range(80, 280, 2):
             rows.append({
                 "strategy": "test", "regime": "TREND", "direction": "BUY",
                 "entry_index": i, "entry_bar_index": i,
@@ -160,6 +166,8 @@ def test_walk_forward_is_integrated_per_contiguous_segment(monkeypatch):
     assert wf["baseline"]["research_only"] is True
     assert wf["baseline"]["orders_submitted"] is False
     assert len(wf["baseline"]["folds"]) >= 1
+    # Adjacent overlapping outcomes share one training-evidence cluster.
+    assert len(set(captured_groups)) < len(captured_groups)
 
 
 def test_runner_passes_hourly_spread_profiles_into_candidate_generation(monkeypatch):
