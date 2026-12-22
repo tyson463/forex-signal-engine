@@ -260,6 +260,14 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0, min_abs_ne
             "target": 1 if net_r > 0 else 0,
             "net_pips": outcome,
             "net_r": round(net_r, 8),
+            "stress_net_r_1_5x_spread": (
+                float(trade["stress_net_r_1_5x_spread"])
+                if trade.get("stress_net_r_1_5x_spread") is not None else None
+            ),
+            "stress_net_r_2x_spread": (
+                float(trade["stress_net_r_2x_spread"])
+                if trade.get("stress_net_r_2x_spread") is not None else None
+            ),
             "symbol": str(trade.get("symbol") or "UNKNOWN"),
             "strategy": str(trade.get("strategy") or "UNKNOWN"),
             "regime": str(trade.get("regime") or "UNKNOWN"),
