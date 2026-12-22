@@ -189,3 +189,28 @@ def test_context_supervised_dataset_uses_risk_normalized_deadband_and_valid_hori
     assert result["label_count"] == 1
     assert result["rows"][0]["net_r"] == 0.2
     assert result["rows"][0]["label_end_timestamp"] == 200
+
+def test_context_supervised_dataset_weights_overlapping_cluster_as_one_vote():
+    from research_dataset import build_context_supervised_dataset
+
+    context = {
+        "atr_price": 0.001, "atr_fast_to_slow_ratio": 1.0,
+        "ema_separation_atr": 0.1, "ema20_slope_5bar_atr": 0.1,
+        "directional_efficiency_10bar": 0.5, "rsi14": 50.0,
+        "close_position_20bar_range": 0.5, "body_to_range": 0.3,
+        "upper_wick_to_range": 0.2, "lower_wick_to_range": 0.2,
+        "utc_hour": 10, "utc_weekday": 1, "candle_direction": "UP",
+    }
+    rows = [
+        {"market_context": context, "net_pips": 2.0, "risk_pips": 10.0,
+         "entry_timestamp": 100, "exit_timestamp": 200,
+         "independence_group": "same-market-block", "direction": "BUY"},
+        {"market_context": context, "net_pips": -1.0, "risk_pips": 10.0,
+         "entry_timestamp": 110, "exit_timestamp": 210,
+         "independence_group": "same-market-block", "direction": "SELL"},
+    ]
+    result = build_context_supervised_dataset(rows)
+    weights = [item["cluster_sample_weight"] for item in result["rows"]]
+    assert weights == [0.5, 0.5]
+    assert sum(weights) == 1.0
+    assert result["independent_group_count"] == 1
