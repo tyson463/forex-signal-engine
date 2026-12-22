@@ -33,7 +33,7 @@ def test_ignores_unrelated_currency_and_low_impact_events():
 
 def test_detects_session_overlap_and_overnight_window():
     result = assess_session_event_context(
-        timestamp_utc=1_800_000_000,
+        timestamp_utc=1_800_000_000 - 7 * 3600,
         symbol="USDJPY",
         session_windows=[
             {"name": "ASIA", "start_minute_utc": 1320, "end_minute_utc": 180},
