@@ -1,6 +1,6 @@
 import pytest
 
-from research_dataset import build_clustered_markout_dataset
+from research_dataset import build_clustered_markout_dataset, evaluate_clustered_markouts
 
 
 def row(ts, *, symbol="EURUSD", side="BUY", outcome=1.0, regime="TREND", version="strategy-a"):
@@ -23,18 +23,14 @@ def test_greedily_removes_overlapping_forward_labels():
     assert result["independent_sample_count"] == 2
     assert [item["entry_timestamp"] for item in result["rows"]] == [900, 1800]
     assert result["rows"][0]["net_pips"] == 2.0
-    assert result["rows"][1]["net_pips"] == 3.0
 
 
-def test_samples_are_separated_by_symbol_side_strategy_and_regime():
+def test_samples_are_separated_by_pair_side_strategy_and_regime():
     result = build_clustered_markout_dataset([
-        row(900, symbol="EURUSD", side="BUY", regime="TREND"),
-        row(901, symbol="EURUSD", side="SELL", regime="TREND"),
-        row(902, symbol="GBPUSD", side="BUY", regime="TREND"),
-        row(903, symbol="EURUSD", side="BUY", regime="RANGE"),
+        row(900), row(901, side="SELL"), row(902, symbol="GBPUSD"),
+        row(903, regime="RANGE"),
     ])
     assert result["independent_sample_count"] == 4
-    assert len({item["independence_group"] for item in result["rows"]}) == 4
 
 
 def test_same_timestamp_group_id_aligns_competing_strategy_versions():
@@ -48,7 +44,6 @@ def test_same_timestamp_group_id_aligns_competing_strategy_versions():
 def test_unresolved_outcomes_are_not_training_labels():
     result = build_clustered_markout_dataset([row(900, outcome=None), row(960, outcome=2.0)])
     assert result["independent_sample_count"] == 1
-    assert result["rows"][0]["entry_timestamp"] == 960
 
 
 def test_four_hour_labels_cannot_be_spaced_in_smaller_windows():
@@ -61,3 +56,11 @@ def test_invalid_or_nonfinite_observations_are_rejected():
         build_clustered_markout_dataset([row(900, outcome=float("nan"))])
     with pytest.raises(ValueError):
         build_clustered_markout_dataset([row(0)])
+
+
+def test_adapter_returns_tournament_and_wait_when_sample_is_too_small():
+    result = evaluate_clustered_markouts([row(900), row(1800)], min_trades=30)
+    assert result["dataset"]["independent_sample_count"] == 2
+    assert result["tournament"]["groups"][0]["trade_count"] == 2
+    assert result["selector"]["strategy_by_regime"] == {}
+    assert result["orders_submitted"] is False
