@@ -406,6 +406,12 @@ def evaluate_walk_forward(trades, *, total_bars, min_train_bars,
         results.append({
             **fold,
             "training_trade_count": len(training),
+            "training_independent_cluster_count": len({
+                (str(t["strategy"]), str(t["regime"]), str(t["independence_group"]))
+                for t in training
+                if isinstance(t.get("independence_group"), str)
+                and t["independence_group"].strip()
+            }),
             "validation_candidate_count": len(validation),
             "selected_trade_count": len(selected),
             "selected_independent_cluster_count": len(independent_selected),
