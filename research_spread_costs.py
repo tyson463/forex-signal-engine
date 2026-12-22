@@ -7,7 +7,12 @@ from ctrader_historical_data import fetch_demo_historical_quote_history
 
 
 MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
-MAX_SPREAD_HISTORY_DAYS = 31
+# cTrader's historical tick endpoint caps a single request window at seven days.
+# Keep the sample to one bounded window so the page budget is spent traversing
+# active quote history rather than repeatedly opening mostly empty old windows.
+MAX_SPREAD_HISTORY_DAYS = 7
+MAX_PAGES_PER_QUOTE_WINDOW = 32
+MAX_TOTAL_QUOTE_PAGES = 128
 
 
 def collect_empirical_spread_costs(
@@ -17,10 +22,10 @@ def collect_empirical_spread_costs(
 ):
     """Use per-symbol historical spread p90; never fall back to a live snapshot.
 
-    The quote history overlaps the candle sample's most recent period. A symbol
-    is cost-eligible only when it has enough aligned, non-crossed historical
-    BID/ASK observations. The p90 is a conservative fixed proxy for this
-    research run; commissions, slippage and swap remain excluded.
+    The quote sample covers the most recent seven days shared with the candle
+    history. Each symbol is eligible only with enough aligned, non-crossed
+    historical BID/ASK observations. The bounded page budget accommodates
+    active pairs while failing closed if the broker history is truncated.
     """
     if not isinstance(history_result, dict) or not isinstance(history_result.get("history"), dict):
         raise ValueError("history_result must contain a history mapping")
@@ -68,6 +73,8 @@ def collect_empirical_spread_costs(
                 symbol_id=symbol_id, digits=digits, pip_size=float(pip_size),
                 from_timestamp_ms=start_ms, to_timestamp_ms=end_ms,
                 authorized_accounts=authorized_accounts,
+                max_pages_per_quote_window=MAX_PAGES_PER_QUOTE_WINDOW,
+                max_total_pages=MAX_TOTAL_QUOTE_PAGES,
             )
         except Exception as exc:
             errors[symbol] = f"{type(exc).__name__}:{str(exc)[:140]}"
@@ -119,6 +126,7 @@ def collect_empirical_spread_costs(
             "ask_count": result.get("ask_count"),
             "page_count": result.get("page_count"),
             "by_utc_hour": distribution.get("by_utc_hour", {}),
+            "sample_window_days": MAX_SPREAD_HISTORY_DAYS,
             "source": "historical_demo_bid_ask_ticks",
             "cost_method": "per_symbol_empirical_p90_spread_proxy",
         }
@@ -128,6 +136,11 @@ def collect_empirical_spread_costs(
         "reports": reports,
         "errors": errors,
         "minimum_paired_quotes": minimum_paired_quotes,
+        "sample_window_days": MAX_SPREAD_HISTORY_DAYS,
+        "page_limits": {
+            "per_quote_window": MAX_PAGES_PER_QUOTE_WINDOW,
+            "total": MAX_TOTAL_QUOTE_PAGES,
+        },
         "source": "historical_demo_bid_ask_ticks",
         "research_only": True,
         "orders_submitted": False,

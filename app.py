@@ -1450,7 +1450,10 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             if symbol in spreads_pips
         }
         if not usable_history:
-            raise RuntimeError("no_symbols_with_sufficient_historical_bid_ask_spread_data")
+            # Keep per-symbol broker diagnostics visible without weakening cost validation.
+            diagnostic = {symbol: reason for symbol, reason in sorted(spread_costs.get("errors", {}).items())}
+            logger.error("Research spread-cost collection produced no eligible symbols; diagnostics=%s", json.dumps(diagnostic, sort_keys=True)[:3000])
+            raise RuntimeError("no_symbols_with_sufficient_historical_bid_ask_spread_data:" + json.dumps(diagnostic, sort_keys=True)[:1200])
         tournament = run_research_tournament(
             {"history": usable_history},
             pip_sizes=pip_sizes, spreads_pips=spreads_pips,
