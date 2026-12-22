@@ -8,7 +8,7 @@ from __future__ import annotations
 from math import isfinite
 
 
-VERSION = "candidate-generator-0.2-context"
+VERSION = "candidate-generator-0.3-multi-edge"
 MIN_HISTORY = 60
 MAX_SPREAD_TO_ATR = 0.20
 STOP_ATR = 1.5
@@ -209,6 +209,41 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
             hypotheses.append(("volatility_expansion_breakout", "BUY"))
         if compression and close < prior_low and (prior_low - close) / atr <= 0.50:
             hypotheses.append(("volatility_expansion_breakout", "SELL"))
+
+        # Failed-auction reversal: sweep a recent extreme, then close back inside.
+        candle_span = max(signal_bar["high"] - signal_bar["low"], 1e-12)
+        upper_wick = signal_bar["high"] - max(signal_bar["open"], close)
+        lower_wick = min(signal_bar["open"], close) - signal_bar["low"]
+        close_location = (close - signal_bar["low"]) / candle_span
+        if (signal_bar["high"] > prior_high + 0.05 * atr
+                and close < prior_high and upper_wick / candle_span >= 0.30
+                and close_location <= 0.55):
+            hypotheses.append(("liquidity_sweep_reversal", "SELL"))
+        if (signal_bar["low"] < prior_low - 0.05 * atr
+                and close > prior_low and lower_wick / candle_span >= 0.30
+                and close_location >= 0.45):
+            hypotheses.append(("liquidity_sweep_reversal", "BUY"))
+
+        # Impulse continuation: large body closes near its extreme with trend alignment.
+        body = close - signal_bar["open"]
+        body_strength = abs(body) / atr
+        if (body > 0 and body_strength >= 1.0
+                and body / candle_span >= 0.65 and close_location >= 0.80
+                and ema20 > ema50 and close > ema20):
+            hypotheses.append(("impulse_continuation", "BUY"))
+        if (body < 0 and body_strength >= 1.0
+                and -body / candle_span >= 0.65 and close_location <= 0.20
+                and ema20 < ema50 and close < ema20):
+            hypotheses.append(("impulse_continuation", "SELL"))
+
+        # Confirmed inside-bar break: mother and inside bars precede the breakout close.
+        if len(history) >= 3:
+            mother, inside = history[-3], history[-2]
+            inside_bar = inside["high"] <= mother["high"] and inside["low"] >= mother["low"]
+            if inside_bar and close > mother["high"] and close_location >= 0.65:
+                hypotheses.append(("inside_bar_breakout", "BUY"))
+            if inside_bar and close < mother["low"] and close_location <= 0.35:
+                hypotheses.append(("inside_bar_breakout", "SELL"))
 
         range_high = max(row["high"] for row in history[-30:])
         range_low = min(row["low"] for row in history[-30:])

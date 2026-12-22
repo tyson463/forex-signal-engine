@@ -159,3 +159,23 @@ def test_context_feature_generator_version_is_explicit():
         candidate["strategy_version"] == "candidate-generator-0.2-context"
         for candidate in result["candidates"]
     )
+
+
+
+def test_new_multi_edge_hypotheses_are_explicit_and_research_only():
+    from candidate_generator import VERSION
+    import inspect
+
+    assert VERSION == "candidate-generator-0.3-multi-edge"
+    source = inspect.getsource(generate_research_candidates)
+    assert '"liquidity_sweep_reversal"' in source
+    assert '"impulse_continuation"' in source
+    assert '"inside_bar_breakout"' in source
+    result = generate(candles())
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+    for candidate in result["candidates"]:
+        assert candidate["signal_index"] < candidate["entry_index"]
+        assert candidate["entry_index"] == candidate["signal_index"] + 1
+        assert candidate["strategy_version"] == VERSION
