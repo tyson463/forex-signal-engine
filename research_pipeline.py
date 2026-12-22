@@ -5,7 +5,8 @@ from candidate_generator import generate_research_candidates
 from ctrader_trendbars import PERIOD_SECONDS
 from research_tournament import (evaluate_directional_tournament, evaluate_tournament,
                                   evaluate_walk_forward, simulate_candidate)
-from research_dataset import build_context_supervised_dataset\nfrom research_model import evaluate_supervised_walk_forward
+from research_dataset import build_context_supervised_dataset
+from research_model import evaluate_supervised_walk_forward
 
 
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
