@@ -1,0 +1,55 @@
+from research_pipeline import run_research_tournament
+
+
+def test_runner_excludes_candidates_without_full_holding_window(monkeypatch):
+    import research_pipeline
+
+    candles = [
+        {"timestamp": 60 * i, "open": 1.1, "high": 1.101,
+         "low": 1.099, "close": 1.1, "complete": True}
+        for i in range(70)
+    ]
+    monkeypatch.setattr(
+        research_pipeline, "generate_research_candidates",
+        lambda *args, **kwargs: {
+            "candidate_count": 2,
+            "candidates": [
+                {
+                    "strategy": "test", "regime": "TREND", "direction": "BUY",
+                    "entry_index": 60, "entry_bar_index": 60,
+                    "entry_price": 1.1, "stop_price": 1.09,
+                    "target_price": 1.12, "max_holding_bars": 16,
+                    "costs_pips": 1.0, "entry_timestamp": 3600,
+                    "signal_timestamp": 3540, "strategy_version": "test-1",
+                },
+                {
+                    "strategy": "test", "regime": "TREND", "direction": "BUY",
+                    "entry_index": 50, "entry_bar_index": 50,
+                    "entry_price": 1.1, "stop_price": 1.09,
+                    "target_price": 1.12, "max_holding_bars": 16,
+                    "costs_pips": 1.0, "entry_timestamp": 3000,
+                    "signal_timestamp": 2940, "strategy_version": "test-1",
+                },
+            ],
+        },
+    )
+    result = run_research_tournament(
+        {"history": {"EURUSD": {"timeframe": "M1", "segments": [candles]}}},
+        pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 1.0},
+    )
+    assert result["totals"]["candidates"] == 2
+    assert result["totals"]["incomplete_horizon_skipped"] == 1
+    assert result["trade_count"] == 1
+    assert result["totals"]["simulated"] == 1
+    assert result["orders_submitted"] is False
+
+
+def test_runner_keeps_gapped_segments_separate():
+    result = run_research_tournament(
+        {"history": {"EURUSD": {"timeframe": "M1", "segments": [[], []]}}},
+        pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 1.0},
+    )
+    assert result["totals"]["segments_seen"] == 2
+    assert result["totals"]["segments_used"] == 0
+    assert result["trade_count"] == 0
+    assert result["execution_enabled"] is False

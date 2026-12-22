@@ -1,0 +1,93 @@
+"""Research-only orchestration from paginated candle history to simulated outcomes."""
+from __future__ import annotations
+
+from candidate_generator import generate_research_candidates
+from ctrader_trendbars import PERIOD_SECONDS
+from research_tournament import evaluate_tournament, simulate_candidate
+
+
+def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
+                            max_holding_bars=16):
+    """Simulate candidates only inside complete contiguous candle segments.
+
+    Candidates without their full maximum holding window are excluded rather
+    than given artificially short time exits. Spread is charged once. This
+    function has no broker execution or database-write path.
+    """
+    if not isinstance(history_result, dict) or not isinstance(history_result.get("history"), dict):
+        raise ValueError("history_result must contain a history mapping")
+    if not isinstance(pip_sizes, dict) or not isinstance(spreads_pips, dict):
+        raise ValueError("pip_sizes and spreads_pips must be mappings")
+
+    all_trades = []
+    symbol_reports = {}
+    totals = {"segments_seen": 0, "segments_used": 0, "candidates": 0,
+              "simulated": 0, "incomplete_horizon_skipped": 0}
+    for symbol, item in sorted(history_result["history"].items()):
+        if not isinstance(item, dict):
+            continue
+        period = item.get("timeframe")
+        if period not in PERIOD_SECONDS:
+            symbol_reports[symbol] = {"error": "unsupported timeframe"}
+            continue
+        if symbol not in pip_sizes or symbol not in spreads_pips:
+            symbol_reports[symbol] = {"error": "pip size or spread is missing"}
+            continue
+        segments = item.get("segments")
+        if not isinstance(segments, list):
+            symbol_reports[symbol] = {"error": "contiguous segments are missing"}
+            continue
+
+        symbol_trades = []
+        for segment_number, candles in enumerate(segments):
+            totals["segments_seen"] += 1
+            if not isinstance(candles, list) or len(candles) < 62:
+                continue
+            totals["segments_used"] += 1
+            generated = generate_research_candidates(
+                candles, symbol=symbol,
+                timeframe_seconds=PERIOD_SECONDS[period],
+                pip_size=pip_sizes[symbol],
+                spread_pips=spreads_pips[symbol],
+                max_holding_bars=max_holding_bars,
+            )
+            totals["candidates"] += generated["candidate_count"]
+            for candidate in generated["candidates"]:
+                if candidate["entry_index"] + max_holding_bars > len(candles):
+                    totals["incomplete_horizon_skipped"] += 1
+                    continue
+                trade = simulate_candidate(
+                    candidate, candles, pip_size=pip_sizes[symbol],
+                    costs_pips=candidate["costs_pips"],
+                )
+                if trade is None:
+                    continue
+                entry_ts = int(candidate["entry_timestamp"])
+                exit_ts = int(candles[trade["exit_index"]]["timestamp"])
+                trade.update({
+                    "symbol": symbol, "timeframe": period,
+                    "strategy_version": candidate["strategy_version"],
+                    "signal_timestamp": int(candidate["signal_timestamp"]),
+                    "entry_timestamp": entry_ts, "exit_timestamp": exit_ts,
+                    "segment_number": segment_number,
+                    "label_end_index": trade["exit_index"],
+                    "independence_group": f"{symbol}|{period}|{entry_ts // 3600}",
+                    "research_only": True, "orders_submitted": False,
+                })
+                symbol_trades.append(trade)
+                all_trades.append(trade)
+                totals["simulated"] += 1
+
+        symbol_reports[symbol] = {
+            "timeframe": period, "segments_seen": len(segments),
+            "trade_count": len(symbol_trades),
+            "metrics": evaluate_tournament(symbol_trades),
+            "research_only": True, "orders_submitted": False,
+        }
+
+    return {
+        "symbols": symbol_reports, "trade_count": len(all_trades),
+        "trades": all_trades, "tournament": evaluate_tournament(all_trades),
+        "totals": totals, "research_only": True,
+        "execution_enabled": False, "orders_submitted": False,
+    }

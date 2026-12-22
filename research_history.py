@@ -7,7 +7,6 @@ market-data gaps instead of fabricating candles.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Callable
 
 from ctrader_auth import CTraderAuthError
 from ctrader_historical_data import fetch_demo_historical_candles_batch
