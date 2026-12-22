@@ -232,6 +232,7 @@ def fetch_demo_historical_candles_batch(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, symbols, period: str, count: int = 200,
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
+    to_timestamp_ms: int | None = None,
 ):
     """Fetch several major-pair histories over one authenticated DEMO connection.
 
@@ -252,6 +253,11 @@ def fetch_demo_historical_candles_batch(
         raise CTraderAuthError("Candle count must be between 200 and 500.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Historical-data timeout must be between 0 and 60 seconds.")
+    if to_timestamp_ms is not None and (
+        isinstance(to_timestamp_ms, bool) or not isinstance(to_timestamp_ms, int)
+        or to_timestamp_ms <= 0
+    ):
+        raise CTraderAuthError("Historical-data page cursor must be a positive UTC millisecond timestamp.")
 
     accounts = _resolve_authorized_accounts(
         client_id=client_id, client_secret=client_secret,
@@ -303,6 +309,7 @@ def fetch_demo_historical_candles_batch(
             symbol, symbol_id, digits = trendbar_queue.pop(0)
             request = build_trendbars_request(
                 account_id, symbol_id, period, count=count,
+                to_timestamp_ms=to_timestamp_ms,
             )
             current.update({
                 "symbol": symbol, "symbol_id": symbol_id,
