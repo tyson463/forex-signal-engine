@@ -70,6 +70,7 @@ def test_walk_forward_purges_training_labels_that_reach_validation_start():
         assert fold["model"]["sample_count"] == fold["validation_rows"]
         assert "direction_only_baseline" in fold
         assert "majority_baseline" in fold
+        assert "strategy_regime_direction_baseline" in fold
         assert set(fold["model_by_direction"]) == {"BUY", "SELL"}
     assert result["research_only"] is True
     assert result["orders_submitted"] is False
