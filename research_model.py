@@ -191,11 +191,18 @@ def evaluate_supervised_walk_forward(
         # Purge the complete validation cluster from training, not merely the
         # overlapping row. A market block must never vote on both sides.
         validation_groups = {row["independence_group"] for row in validation}
-        train = [
+        candidate_train = [
             row for row in ordered
             if int(row["entry_timestamp"]) < validation_start
             and int(row["label_end_timestamp"]) < cutoff
-            and row["independence_group"] not in validation_groups
+        ]
+        candidate_train_groups = {
+            row["independence_group"] for row in candidate_train
+        }
+        purged_shared_cluster_count = len(candidate_train_groups & validation_groups)
+        train = [
+            row for row in candidate_train
+            if row["independence_group"] not in validation_groups
         ]
         train_groups = {row["independence_group"] for row in train}
         if (len(train_groups) < min_train_groups or len(validation_groups) < min_validation_groups
@@ -243,7 +250,7 @@ def evaluate_supervised_walk_forward(
             "model": metrics,
             "majority_baseline": _metrics(validation, global_baseline),
             "direction_only_baseline": _metrics(validation, direction_baseline),
-            "train_validation_group_overlap": len(train_groups & validation_groups),
+            "train_validation_group_overlap": len(train_groups & validation_groups),\n            "purged_shared_cluster_count": purged_shared_cluster_count,
             "train_label_purge_cutoff": cutoff,
         })
     scored = [item for item in reports if item["status"] == "SCORED"]
