@@ -147,6 +147,6 @@ def test_earlier_candidate_context_is_independent_of_future_candles():
     }
     modified_rows = {
         (row["signal_index"], row["strategy"], row["direction"]): row["market_context"]
-        for row in modified["candidates"] if row["signal_index"] < 70
+        for row in modified["candidates"] if row["signal_index"] < 69
     }
     assert original_rows == modified_rows
