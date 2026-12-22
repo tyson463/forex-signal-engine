@@ -248,9 +248,11 @@ def evaluate_supervised_walk_forward(
             "validation_rows": len(validation), "validation_groups": len(validation_groups),
             "validation_start": validation_start, "validation_end": validation_end,
             "model": metrics,
+            "model_by_direction": directional_metrics,
             "majority_baseline": _metrics(validation, global_baseline),
             "direction_only_baseline": _metrics(validation, direction_baseline),
-            "train_validation_group_overlap": len(train_groups & validation_groups),\n            "purged_shared_cluster_count": purged_shared_cluster_count,
+            "train_validation_group_overlap": len(train_groups & validation_groups),
+            "purged_shared_cluster_count": purged_shared_cluster_count,
             "train_label_purge_cutoff": cutoff,
         })
     scored = [item for item in reports if item["status"] == "SCORED"]
