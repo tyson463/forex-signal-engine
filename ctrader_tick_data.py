@@ -91,7 +91,12 @@ def decode_tick_series(tick_data, *, digits: int):
                 rows.append({"timestamp_ms": timestamp_ms, "price": price})
     except (AttributeError, TypeError, ValueError, OverflowError, InvalidOperation) as exc:
         raise ValueError("cTrader returned malformed historical tick data.") from exc
-    by_timestamp = {row["timestamp_ms"]: row["price"] for row in rows}
+    # Responses are newest-first. Multiple ticks can share millisecond precision;
+    # retain the first (newest) observation instead of silently replacing it
+    # with an older price from the same millisecond.
+    by_timestamp = {}
+    for row in rows:
+        by_timestamp.setdefault(row["timestamp_ms"], row["price"])
     return [{"timestamp_ms": ts, "price": by_timestamp[ts]} for ts in sorted(by_timestamp)]
 
 

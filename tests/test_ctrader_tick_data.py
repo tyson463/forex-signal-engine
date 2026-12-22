@@ -175,3 +175,16 @@ def test_split_tick_windows_rejects_invalid_or_overlong_window_size():
         split_tick_windows(1000, 2000, 0)
     with pytest.raises(ValueError):
         split_tick_windows(1000, 2000, MAX_TICK_WINDOW_MS + 1)
+
+
+
+def test_tick_decoder_keeps_newest_tick_when_timestamps_share_a_millisecond():
+    decoded = decode_tick_series([
+        SimpleNamespace(timestamp=1_800_000_000_200, tick=110020),
+        SimpleNamespace(timestamp=0, tick=110010),
+        SimpleNamespace(timestamp=-100, tick=110000),
+    ], digits=5)
+    assert decoded == [
+        {"timestamp_ms": 1_800_000_000_100, "price": 1.1},
+        {"timestamp_ms": 1_800_000_000_200, "price": 1.1002},
+    ]
