@@ -242,6 +242,29 @@ def evaluate_supervised_walk_forward(
             direction_rates.get(row["features"]["candidate_direction"], prevalence)
             for row in validation
         ]
+        bucket_rates = {}
+        bucket_weights = {}
+        for row in train:
+            features = row["features"]
+            key = (
+                features["candidate_strategy"], features["market_regime"],
+                features["candidate_direction"],
+            )
+            weight = float(row.get("cluster_sample_weight", 1.0))
+            bucket_rates[key] = bucket_rates.get(key, 0.0) + weight * int(row["target"])
+            bucket_weights[key] = bucket_weights.get(key, 0.0) + weight
+        context_bucket_baseline = []
+        for row in validation:
+            features = row["features"]
+            key = (
+                features["candidate_strategy"], features["market_regime"],
+                features["candidate_direction"],
+            )
+            weight = bucket_weights.get(key, 0.0)
+            context_bucket_baseline.append(
+                bucket_rates[key] / weight if weight else
+                direction_rates.get(features["candidate_direction"], prevalence)
+            )
         reports.append({
             "fold": fold_index + 1, "status": "SCORED",
             "train_rows": len(train), "train_groups": len(train_groups),
@@ -251,6 +274,7 @@ def evaluate_supervised_walk_forward(
             "model_by_direction": directional_metrics,
             "majority_baseline": _metrics(validation, global_baseline),
             "direction_only_baseline": _metrics(validation, direction_baseline),
+            "strategy_regime_direction_baseline": _metrics(validation, context_bucket_baseline),
             "train_validation_group_overlap": len(train_groups & validation_groups),
             "purged_shared_cluster_count": purged_shared_cluster_count,
             "train_label_purge_cutoff": cutoff,
@@ -264,6 +288,7 @@ def evaluate_supervised_walk_forward(
             item["model"]["weighted_log_loss"] < min(
                 item["majority_baseline"]["weighted_log_loss"],
                 item["direction_only_baseline"]["weighted_log_loss"],
+                item["strategy_regime_direction_baseline"]["weighted_log_loss"],
             ) for item in scored
         ),
         # Beating research baselines is not sufficient for production promotion.
