@@ -74,7 +74,7 @@ def test_history_pager_keeps_symbol_cursors_independent():
     result = fetch_demo_research_history(
         client_id="id", client_secret="secret", access_token="token",
         account_id=123, symbols=["EURUSD", "GBPUSD"], period="M1",
-        count=200, pages=2, end_timestamp_ms=999999, fetch_page=fetcher,
+        count=200, pages=2, end_timestamp_ms=9999999, fetch_page=fetcher,
     )
     assert result["history"]["EURUSD"]["pages_fetched"] == 2
     assert result["history"]["GBPUSD"]["pages_fetched"] == 2
