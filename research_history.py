@@ -76,6 +76,7 @@ def fetch_demo_research_history(
     by_timestamp = {symbol: {} for symbol in normalized}
     page_counts = {symbol: 0 for symbol in normalized}
     errors = {symbol: [] for symbol in normalized}
+    symbol_metadata = {symbol: {} for symbol in normalized}
 
     for _ in range(pages):
         if not active:
@@ -112,6 +113,13 @@ def fetch_demo_research_history(
                 continue
 
             page_counts[symbol] += 1
+            for key in ("symbol_id", "digits"):
+                value = item.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                    prior = symbol_metadata[symbol].get(key)
+                    if prior is not None and prior != value:
+                        raise ValueError(f"broker {key} changed between pages for {symbol}")
+                    symbol_metadata[symbol][key] = value
             for candle in candles:
                 timestamp = candle.get("timestamp")
                 if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
@@ -138,6 +146,7 @@ def fetch_demo_research_history(
         gaps = max(0, len(segments) - 1)
         output[symbol] = {
             "symbol": symbol, "timeframe": period,
+            **symbol_metadata[symbol],
             "requested_page_size": count, "pages_fetched": page_counts[symbol],
             "candle_count": len(candles), "candles": candles,
             "segments": segments,

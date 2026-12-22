@@ -76,3 +76,21 @@ def test_history_pager_rejects_non_demo_or_order_capable_result():
             account_id=123, symbols=["EURUSD"], count=200, pages=1,
             end_timestamp_ms=999999, fetch_page=fetcher,
         )
+
+
+def test_history_preserves_verified_symbol_id_and_price_digits_for_tick_research():
+    def fetcher(**kwargs):
+        return {"EURUSD": {
+            "mode": "DEMO", "read_only": True, "orders_submitted": False,
+            "symbol_id": 321, "digits": 5,
+            "candles": [candle(60), candle(120)], "has_more": False,
+        }}
+
+    result = fetch_demo_research_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD"], period="M1",
+        count=200, pages=1, end_timestamp_ms=9999999, fetch_page=fetcher,
+    )
+    item = result["history"]["EURUSD"]
+    assert item["symbol_id"] == 321
+    assert item["digits"] == 5
