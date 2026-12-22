@@ -81,6 +81,51 @@ def _validate(candles, timeframe_seconds):
     return rows
 
 
+def _context_features(history, *, atr, atr_slow, ema20, ema50, rsi):
+    """Build causal, normalized context features from completed bars only."""
+    from datetime import datetime, timezone
+
+    closes = [row["close"] for row in history]
+    previous_ema20 = (
+        _ema(closes[:-5][-80:], 20) if len(closes) >= 25 else ema20
+    )
+    path = sum(
+        abs(closes[index] - closes[index - 1])
+        for index in range(max(1, len(closes) - 10), len(closes))
+    )
+    net_move = abs(closes[-1] - closes[max(0, len(closes) - 10)])
+    efficiency = net_move / path if path > 0 else 0.0
+
+    latest = history[-1]
+    span = max(latest["high"] - latest["low"], 1e-12)
+    body = latest["close"] - latest["open"]
+    upper_wick = latest["high"] - max(latest["open"], latest["close"])
+    lower_wick = min(latest["open"], latest["close"]) - latest["low"]
+    range_high = max(row["high"] for row in history[-20:])
+    range_low = min(row["low"] for row in history[-20:])
+    range_width = max(range_high - range_low, 1e-12)
+    timestamp = int(latest["timestamp"])
+    dt = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+
+    return {
+        "atr_price": atr,
+        "atr_fast_to_slow_ratio": atr / atr_slow if atr_slow > 0 else 0.0,
+        "ema_separation_atr": (ema20 - ema50) / atr if atr > 0 else 0.0,
+        "ema20_slope_5bar_atr": (ema20 - previous_ema20) / atr if atr > 0 else 0.0,
+        "directional_efficiency_10bar": min(1.0, max(0.0, efficiency)),
+        "rsi14": rsi,
+        "close_position_20bar_range": min(
+            1.0, max(0.0, (closes[-1] - range_low) / range_width)
+        ),
+        "body_to_range": abs(body) / span,
+        "upper_wick_to_range": upper_wick / span,
+        "lower_wick_to_range": lower_wick / span,
+        "candle_direction": "UP" if body > 0 else "DOWN" if body < 0 else "FLAT",
+        "utc_hour": dt.hour,
+        "utc_weekday": dt.weekday(),
+    }
+
+
 def generate_research_candidates(candles, *, symbol, timeframe_seconds,
                                  pip_size, spread_pips, max_holding_bars=16,
                                  spread_pips_by_utc_hour=None):
@@ -137,6 +182,10 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         ema20 = _ema(closes[-80:], 20)
         ema50 = _ema(closes[-100:], 50)
         rsi = _rsi(closes)
+        context = _context_features(
+            history, atr=atr, atr_slow=atr_slow,
+            ema20=ema20, ema50=ema50, rsi=rsi,
+        )
         prior = history[-21:-1]
         prior_high = max(row["high"] for row in prior)
         prior_low = min(row["low"] for row in prior)
@@ -197,6 +246,7 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
                 "target_price": target,
                 "atr_at_signal": atr,
                 "rsi_at_signal": rsi,
+                "market_context": context,
                 "ema20_at_signal": ema20,
                 "ema50_at_signal": ema50,
                 "spread_pips": spread,

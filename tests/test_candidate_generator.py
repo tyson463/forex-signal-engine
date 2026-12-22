@@ -116,3 +116,37 @@ def test_generator_rejects_invalid_hourly_spread_map():
             pip_size=0.0001, spread_pips=0.5,
             spread_pips_by_utc_hour={24: 1.0},
         )
+
+
+
+def test_candidate_context_has_normalized_features_without_changing_signal_gates():
+    result = generate(candles())
+    assert result["candidate_count"] > 0
+    context = result["candidates"][0]["market_context"]
+    assert 0 <= context["directional_efficiency_10bar"] <= 1
+    assert 0 <= context["close_position_20bar_range"] <= 1
+    assert 0 <= context["body_to_range"] <= 1
+    assert 0 <= context["upper_wick_to_range"] <= 1
+    assert 0 <= context["lower_wick_to_range"] <= 1
+    assert 0 <= context["utc_hour"] <= 23
+    assert 0 <= context["utc_weekday"] <= 6
+    assert context["atr_fast_to_slow_ratio"] > 0
+
+
+def test_earlier_candidate_context_is_independent_of_future_candles():
+    data = candles()
+    original = generate(data)
+    changed = [dict(row) for row in data]
+    for row in changed[70:]:
+        for key in ("open", "high", "low", "close"):
+            row[key] *= 1.2
+    modified = generate(changed)
+    original_rows = {
+        (row["signal_index"], row["strategy"], row["direction"]): row["market_context"]
+        for row in original["candidates"] if row["signal_index"] < 70
+    }
+    modified_rows = {
+        (row["signal_index"], row["strategy"], row["direction"]): row["market_context"]
+        for row in modified["candidates"] if row["signal_index"] < 70
+    }
+    assert original_rows == modified_rows
