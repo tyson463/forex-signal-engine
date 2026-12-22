@@ -1,0 +1,205 @@
+"""Research-only strategy tournament with conservative OHLC trade simulation.
+
+This module never connects to a broker or submits orders. Strategy candidates
+must be generated using information available at their entry timestamp. The
+tournament scores candidates on subsequent completed candles only.
+"""
+from math import isfinite, sqrt
+
+
+def _finite(value, name):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+        raise ValueError(f"{name} must be a finite number")
+    return float(value)
+
+
+def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
+    """Simulate one candidate; if SL and TP occur in one bar, assume SL first.
+
+    Candidate fields: strategy, regime, direction, entry_index, entry_price,
+    stop_price, target_price, max_holding_bars. Entry is assumed to have
+    occurred at entry_price at entry_index; caller must supply executable-side
+    pricing or account for spread in costs_pips.
+    """
+    if not isinstance(candidate, dict) or not isinstance(candles, (list, tuple)):
+        raise ValueError("candidate and candles have invalid types")
+    strategy = candidate.get("strategy")
+    regime = candidate.get("regime")
+    direction = candidate.get("direction")
+    if not isinstance(strategy, str) or not strategy.strip():
+        raise ValueError("strategy is required")
+    if not isinstance(regime, str) or not regime.strip():
+        raise ValueError("regime is required")
+    if direction not in {"BUY", "SELL"}:
+        raise ValueError("direction must be BUY or SELL")
+    entry_index = candidate.get("entry_index")
+    max_holding = candidate.get("max_holding_bars")
+    if isinstance(entry_index, bool) or not isinstance(entry_index, int) or entry_index < 0:
+        raise ValueError("entry_index must be a non-negative integer")
+    if isinstance(max_holding, bool) or not isinstance(max_holding, int) or max_holding < 1:
+        raise ValueError("max_holding_bars must be a positive integer")
+    pip_size = _finite(pip_size, "pip_size")
+    costs_pips = _finite(costs_pips, "costs_pips")
+    entry = _finite(candidate.get("entry_price"), "entry_price")
+    stop = _finite(candidate.get("stop_price"), "stop_price")
+    target = _finite(candidate.get("target_price"), "target_price")
+    if pip_size <= 0 or costs_pips < 0 or entry <= 0:
+        raise ValueError("pip_size and entry_price must be positive; costs cannot be negative")
+    if direction == "BUY" and not stop < entry < target:
+        raise ValueError("BUY requires stop < entry < target")
+    if direction == "SELL" and not target < entry < stop:
+        raise ValueError("SELL requires target < entry < stop")
+    if entry_index >= len(candles) - 1:
+        return None
+
+    end = min(len(candles), entry_index + 1 + max_holding)
+    exit_price = None
+    exit_index = None
+    exit_reason = None
+    for index in range(entry_index + 1, end):
+        bar = candles[index]
+        if not isinstance(bar, dict):
+            raise ValueError(f"candle {index} must be a mapping")
+        o = _finite(bar.get("open"), f"candle {index} open")
+        h = _finite(bar.get("high"), f"candle {index} high")
+        l = _finite(bar.get("low"), f"candle {index} low")
+        c = _finite(bar.get("close"), f"candle {index} close")
+        if min(o, h, l, c) <= 0 or h < max(o, c, l) or l > min(o, c, h):
+            raise ValueError(f"candle {index} has invalid OHLC")
+        if direction == "BUY":
+            stop_hit, target_hit = l <= stop, h >= target
+            if stop_hit:  # Conservative tie-break, including bars touching both.
+                exit_price = min(o, stop)
+                exit_reason = "STOP"
+            elif target_hit:
+                exit_price = max(o, target)
+                exit_reason = "TARGET"
+        else:
+            stop_hit, target_hit = h >= stop, l <= target
+            if stop_hit:
+                exit_price = max(o, stop)
+                exit_reason = "STOP"
+            elif target_hit:
+                exit_price = min(o, target)
+                exit_reason = "TARGET"
+        if exit_price is not None:
+            exit_index = index
+            break
+
+    if exit_price is None:
+        exit_index = end - 1
+        exit_price = _finite(candles[exit_index].get("close"), "time-stop close")
+        exit_reason = "TIME"
+    sign = 1.0 if direction == "BUY" else -1.0
+    gross = sign * (exit_price - entry) / pip_size
+    net = gross - costs_pips
+    return {
+        "strategy": strategy,
+        "regime": regime,
+        "direction": direction,
+        "entry_index": entry_index,
+        "exit_index": exit_index,
+        "exit_reason": exit_reason,
+        "gross_pips": round(gross, 6),
+        "costs_pips": round(costs_pips, 6),
+        "net_pips": round(net, 6),
+        "research_only": True,
+        "orders_submitted": False,
+    }
+
+
+def _metrics(rows):
+    values = [float(row["net_pips"]) for row in rows]
+    wins = [value for value in values if value > 0]
+    losses = [-value for value in values if value < 0]
+    gross_profit, gross_loss = sum(wins), sum(losses)
+    equity = peak = drawdown = 0.0
+    for value in values:
+        equity += value
+        peak = max(peak, equity)
+        drawdown = max(drawdown, peak - equity)
+    mean = sum(values) / len(values) if values else 0.0
+    variance = sum((value - mean) ** 2 for value in values) / (len(values) - 1) if len(values) > 1 else 0.0
+    return {
+        "trade_count": len(values),
+        "win_rate": round(len(wins) / len(values), 4) if values else 0.0,
+        "net_pips": round(sum(values), 4),
+        "expectancy_pips": round(mean, 4),
+        "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss else (float("inf") if gross_profit else 0.0),
+        "max_drawdown_pips": round(drawdown, 4),
+        "standard_error_pips": round(sqrt(variance / len(values)), 6) if values else 0.0,
+    }
+
+
+def evaluate_tournament(trades):
+    """Rank strategy/regime combinations using only supplied completed outcomes."""
+    if not isinstance(trades, (list, tuple)):
+        raise ValueError("trades must be a list or tuple")
+    groups = {}
+    for trade in trades:
+        if not isinstance(trade, dict) or not {"strategy", "regime", "net_pips"} <= trade.keys():
+            raise ValueError("each trade needs strategy, regime and net_pips")
+        value = _finite(trade["net_pips"], "net_pips")
+        key = (str(trade["strategy"]), str(trade["regime"]))
+        groups.setdefault(key, []).append({**trade, "net_pips": value})
+    results = []
+    for (strategy, regime), rows in sorted(groups.items()):
+        results.append({"strategy": strategy, "regime": regime, **_metrics(rows)})
+    return {"groups": results, "research_only": True, "orders_submitted": False}
+
+
+def fit_regime_selector(trades, *, min_trades=30, confidence_z=1.96):
+    """Fit a conservative regime->strategy map from TRAINING outcomes only.
+
+    A strategy is eligible only when its mean net pips minus z*standard-error
+    is positive. Insufficient evidence maps to WAIT, not a forced strategy.
+    """
+    if isinstance(min_trades, bool) or not isinstance(min_trades, int) or min_trades < 2:
+        raise ValueError("min_trades must be an integer >= 2")
+    z = _finite(confidence_z, "confidence_z")
+    if z <= 0:
+        raise ValueError("confidence_z must be positive")
+    report = evaluate_tournament(trades)
+    by_regime = {}
+    for row in report["groups"]:
+        if row["trade_count"] < min_trades:
+            continue
+        lower_bound = row["expectancy_pips"] - z * row["standard_error_pips"]
+        if lower_bound > 0:
+            by_regime.setdefault(row["regime"], []).append((lower_bound, row["strategy"]))
+    selected = {
+        regime: max(options, key=lambda item: (item[0], item[1]))[1]
+        for regime, options in by_regime.items()
+    }
+    return {
+        "selector_version": "regime-tournament-0.1",
+        "strategy_by_regime": selected,
+        "untrained_regimes": sorted({str(row["regime"]) for row in trades} - set(selected)),
+        "min_trades": min_trades,
+        "confidence_z": z,
+        "research_only": True,
+        "orders_submitted": False,
+    }
+
+
+def walk_forward_folds(total_bars, *, min_train_bars, validation_bars, step_bars=None, embargo_bars=4):
+    """Return chronological expanding-window folds with a purge/embargo gap."""
+    values = (total_bars, min_train_bars, validation_bars, embargo_bars)
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in values):
+        raise ValueError("fold sizes must be integers")
+    if total_bars < 1 or min_train_bars < 1 or validation_bars < 1 or embargo_bars < 0:
+        raise ValueError("invalid fold sizes")
+    step = validation_bars if step_bars is None else step_bars
+    if isinstance(step, bool) or not isinstance(step, int) or step < 1:
+        raise ValueError("step_bars must be a positive integer")
+    folds = []
+    validation_start = min_train_bars + embargo_bars
+    while validation_start + validation_bars <= total_bars:
+        folds.append({
+            "train_start": 0,
+            "train_end": validation_start - embargo_bars,
+            "validation_start": validation_start,
+            "validation_end": validation_start + validation_bars,
+        })
+        validation_start += step
+    return folds

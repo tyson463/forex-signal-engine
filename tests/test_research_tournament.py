@@ -1,0 +1,110 @@
+import pytest
+
+from research_tournament import (
+    evaluate_tournament,
+    fit_regime_selector,
+    simulate_candidate,
+    walk_forward_folds,
+)
+
+
+def candles(rows):
+    return [
+        {"open": o, "high": h, "low": l, "close": c}
+        for o, h, l, c in rows
+    ]
+
+
+def test_buy_target_and_costs_are_applied():
+    bars = candles([(1.1000, 1.1010, 1.0995, 1.1005), (1.1005, 1.1030, 1.1000, 1.1020)])
+    trade = simulate_candidate({
+        "strategy": "breakout", "regime": "TREND", "direction": "BUY",
+        "entry_index": 0, "entry_price": 1.1000, "stop_price": 1.0990,
+        "target_price": 1.1020, "max_holding_bars": 3,
+    }, bars, costs_pips=0.5)
+    assert trade["exit_reason"] == "TARGET"
+    assert trade["net_pips"] == pytest.approx(19.5)
+    assert trade["orders_submitted"] is False
+
+
+def test_same_bar_stop_and_target_assumes_adverse_stop_first():
+    bars = candles([(1.1000, 1.1010, 1.0995, 1.1002), (1.1000, 1.1030, 1.0980, 1.1010)])
+    trade = simulate_candidate({
+        "strategy": "range", "regime": "RANGE", "direction": "BUY",
+        "entry_index": 0, "entry_price": 1.1000, "stop_price": 1.0990,
+        "target_price": 1.1020, "max_holding_bars": 2,
+    }, bars)
+    assert trade["exit_reason"] == "STOP"
+    assert trade["net_pips"] == pytest.approx(-10.0)
+
+
+def test_sell_gap_through_stop_gets_worse_open_fill():
+    bars = candles([(1.1000, 1.1010, 1.0995, 1.1000), (1.1020, 1.1030, 1.1000, 1.1010)])
+    trade = simulate_candidate({
+        "strategy": "trend", "regime": "TREND", "direction": "SELL",
+        "entry_index": 0, "entry_price": 1.1000, "stop_price": 1.1010,
+        "target_price": 1.0980, "max_holding_bars": 2,
+    }, bars)
+    assert trade["exit_reason"] == "STOP"
+    assert trade["gross_pips"] == pytest.approx(-20.0)
+
+
+def test_time_stop_uses_last_available_close():
+    bars = candles([(1.1000, 1.1010, 1.0995, 1.1000), (1.1000, 1.1005, 1.0995, 1.1002), (1.1002, 1.1010, 1.1000, 1.1008)])
+    trade = simulate_candidate({
+        "strategy": "trend", "regime": "TREND", "direction": "BUY",
+        "entry_index": 0, "entry_price": 1.1000, "stop_price": 1.0990,
+        "target_price": 1.1020, "max_holding_bars": 2,
+    }, bars)
+    assert trade["exit_reason"] == "TIME"
+    assert trade["exit_index"] == 2
+
+
+def test_candidate_cannot_enter_without_future_bar():
+    bars = candles([(1.1, 1.101, 1.099, 1.1)])
+    candidate = {
+        "strategy": "trend", "regime": "TREND", "direction": "BUY",
+        "entry_index": 0, "entry_price": 1.1, "stop_price": 1.099,
+        "target_price": 1.102, "max_holding_bars": 2,
+    }
+    assert simulate_candidate(candidate, bars) is None
+
+
+def test_selector_waits_for_sufficient_positive_evidence():
+    trades = [{"strategy": "trend", "regime": "TREND", "net_pips": 2.0} for _ in range(35)]
+    trades += [{"strategy": "range", "regime": "RANGE", "net_pips": -1.0} for _ in range(40)]
+    selector = fit_regime_selector(trades, min_trades=30)
+    assert selector["strategy_by_regime"] == {"TREND": "trend"}
+    assert selector["untrained_regimes"] == ["RANGE"]
+
+
+def test_selector_rejects_small_samples_and_uncertain_edge():
+    trades = [{"strategy": "trend", "regime": "TREND", "net_pips": 1.0} for _ in range(8)]
+    selector = fit_regime_selector(trades, min_trades=30)
+    assert selector["strategy_by_regime"] == {}
+    assert selector["untrained_regimes"] == ["TREND"]
+
+
+def test_tournament_groups_by_strategy_and_regime():
+    report = evaluate_tournament([
+        {"strategy": "trend", "regime": "TREND", "net_pips": 2.0},
+        {"strategy": "trend", "regime": "TREND", "net_pips": -1.0},
+        {"strategy": "range", "regime": "RANGE", "net_pips": 1.0},
+    ])
+    assert len(report["groups"]) == 2
+    trend = next(row for row in report["groups"] if row["strategy"] == "trend")
+    assert trend["trade_count"] == 2
+    assert trend["net_pips"] == 1.0
+
+
+def test_walk_forward_folds_are_chronological_and_embargoed():
+    folds = walk_forward_folds(100, min_train_bars=40, validation_bars=20, step_bars=20, embargo_bars=4)
+    assert folds == [
+        {"train_start": 0, "train_end": 40, "validation_start": 44, "validation_end": 64},
+        {"train_start": 0, "train_end": 60, "validation_start": 64, "validation_end": 84},
+    ]
+
+
+def test_walk_forward_rejects_invalid_sizes():
+    with pytest.raises(ValueError):
+        walk_forward_folds(100, min_train_bars=0, validation_bars=20)
