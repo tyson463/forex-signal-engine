@@ -1650,7 +1650,17 @@ def get_research_tournament_samples(
         "total_samples": total,
         "limit": limit,
         "offset": offset,
-        "samples": [dict(zip(fields, row)) for row in rows],
+        "samples": [
+            {
+                **dict(zip(fields, row)),
+                # Keep the public API key stable across database row factories.
+                "features": (
+                    row[8] if not isinstance(row, dict)
+                    else row.get("features", row.get("features_json", {}))
+                ),
+            }
+            for row in rows
+        ],
         "research_only": True,
         "orders_submitted": False,
     }
