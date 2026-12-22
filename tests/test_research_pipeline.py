@@ -198,3 +198,50 @@ def test_runner_labels_entry_hour_spread_proxy_and_fallback():
     assert result["cost_model"]["type"] == "per_trade_spread_only_proxy"
     assert result["cost_model"]["hourly_entry_profile_used"] is True
     assert result["cost_model"]["spread_estimator"] == "utc_hour_empirical_p90_with_overall_p90_fallback"
+
+
+def test_runner_builds_leakage_controlled_supervised_dataset_summary(monkeypatch):
+    import research_pipeline
+
+    candles = [
+        {"timestamp": 60 * i, "open": 1.1, "high": 1.101,
+         "low": 1.099, "close": 1.1, "complete": True}
+        for i in range(90)
+    ]
+    context = {
+        "atr_price": 0.001, "atr_fast_to_slow_ratio": 1.0,
+        "ema_separation_atr": 0.5, "ema20_slope_5bar_atr": 0.1,
+        "directional_efficiency_10bar": 0.6, "rsi14": 55.0,
+        "close_position_20bar_range": 0.7, "body_to_range": 0.5,
+        "upper_wick_to_range": 0.2, "lower_wick_to_range": 0.1,
+        "utc_hour": 9, "utc_weekday": 1, "candle_direction": "UP",
+    }
+    monkeypatch.setattr(
+        research_pipeline, "generate_research_candidates",
+        lambda *args, **kwargs: {
+            "candidate_count": 1,
+            "candidates": [{
+                "strategy": "trend_pullback", "regime": "TREND", "direction": "BUY",
+                "entry_index": 60, "entry_bar_index": 60,
+                "entry_price": 1.1, "stop_price": 1.099,
+                "target_price": 1.102, "max_holding_bars": 16,
+                "costs_pips": 0.1, "entry_timestamp": 3600,
+                "signal_timestamp": 3540, "strategy_version": "test-1",
+                "market_context": context,
+                "independence_group": "UTC_BLOCK|1",
+            }],
+        },
+    )
+    result = run_research_tournament(
+        {"history": {"EURUSD": {"timeframe": "M1", "segments": [candles]}}},
+        pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 0.1},
+    )
+    summary = result["supervised_dataset_summary"]
+    assert summary["eligible_label_count"] == 1
+    assert summary["independent_group_count"] == 1
+    assert summary["label_counts"] == {"positive": 0, "negative": 1}
+    assert summary["direction_label_counts"]["BUY"]["negative"] == 1
+    assert summary["training_performed"] is False
+    assert summary["orders_submitted"] is False
+    assert summary["cluster_weight_sum_min"] == 1.0
+    assert summary["cluster_weight_sum_max"] == 1.0
