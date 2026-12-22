@@ -111,10 +111,10 @@ def test_research_sample_inspection_is_authorized_and_paginated(monkeypatch):
             if normalized.startswith("SELECT COUNT(*) FROM research_supervised_samples"):
                 return self._result((2,))
             if normalized.startswith("SELECT sample_index"):
-                return self._result(((
+                return self._result((
                     0, "EURUSD", "trend_pullback", "TREND", "BUY",
                     100, 200, "block-1", {"rsi14": 52.0}, 1, 3.0, 0.5, 1.0,
-                ),))
+                ))
             raise AssertionError(f"Unexpected query: {normalized}")
 
         @staticmethod
