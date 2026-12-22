@@ -224,7 +224,7 @@ def _market_data_lease_heartbeat(owner_id, stop_event, lost_event, worker_name):
             # could let research overlap the same cTrader history calls. Mark
             # it to stop at its next safe checkpoint, but retain the lease
             # until the worker's finally block releases it.
-            if not yield_requested and _research_tournament_is_queued():
+            if worker_name == "m1_scanner" and not yield_requested and _research_tournament_is_queued():
                 yield_requested = True
                 lost_event.set()
                 logger.warning(
@@ -250,7 +250,7 @@ def _assert_market_data_lease(lost_event, worker_name):
     # Check at every existing safe checkpoint as well as from the heartbeat.
     # This avoids waiting for the next 30-second heartbeat when a scan phase
     # has just completed and research is already queued.
-    if not lost_event.is_set() and _research_tournament_is_queued():
+    if worker_name == "m1_scanner" and not lost_event.is_set() and _research_tournament_is_queued():
         lost_event.set()
         logger.warning(
             "MARKET_DATA_LEASE stage=research_yield_checkpoint worker=%s",
