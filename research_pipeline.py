@@ -5,7 +5,7 @@ from candidate_generator import generate_research_candidates
 from ctrader_trendbars import PERIOD_SECONDS
 from research_tournament import (evaluate_directional_tournament, evaluate_tournament,
                                   evaluate_walk_forward, simulate_candidate)
-from research_dataset import build_context_supervised_dataset
+from research_dataset import build_context_supervised_dataset\nfrom research_model import evaluate_supervised_walk_forward
 
 
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
@@ -159,6 +159,18 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
 
     supervised_dataset = build_context_supervised_dataset(all_trades)
     supervised_rows = supervised_dataset["rows"]
+    maximum_period_seconds = max(
+        (PERIOD_SECONDS.get(item.get("timeframe"), 0)
+         for item in history_result["history"].values() if isinstance(item, dict)),
+        default=0,
+    )
+    supervised_model_evaluation = evaluate_supervised_walk_forward(
+        supervised_rows,
+        folds=3,
+        min_train_groups=48,
+        min_validation_groups=12,
+        embargo_seconds=max_holding_bars * maximum_period_seconds,
+    )
     supervised_groups = {}
     label_counts = {"positive": 0, "negative": 0}
     direction_counts = {}
@@ -219,7 +231,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             "commission_included": False, "slippage_included": False,
             "swap_included": False, "production_eligible": False,
         },
-        "totals": totals, "supervised_dataset_summary": supervised_dataset_summary,
+        "totals": totals, "supervised_dataset_summary": supervised_dataset_summary,\n        "supervised_model_evaluation": supervised_model_evaluation,
         "supervised_dataset": supervised_dataset,
         "research_only": True, "execution_enabled": False, "orders_submitted": False,
     }
