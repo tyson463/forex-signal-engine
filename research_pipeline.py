@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from candidate_generator import generate_research_candidates
 from ctrader_trendbars import PERIOD_SECONDS
-from research_tournament import evaluate_tournament, simulate_candidate
+from research_tournament import evaluate_tournament, evaluate_walk_forward, simulate_candidate
 
 
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
@@ -42,6 +42,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             continue
 
         symbol_trades = []
+        walk_forward_segments = []
         for segment_number, candles in enumerate(segments):
             totals["segments_seen"] += 1
             if not isinstance(candles, list) or len(candles) < 62:
@@ -55,6 +56,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                 max_holding_bars=max_holding_bars,
             )
             totals["candidates"] += generated["candidate_count"]
+            segment_trades = []
             for candidate in generated["candidates"]:
                 if candidate["entry_index"] + max_holding_bars > len(candles):
                     totals["incomplete_horizon_skipped"] += 1
@@ -87,13 +89,55 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                     "research_only": True, "orders_submitted": False,
                 })
                 symbol_trades.append(trade)
+                segment_trades.append(trade)
                 all_trades.append(trade)
                 totals["simulated"] += 1
+
+            # Each contiguous segment is validated independently. Local candle
+            # indices never leak across real market gaps or weekend boundaries.
+            if len(candles) >= 200:
+                train_bars = max(120, int(len(candles) * 0.50))
+                validation_bars = max(60, int(len(candles) * 0.20))
+                embargo_bars = max_holding_bars
+                walk_forward_segments.append({
+                    "segment_number": segment_number,
+                    "bar_count": len(candles),
+                    "baseline": evaluate_walk_forward(
+                        segment_trades, total_bars=len(candles),
+                        min_train_bars=train_bars,
+                        validation_bars=validation_bars,
+                        step_bars=validation_bars,
+                        embargo_bars=embargo_bars,
+                    ),
+                    "spread_1_5x": evaluate_walk_forward(
+                        [{**trade, "net_pips": trade["stress_net_pips_1_5x_spread"]}
+                         for trade in segment_trades],
+                        total_bars=len(candles), min_train_bars=train_bars,
+                        validation_bars=validation_bars,
+                        step_bars=validation_bars, embargo_bars=embargo_bars,
+                    ),
+                    "spread_2x": evaluate_walk_forward(
+                        [{**trade, "net_pips": trade["stress_net_pips_2x_spread"]}
+                         for trade in segment_trades],
+                        total_bars=len(candles), min_train_bars=train_bars,
+                        validation_bars=validation_bars,
+                        step_bars=validation_bars, embargo_bars=embargo_bars,
+                    ),
+                    "research_only": True, "orders_submitted": False,
+                })
+            else:
+                walk_forward_segments.append({
+                    "segment_number": segment_number,
+                    "bar_count": len(candles),
+                    "status": "insufficient_segment_length",
+                    "research_only": True, "orders_submitted": False,
+                })
 
         symbol_reports[symbol] = {
             "timeframe": period, "segments_seen": len(segments),
             "trade_count": len(symbol_trades),
             "metrics": evaluate_tournament(symbol_trades),
+            "walk_forward_segments": walk_forward_segments,
             "research_only": True, "orders_submitted": False,
         }
 

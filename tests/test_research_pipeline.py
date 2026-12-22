@@ -119,3 +119,40 @@ def test_runner_reports_spread_stress_and_marks_missing_costs(monkeypatch):
     assert trade["stress_net_pips_2x_spread"] == -2.0
     assert result["cost_model"]["commission_included"] is False
     assert result["cost_model"]["production_eligible"] is False
+
+
+def test_walk_forward_is_integrated_per_contiguous_segment(monkeypatch):
+    import research_pipeline
+
+    candles = [
+        {"timestamp": 60 * i, "open": 1.1, "high": 1.101,
+         "low": 1.099, "close": 1.1, "complete": True}
+        for i in range(300)
+    ]
+    def candidates(*args, **kwargs):
+        rows = []
+        for i in range(80, 280, 5):
+            rows.append({
+                "strategy": "test", "regime": "TREND", "direction": "BUY",
+                "entry_index": i, "entry_bar_index": i,
+                "entry_price": 1.1, "stop_price": 1.09,
+                "target_price": 1.12, "max_holding_bars": 3,
+                "costs_pips": 1.0, "entry_timestamp": 60 * i,
+                "signal_timestamp": 60 * (i - 1), "strategy_version": "test-1",
+            })
+        return {"candidate_count": len(rows), "candidates": rows}
+    monkeypatch.setattr(research_pipeline, "generate_research_candidates", candidates)
+    history = {"history": {
+        "EURUSD": {"timeframe": "M1", "segments": [candles]},
+        "GBPUSD": {"timeframe": "M1", "segments": [candles]},
+    }}
+    result = run_research_tournament(
+        history, pip_sizes={"EURUSD": 0.0001, "GBPUSD": 0.0001},
+        spreads_pips={"EURUSD": 1.0, "GBPUSD": 1.0},
+        max_holding_bars=3,
+    )
+    wf = result["symbols"]["EURUSD"]["walk_forward_segments"][0]
+    assert "baseline" in wf
+    assert wf["baseline"]["research_only"] is True
+    assert wf["baseline"]["orders_submitted"] is False
+    assert len(wf["baseline"]["folds"]) >= 1
