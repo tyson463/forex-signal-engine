@@ -38,12 +38,14 @@ def test_history_pager_batches_pairs_with_independent_cursors_and_deduplicates()
             cursor = kwargs["to_timestamp_ms"][symbol]
             if symbol == "EURUSD" and len(calls) == 1:
                 output.update(page(symbol, [candle(600), candle(660), candle(720)]))
-            elif symbol == "EURUSD":
+            elif symbol == "EURUSD" and len(calls) == 2:
                 output.update(page(symbol, [candle(480), candle(540), candle(600)], False))
-            elif len(calls) == 1:
+            elif symbol == "GBPUSD" and len(calls) == 1:
                 output.update(page(symbol, [candle(1200), candle(1260), candle(1320)]))
-            else:
+            elif symbol == "GBPUSD" and len(calls) == 2:
                 output.update(page(symbol, [candle(1080), candle(1140), candle(1200)], False))
+            else:
+                output.update(page(symbol, [], False))
         return output
 
     result = fetch_demo_research_history(
@@ -53,9 +55,11 @@ def test_history_pager_batches_pairs_with_independent_cursors_and_deduplicates()
     )
     eur = result["history"]["EURUSD"]
     gbp = result["history"]["GBPUSD"]
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert calls[1]["to_timestamp_ms"]["EURUSD"] == 599999
     assert calls[1]["to_timestamp_ms"]["GBPUSD"] == 1199999
+    assert calls[2]["to_timestamp_ms"]["EURUSD"] == 479999
+    assert calls[2]["to_timestamp_ms"]["GBPUSD"] == 1079999
     assert [row["timestamp"] for row in eur["candles"]] == [480, 540, 600, 660, 720]
     assert eur["pages_fetched"] == 2 and gbp["pages_fetched"] == 2
     assert result["orders_submitted"] is False
@@ -94,3 +98,28 @@ def test_history_preserves_verified_symbol_id_and_price_digits_for_tick_research
     item = result["history"]["EURUSD"]
     assert item["symbol_id"] == 321
     assert item["digits"] == 5
+
+
+def test_history_pager_continues_after_499_of_500_bars_even_when_has_more_false():
+    calls = []
+    first = [candle(100000 - i * 60) for i in range(499)]
+    second = [candle(70000 - i * 60) for i in range(499)]
+
+    def fetcher(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return page("EURUSD", first, has_more=False)
+        if len(calls) == 2:
+            return page("EURUSD", second, has_more=False)
+        return page("EURUSD", [], has_more=False)
+
+    result = fetch_demo_research_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD"], period="M1", count=500,
+        pages=4, end_timestamp_ms=999999999, fetch_page=fetcher,
+    )
+    item = result["history"]["EURUSD"]
+    assert len(calls) == 3
+    assert item["pages_fetched"] == 2
+    assert item["candle_count"] == 998
+    assert result["orders_submitted"] is False
