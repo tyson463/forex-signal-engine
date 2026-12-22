@@ -207,9 +207,31 @@ def _release_market_data_lease(owner_id: str) -> None:
         )
 
 
+def _research_tournament_is_queued() -> bool:
+    """Return whether a read-only research tournament is waiting for market data."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM research_tournament_jobs WHERE status='queued')"
+        ).fetchone()
+    return bool(row and row[0])
+
+
 def _market_data_lease_heartbeat(owner_id, stop_event, lost_event, worker_name):
+    yield_requested = False
     while not stop_event.wait(MARKET_DATA_LEASE_HEARTBEAT_SECONDS):
         try:
+            # An active M1 scan must not drop its lease mid-request: doing so
+            # could let research overlap the same cTrader history calls. Mark
+            # it to stop at its next safe checkpoint, but retain the lease
+            # until the worker's finally block releases it.
+            if not yield_requested and _research_tournament_is_queued():
+                yield_requested = True
+                lost_event.set()
+                logger.warning(
+                    "MARKET_DATA_LEASE stage=research_yield_requested "
+                    "worker=%s owner_id=%s",
+                    worker_name, owner_id,
+                )
             if not _renew_market_data_lease(owner_id):
                 lost_event.set()
                 logger.error(
@@ -225,6 +247,15 @@ def _market_data_lease_heartbeat(owner_id, stop_event, lost_event, worker_name):
 
 
 def _assert_market_data_lease(lost_event, worker_name):
+    # Check at every existing safe checkpoint as well as from the heartbeat.
+    # This avoids waiting for the next 30-second heartbeat when a scan phase
+    # has just completed and research is already queued.
+    if not lost_event.is_set() and _research_tournament_is_queued():
+        lost_event.set()
+        logger.warning(
+            "MARKET_DATA_LEASE stage=research_yield_checkpoint worker=%s",
+            worker_name,
+        )
     if lost_event.is_set():
         raise RuntimeError(f"{worker_name}_market_data_lease_lost")
 
