@@ -128,6 +128,30 @@ def _init_schema() -> None:
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_supervised_samples (
+                job_id TEXT NOT NULL REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
+                sample_index INTEGER NOT NULL CHECK (sample_index >= 0),
+                symbol TEXT NOT NULL,
+                strategy TEXT NOT NULL,
+                regime TEXT NOT NULL,
+                direction TEXT NOT NULL CHECK (direction IN ('BUY','SELL')),
+                entry_timestamp BIGINT NOT NULL,
+                label_end_timestamp BIGINT NOT NULL CHECK (label_end_timestamp > entry_timestamp),
+                independence_group TEXT NOT NULL,
+                features_json JSONB NOT NULL,
+                target SMALLINT NOT NULL CHECK (target IN (0,1)),
+                net_pips DOUBLE PRECISION NOT NULL,
+                net_r DOUBLE PRECISION NOT NULL,
+                cluster_sample_weight DOUBLE PRECISION NOT NULL CHECK (cluster_sample_weight > 0),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (job_id, sample_index)
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS research_supervised_samples_group_idx
+            ON research_supervised_samples (job_id, independence_group)
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS mtf_fallback_runs (
                 id BIGSERIAL PRIMARY KEY,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -1471,7 +1495,31 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "research_only": True, "execution_enabled": False,
             "orders_submitted": False,
         })
+        supervised_rows = tournament.get("supervised_dataset", {}).get("rows", [])
         with _connect() as conn:
+            conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
+            if supervised_rows:
+                conn.executemany("""
+                    INSERT INTO research_supervised_samples (
+                        job_id, sample_index, symbol, strategy, regime, direction,
+                        entry_timestamp, label_end_timestamp, independence_group,
+                        features_json, target, net_pips, net_r, cluster_sample_weight
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb,
+                        %s, %s, %s, %s
+                    )
+                """, [
+                    (
+                        job_id, index, sample["symbol"], sample["strategy"],
+                        sample["regime"], sample["direction"],
+                        sample["entry_timestamp"], sample["label_end_timestamp"],
+                        sample["independence_group"],
+                        json.dumps(sample["features"], allow_nan=False),
+                        sample["target"], sample["net_pips"], sample["net_r"],
+                        sample["cluster_sample_weight"],
+                    )
+                    for index, sample in enumerate(supervised_rows)
+                ])
             conn.execute("""
                 UPDATE research_tournament_jobs
                 SET status='completed', result_json=%s::jsonb, error_code=NULL, updated_at=NOW()
