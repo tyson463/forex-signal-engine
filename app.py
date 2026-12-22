@@ -141,7 +141,9 @@ def _acquire_market_data_lease(
                     )
                     SELECT %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
                     WHERE NOT EXISTS (
-                        SELECT 1 FROM research_tournament_jobs WHERE status='queued'
+                        SELECT 1 FROM research_tournament_jobs
+                        WHERE status='queued'
+                           OR (status='running' AND updated_at >= NOW() - INTERVAL '5 minutes')
                     )
                     ON CONFLICT (lock_key) DO UPDATE
                     SET owner_id=EXCLUDED.owner_id,
@@ -1811,7 +1813,7 @@ def start_research_tournament(
             UPDATE research_tournament_jobs
             SET status='failed', error_code='worker_interrupted', updated_at=NOW()
             WHERE status IN ('queued','running')
-              AND updated_at < NOW() - INTERVAL '45 minutes'
+              AND updated_at < NOW() - INTERVAL '5 minutes'
         """)
         active = conn.execute("""
             SELECT job_id FROM research_tournament_jobs
@@ -1849,7 +1851,7 @@ def get_research_tournament_job(
             SET status='failed', error_code='worker_interrupted', updated_at=NOW()
             WHERE job_id=%s
               AND status IN ('queued','running')
-              AND updated_at < NOW() - INTERVAL '45 minutes'
+              AND updated_at < NOW() - INTERVAL '5 minutes'
             RETURNING job_id
         """, (job_id,)).fetchone()
         if interrupted:
