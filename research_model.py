@@ -163,7 +163,7 @@ def _metrics(rows, probabilities):
 
 
 
-def _selection_metrics(rows, probabilities, *, threshold):
+def _selection_metrics(rows, probabilities, *, threshold, return_field="net_r")
     """Score confidence-gated candidates by independent market block, not row count."""
     if len(rows) != len(probabilities):
         raise ValueError("rows and probabilities must have equal length")
@@ -177,11 +177,18 @@ def _selection_metrics(rows, probabilities, *, threshold):
         if probability >= threshold:
             selected.append(row)
     by_group = {}
+    return_candidate_count = 0
     for row in selected:
         group = row.get("independence_group")
         if not isinstance(group, str) or not group:
             raise ValueError("every selected row needs an independence_group")
-        by_group.setdefault(group, []).append(float(row.get("net_r", 0.0)))
+        if return_field not in row or row[return_field] is None:
+            continue
+        value = row[return_field]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)):
+            raise ValueError(f"{return_field} must be finite when present")
+        by_group.setdefault(group, []).append(float(value))
+        return_candidate_count += 1
     cluster_returns = [sum(values) / len(values) for values in by_group.values()]
     positive = sum(value for value in cluster_returns if value > 0)
     negative = -sum(value for value in cluster_returns if value < 0)
@@ -190,6 +197,9 @@ def _selection_metrics(rows, probabilities, *, threshold):
     selected_groups = len(cluster_returns)
     return {
         "threshold": float(threshold),
+        "return_field": return_field,
+        "return_data_available": return_candidate_count > 0,
+        "selected_return_candidate_count": return_candidate_count,
         "selected_candidate_count": len(selected),
         "validation_candidate_count": total_rows,
         "candidate_coverage": len(selected) / total_rows if total_rows else 0.0,
@@ -198,7 +208,7 @@ def _selection_metrics(rows, probabilities, *, threshold):
         "independent_group_coverage": selected_groups / total_groups if total_groups else 0.0,
         "mean_net_r_per_selected_group": sum(cluster_returns) / selected_groups if selected_groups else None,
         "positive_group_rate": sum(value > 0 for value in cluster_returns) / selected_groups if selected_groups else None,
-        "profit_factor_r_by_group": positive / negative if negative > 0 else (None if positive == 0 else "infinite"),
+        "profit_factor_by_group": positive / negative if negative > 0 else (None if positive == 0 else "infinite"),
         "research_only": True,
         "orders_submitted": False,
     }
@@ -225,13 +235,39 @@ def _probability_selection_report(rows, probabilities):
             )
             for threshold in thresholds
         ]
+    cost_sensitivity = {}
+    for label, field in (
+        ("spread_1_5x", "stress_net_r_1_5x_spread"),
+        ("spread_2x", "stress_net_r_2x_spread"),
+    ):
+        cost_sensitivity[label] = {
+            "overall": [
+                _selection_metrics(rows, probabilities, threshold=threshold, return_field=field)
+                for threshold in thresholds
+            ],
+            "by_direction": {},
+        }
+        for direction in ("BUY", "SELL"):
+            selected = [
+                (row, probability) for row, probability in zip(rows, probabilities)
+                if row["features"]["candidate_direction"] == direction
+            ]
+            cost_sensitivity[label]["by_direction"][direction] = [
+                _selection_metrics(
+                    [item[0] for item in selected],
+                    [item[1] for item in selected],
+                    threshold=threshold, return_field=field,
+                )
+                for threshold in thresholds
+            ]
     return {
         "overall": overall,
         "by_direction": by_direction,
+        "cost_sensitivity": cost_sensitivity,
         "interpretation": (
-            "Thresholds are research diagnostics only. Compare net R per independent "
-            "market block alongside candidate and block coverage; no threshold is "
-            "approved for execution."
+            "Thresholds are research diagnostics only. Compare normal-spread and "
+            "1.5x/2x spread-stressed net R per independent market block alongside "
+            "candidate and block coverage; no threshold is approved for execution."
         ),
         "research_only": True,
         "orders_submitted": False,
