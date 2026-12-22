@@ -124,7 +124,7 @@ def test_context_supervised_dataset_uses_only_allowlisted_decision_features():
          "direction": "BUY", "max_favorable_excursion_pips": 50.0},
         {"market_context": context, "net_pips": -1.0, "entry_timestamp": 300,
          "exit_timestamp": 400, "risk_pips": 20.0, "independence_group": "event-2",
-         "direction": "SELL"},
+         "direction": "SELL", "strategy": "range", "regime": "RANGE"},
         {"market_context": context, "net_pips": 0.0, "entry_timestamp": 500,
          "independence_group": "event-3"},
     ]
@@ -137,6 +137,8 @@ def test_context_supervised_dataset_uses_only_allowlisted_decision_features():
         "BUY", "SELL"
     ]
     assert "candidate_direction" in result["feature_names"]
+    assert "candidate_strategy" in result["feature_names"]
+    assert "market_regime" in result["feature_names"]
     assert "future_profit_leak" not in result["rows"][0]["features"]
     assert "max_favorable_excursion_pips" not in result["rows"][0]["features"]
     assert result["training_performed"] is False
@@ -178,6 +180,7 @@ def test_context_supervised_dataset_uses_risk_normalized_deadband_and_valid_hori
         "market_context": features, "entry_timestamp": 100,
         "exit_timestamp": 200, "risk_pips": 10.0,
         "independence_group": "g1", "direction": "BUY",
+        "strategy": "trend", "regime": "TREND",
     }
     rows = [
         {**base, "net_pips": 2.0},
@@ -204,10 +207,12 @@ def test_context_supervised_dataset_weights_overlapping_cluster_as_one_vote():
     rows = [
         {"market_context": context, "net_pips": 2.0, "risk_pips": 10.0,
          "entry_timestamp": 100, "exit_timestamp": 200,
-         "independence_group": "same-market-block", "direction": "BUY"},
+         "independence_group": "same-market-block", "direction": "BUY",
+         "strategy": "trend", "regime": "TREND"},
         {"market_context": context, "net_pips": -1.0, "risk_pips": 10.0,
          "entry_timestamp": 110, "exit_timestamp": 210,
-         "independence_group": "same-market-block", "direction": "SELL"},
+         "independence_group": "same-market-block", "direction": "SELL",
+         "strategy": "reversion", "regime": "RANGE"},
     ]
     result = build_context_supervised_dataset(rows)
     weights = [item["cluster_sample_weight"] for item in result["rows"]]
