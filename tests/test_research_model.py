@@ -1,0 +1,91 @@
+import pytest
+
+from research_model import (
+    evaluate_supervised_walk_forward,
+    fit_weighted_logistic,
+    predict_probability,
+)
+
+
+NUMERIC = (
+    "atr_price", "atr_fast_to_slow_ratio", "ema_separation_atr",
+    "ema20_slope_5bar_atr", "directional_efficiency_10bar", "rsi14",
+    "close_position_20bar_range", "body_to_range", "upper_wick_to_range",
+    "lower_wick_to_range", "utc_hour", "utc_weekday",
+)
+
+
+def sample(i, *, direction=None, target=None, group=None, timestamp=None, label_end=None):
+    direction = direction or ("BUY" if i % 2 == 0 else "SELL")
+    target = (1 if direction == "BUY" else 0) if target is None else target
+    features = {name: float((i % 13) + j / 10) for j, name in enumerate(NUMERIC)}
+    features.update({
+        "candle_direction": "UP" if i % 2 == 0 else "DOWN",
+        "candidate_direction": direction,
+        "candidate_strategy": "trend" if i % 3 else "reversion",
+        "market_regime": "TREND" if i % 4 else "RANGE",
+    })
+    return {
+        "features": features, "target": target,
+        "net_r": 0.2 if target else -0.1,
+        "cluster_sample_weight": 1.0,
+        "independence_group": group or f"g-{i}",
+        "entry_timestamp": timestamp if timestamp is not None else 1000 + i * 100,
+        "label_end_timestamp": label_end if label_end is not None else 1030 + i * 100,
+        "symbol": "EURUSD", "strategy": "trend",
+    }
+
+
+def test_weighted_logistic_fit_is_deterministic_and_predicts_bounded_probability():
+    rows = [sample(i) for i in range(100)]
+    first = fit_weighted_logistic(rows)
+    second = fit_weighted_logistic(rows)
+    assert first["coefficients"] == second["coefficients"]
+    probability = predict_probability(first, sample(102)["features"])
+    assert 0.0 < probability < 1.0
+    assert first["research_only"] is True
+    assert first["orders_submitted"] is False
+
+
+def test_unknown_categories_are_handled_without_refitting_vocabulary():
+    rows = [sample(i) for i in range(80)]
+    model = fit_weighted_logistic(rows)
+    future = sample(81)["features"]
+    future["candidate_strategy"] = "never-seen-in-training"
+    assert 0.0 < predict_probability(model, future) < 1.0
+    assert "candidate_strategy=__UNKNOWN__" in model["columns"]
+
+
+def test_walk_forward_purges_training_labels_that_reach_validation_start():
+    rows = [sample(i) for i in range(240)]
+    result = evaluate_supervised_walk_forward(
+        rows, folds=3, min_train_groups=30, min_validation_groups=10,
+        embargo_seconds=60,
+    )
+    scored = [fold for fold in result["folds"] if fold["status"] == "SCORED"]
+    assert len(scored) == 3
+    for fold in scored:
+        assert fold["train_validation_group_overlap"] == 0
+        assert fold["train_label_purge_cutoff"] == fold["validation_start"] - 60
+        assert fold["model"]["sample_count"] == fold["validation_rows"]
+        assert "direction_only_baseline" in fold
+        assert "majority_baseline" in fold
+    assert result["research_only"] is True
+    assert result["orders_submitted"] is False
+
+
+def test_insufficient_independent_history_does_not_claim_training():
+    result = evaluate_supervised_walk_forward(
+        [sample(i) for i in range(10)], folds=3,
+        min_train_groups=48, min_validation_groups=12,
+    )
+    assert result["status"] == "INSUFFICIENT_CHRONOLOGICAL_DATA"
+    assert result["training_performed"] is False
+    assert result["promotion_eligible"] is False
+
+
+def test_cluster_weights_are_used_and_invalid_weights_rejected():
+    rows = [sample(i) for i in range(80)]
+    rows[0]["cluster_sample_weight"] = 0.0
+    with pytest.raises(ValueError):
+        fit_weighted_logistic(rows)
