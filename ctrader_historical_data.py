@@ -18,7 +18,7 @@ from ctrader_trendbars import build_trendbars_request, decode_trendbars
 from ctrader_tick_data import (
     MAX_TICK_WINDOW_MS, MAX_TO_TIMESTAMP_MS, build_tick_request,
     decode_tick_series, next_tick_page_to_timestamp,
-    pair_bid_ask_ticks, summarize_spread_distribution,
+    pair_bid_ask_ticks, summarize_spread_distribution, summarize_bid_ask_tick_maps,
 )
 
 
@@ -686,12 +686,15 @@ def fetch_demo_historical_quote_history(
             if result.done():
                 return
             if state["window_index"] >= len(windows):
-                bids = [collected["BID"][ts] for ts in sorted(collected["BID"])]
-                asks = [collected["ASK"][ts] for ts in sorted(collected["ASK"])]
-                paired = pair_bid_ask_ticks(
-                    bids, asks, digits=digits, pip_size=float(pip_size),
+                bid_prices = collected["BID"]
+                ask_prices = collected["ASK"]
+                distribution = summarize_bid_ask_tick_maps(
+                    bid_prices, ask_prices, pip_size=float(pip_size),
                     max_quote_age_ms=max_quote_age_ms,
                 )
+                bid_count, ask_count = len(bid_prices), len(ask_prices)
+                bid_prices.clear()
+                ask_prices.clear()
                 finish(value={
                     "mode": "DEMO", "account_id": account_id,
                     "account_classification_confirmed": True,
@@ -700,10 +703,9 @@ def fetch_demo_historical_quote_history(
                     "from_timestamp_ms": from_timestamp_ms,
                     "to_timestamp_ms": to_timestamp_ms,
                     "page_count": state["total_pages"],
-                    "bid_count": len(bids), "ask_count": len(asks),
-                    "paired_quote_count": len(paired),
-                    "bids": bids, "asks": asks, "paired_quotes": paired,
-                    "spread_distribution": summarize_spread_distribution(paired),
+                    "bid_count": bid_count, "ask_count": ask_count,
+                    "paired_quote_count": distribution["overall"]["sample_count"],
+                    "spread_distribution": distribution,
                     "complete": True,
                 })
                 return
@@ -785,10 +787,7 @@ def fetch_demo_historical_quote_history(
                             raise CTraderAuthError(
                                 "Overlapping historical tick pages disagreed at an inclusive boundary."
                             )
-                        collected[side][timestamp] = {
-                            "timestamp_ms": timestamp,
-                            "price": float(price),
-                        }
+                        collected[side][timestamp] = float(price)
                     state["page_count"] += 1
                     state["total_pages"] += 1
                     next_cursor = next_tick_page_to_timestamp(
