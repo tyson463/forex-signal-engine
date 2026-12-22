@@ -93,3 +93,5 @@ jobs:
 
           echo "::error::Research job did not reach a terminal state within 150 minutes."
           exit 1
+
+# Trigger a fresh read-only research run after the spread-history pagination repair.
