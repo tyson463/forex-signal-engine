@@ -127,7 +127,7 @@ MARKET_DATA_RESEARCH_WAIT_SECONDS = 20 * 60
 def _acquire_market_data_lease(
     owner_id: str, *, wait_seconds: float = 0, yield_to_research: bool = False,
 ) -> bool:
-    """Atomically acquire the shared lease; M1 yields whenever research is queued."""
+    """Atomically acquire the shared lease; M1 yields to queued or live research."""
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
     while True:
         with _connect() as conn:
@@ -152,7 +152,9 @@ def _acquire_market_data_lease(
                         lease_until=NOW() + (%s * INTERVAL '1 second')
                     WHERE market_data_scan_leases.lease_until <= NOW()
                       AND NOT EXISTS (
-                          SELECT 1 FROM research_tournament_jobs WHERE status='queued'
+                          SELECT 1 FROM research_tournament_jobs
+                          WHERE status='queued'
+                             OR (status='running' AND updated_at >= NOW() - INTERVAL '5 minutes')
                       )
                     RETURNING owner_id
                 """, (
