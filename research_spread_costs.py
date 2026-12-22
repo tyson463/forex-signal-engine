@@ -7,9 +7,8 @@ from ctrader_historical_data import fetch_demo_historical_quote_history
 
 
 MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
-# cTrader's historical tick endpoint caps a single request window at seven days.
-# Keep the sample to one bounded window so the page budget is spent traversing
-# active quote history rather than repeatedly opening mostly empty old windows.
+# cTrader permits up to seven days per request, but daily subwindows reset the
+# broker's per-window pagination cap. The total budget remains bounded per pair.
 MAX_SPREAD_HISTORY_DAYS = 7
 MAX_PAGES_PER_QUOTE_WINDOW = 32
 MAX_TOTAL_QUOTE_PAGES = 256
