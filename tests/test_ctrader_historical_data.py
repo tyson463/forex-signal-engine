@@ -166,3 +166,21 @@ def test_quote_history_rejects_unbounded_page_configuration_before_broker_access
             to_timestamp_ms=1_700_000_000_000 + 60_000,
             max_total_pages=1000,
         )
+
+
+def test_quote_history_rejects_invalid_symbol_and_quote_age_before_broker_access():
+    import pytest
+    from ctrader_auth import CTraderAuthError
+    from ctrader_historical_data import fetch_demo_historical_quote_history
+    kwargs = dict(
+        client_id="client", client_secret="secret", access_token="token",
+        account_id=123, digits=5, pip_size=0.0001,
+        from_timestamp_ms=1_800_000_000_000,
+        to_timestamp_ms=1_800_000_060_000,
+    )
+    with pytest.raises(CTraderAuthError, match="symbol ID"):
+        fetch_demo_historical_quote_history(symbol_id=0, **kwargs)
+    with pytest.raises(CTraderAuthError, match="Quote alignment age"):
+        fetch_demo_historical_quote_history(
+            symbol_id=10, max_quote_age_ms=60001, **kwargs,
+        )

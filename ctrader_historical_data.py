@@ -613,8 +613,13 @@ def fetch_demo_historical_quote_history(
         raise CTraderAuthError("cTrader application credentials and access token are required.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Historical tick timeout must be between 0 and 60 seconds.")
+    if isinstance(symbol_id, bool) or not isinstance(symbol_id, int) or symbol_id <= 0:
+        raise CTraderAuthError("A positive broker symbol ID is required.")
     if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10:
         raise CTraderAuthError("Broker price precision must be between zero and ten digits.")
+    if (isinstance(max_quote_age_ms, bool) or not isinstance(max_quote_age_ms, int)
+            or not 0 <= max_quote_age_ms <= 60000):
+        raise CTraderAuthError("Quote alignment age must be between zero and 60000 milliseconds.")
     if (isinstance(pip_size, bool) or not isinstance(pip_size, (int, float))
             or not isfinite(float(pip_size)) or pip_size <= 0):
         raise CTraderAuthError("A valid positive instrument pip size is required.")
