@@ -2,10 +2,16 @@ name: DEMO Research Tournament (read-only)
 
 on:
   schedule:
-    # Keep one follow-up run queued so research restarts shortly after each completion.
+    # Backup trigger; workflow_run below is the primary completion-driven restart.
     - cron: '*/15 * * * *'
-  # Research starts only after the corrected container image is deployed and
-  # verified. A source-code push must never race the image-publish/deploy jobs.
+  workflow_run:
+    # Every successful protected DEMO scheduler completion queues the next
+    # read-only research run. Concurrency keeps only one active and one pending.
+    workflows:
+      - DEMO Profit Protection and Entry Scan / M1 Cutover Guard Every 5 Minutes
+    types: [completed]
+    branches: [main]
+  # Manual dispatch remains available from the GitHub Actions UI.
   workflow_dispatch:
 
 permissions:
