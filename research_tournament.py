@@ -167,37 +167,39 @@ def _metrics(rows):
     }
 
 
-def evaluate_tournament(trades):
-    """Rank strategy/regime combinations using only supplied completed outcomes."""
+def evaluate_tournament(trades, *, value_key="net_pips"):
+    """Rank strategy/regime combinations using a selected completed outcome field."""
     if not isinstance(trades, (list, tuple)):
         raise ValueError("trades must be a list or tuple")
     groups = {}
     for trade in trades:
         if not isinstance(trade, dict) or not {"strategy", "regime", "net_pips"} <= trade.keys():
             raise ValueError("each trade needs strategy, regime and net_pips")
-        value = _finite(trade["net_pips"], "net_pips")
+        value = _finite(trade.get(value_key), value_key)
         key = (str(trade["strategy"]), str(trade["regime"]))
-        groups.setdefault(key, []).append({**trade, "net_pips": value})
+        # Keep only the metric value: copying each full trade/context dict into
+        # the grouping structure multiplies peak memory on large tournaments.
+        groups.setdefault(key, []).append({"net_pips": value})
     results = []
     for (strategy, regime), rows in sorted(groups.items()):
         results.append({"strategy": strategy, "regime": regime, **_metrics(rows)})
     return {"groups": results, "research_only": True, "orders_submitted": False}
 
 
-def evaluate_directional_tournament(trades):
+def evaluate_directional_tournament(trades, *, value_key="net_r"):
     """Compare BUY and SELL outcomes per strategy/regime using independent R clusters."""
     if not isinstance(trades, (list, tuple)):
         raise ValueError("trades must be a list or tuple")
     grouped = {}
     for index, trade in enumerate(trades):
         if not isinstance(trade, dict) or not {
-            "strategy", "regime", "direction", "net_r"
+            "strategy", "regime", "direction", value_key
         } <= trade.keys():
             raise ValueError("directional trades need strategy, regime, direction and net_r")
         direction = trade["direction"]
         if direction not in {"BUY", "SELL"}:
             raise ValueError("direction must be BUY or SELL")
-        value = _finite(trade["net_r"], "net_r")
+        value = _finite(trade[value_key], value_key)
         group = trade.get("independence_group")
         if not isinstance(group, str) or not group.strip():
             # Missing provenance is one unknown cluster, never independent rows.
