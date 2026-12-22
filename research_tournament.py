@@ -307,14 +307,37 @@ def evaluate_walk_forward(trades, *, total_bars, min_train_bars,
         chosen = selector["strategy_by_regime"]
         selected = [t for t in validation
                     if chosen.get(str(t["regime"])) == str(t["strategy"])]
+
+        # Correlated symbols/signals in one independence block are one
+        # validation observation, not several votes for the same market move.
+        # Use the block mean so a burst of duplicate candidates cannot inflate
+        # validation trade count or dominate the reported expectancy.
+        validation_clusters = {}
+        for trade in selected:
+            group = trade.get("independence_group")
+            if not isinstance(group, str) or not group.strip():
+                group = f"UNCLUSTERED|{trade.get('symbol', '')}|{trade['entry_index']}"
+            key = (str(trade["strategy"]), str(trade["regime"]), group)
+            validation_clusters.setdefault(key, []).append(trade)
+        independent_selected = []
+        for (strategy, regime, group), members in sorted(validation_clusters.items()):
+            representative = dict(members[0])
+            representative["net_pips"] = sum(
+                _finite(member["net_pips"], "net_pips") for member in members
+            ) / len(members)
+            representative["cluster_member_count"] = len(members)
+            independent_selected.append(representative)
+
         results.append({
             **fold,
             "training_trade_count": len(training),
             "validation_candidate_count": len(validation),
             "selected_trade_count": len(selected),
+            "selected_independent_cluster_count": len(independent_selected),
             "wait_count": len(validation) - len(selected),
             "selected_strategies": chosen,
-            "validation_metrics": _metrics(selected),
+            "validation_metrics": _metrics(independent_selected),
+            "validation_metric_unit": "mean_net_pips_per_independence_cluster",
             "research_only": True,
         })
     return {"folds": results, "research_only": True, "orders_submitted": False}
