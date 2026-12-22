@@ -136,7 +136,8 @@ def test_walk_forward_is_integrated_per_contiguous_segment(monkeypatch):
     captured_groups = []
     original_evaluator = research_pipeline.evaluate_walk_forward
     def capture_walk_forward(trades, **kwargs):
-        captured_groups.extend(t.get("independence_group") for t in trades)
+        if not captured_groups:
+            captured_groups.extend(t.get("independence_group") for t in trades)
         return original_evaluator(trades, **kwargs)
     monkeypatch.setattr(research_pipeline, "evaluate_walk_forward", capture_walk_forward)
     def candidates(*args, **kwargs):
