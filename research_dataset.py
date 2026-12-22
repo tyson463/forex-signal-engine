@@ -211,6 +211,12 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0):
         candle_direction = context.get("candle_direction")
         if candle_direction not in {"UP", "DOWN", "FLAT"}:
             valid = False
+        # Direction is known at decision time and must be an input: without it,
+        # the classifier pools BUY and SELL outcomes and cannot learn side-specific
+        # conditional success probabilities.
+        candidate_direction = trade.get("direction")
+        if candidate_direction not in {"BUY", "SELL"}:
+            valid = False
         if not valid:
             continue
 
@@ -221,7 +227,11 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0):
         if not isinstance(group, str) or not group:
             continue
         samples.append({
-            "features": {**features, "candle_direction": candle_direction},
+            "features": {
+                **features,
+                "candle_direction": candle_direction,
+                "candidate_direction": candidate_direction,
+            },
             "target": 1 if outcome > 0 else 0,
             "net_pips": outcome,
             "symbol": str(trade.get("symbol") or "UNKNOWN"),
@@ -239,7 +249,9 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0):
     ))
     return {
         "dataset_version": "causal-context-supervised-0.1",
-        "feature_names": [*_CONTEXT_NUMERIC_FEATURES, "candle_direction"],
+        "feature_names": [
+            *_CONTEXT_NUMERIC_FEATURES, "candle_direction", "candidate_direction"
+        ],
         "target_definition": "1=positive simulated net pips; 0=negative simulated net pips",
         "label_count": len(samples),
         "independent_group_count": len({item["independence_group"] for item in samples}),
