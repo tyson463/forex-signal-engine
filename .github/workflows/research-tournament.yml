@@ -1,17 +1,8 @@
 name: DEMO Research Tournament (read-only)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "app.py"
-      - "ctrader_historical_data.py"
-      - "ctrader_tick_data.py"
-      - "research_spread_costs.py"
-      - "research_pipeline.py"
-      - "research_tournament.py"
-      - "research_history.py"
-      - "candidate_generator.py"
+  # Research starts only after the corrected container image is deployed and
+  # verified. A source-code push must never race the image-publish/deploy jobs.
   workflow_dispatch:
 
 permissions:
