@@ -93,7 +93,7 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
     sign = 1.0 if direction == "BUY" else -1.0
     gross = sign * (exit_price - entry) / pip_size
     net = gross - costs_pips
-    return {
+    result = {
         "strategy": strategy,
         "regime": regime,
         "direction": direction,
@@ -106,6 +106,9 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
         "research_only": True,
         "orders_submitted": False,
     }
+    if "independence_group" in candidate:
+        result["independence_group"] = str(candidate["independence_group"])
+    return result
 
 
 def _metrics(rows):
@@ -161,10 +164,40 @@ def fit_regime_selector(trades, *, min_trades=30, confidence_z=1.96):
         raise ValueError("confidence_z must be positive")
     report = evaluate_tournament(trades)
     by_regime = {}
+    uncertainty = {}
     for row in report["groups"]:
-        if row["trade_count"] < min_trades:
+        matching = [t for t in trades
+                    if str(t["strategy"]) == row["strategy"]
+                    and str(t["regime"]) == row["regime"]]
+        # Minute-by-minute markouts overlap heavily. When callers provide an
+        # independence_group (e.g. a non-overlapping market-event block), use
+        # one mean observation per group for uncertainty and sample sufficiency.
+        grouped = {}
+        for trade in matching:
+            if trade.get("independence_group") is not None:
+                grouped.setdefault(str(trade["independence_group"]), []).append(
+                    _finite(trade["net_pips"], "net_pips"))
+        if grouped:
+            cluster_means = [sum(values) / len(values) for values in grouped.values()]
+            sample_size = len(cluster_means)
+            mean = sum(cluster_means) / sample_size
+            variance = (sum((value - mean) ** 2 for value in cluster_means)
+                        / (sample_size - 1)) if sample_size > 1 else 0.0
+            standard_error = sqrt(variance / sample_size) if sample_size > 1 else float("inf")
+            method = "independence_group_clustered"
+        else:
+            sample_size = row["trade_count"]
+            mean = row["expectancy_pips"]
+            standard_error = row["standard_error_pips"]
+            method = "trade_level_iid_fallback"
+        uncertainty[f'{row["strategy"]}|{row["regime"]}'] = {
+            "sample_size": sample_size, "method": method,
+            "standard_error": round(standard_error, 6)
+            if isfinite(standard_error) else None,
+        }
+        if sample_size < min_trades or not isfinite(standard_error):
             continue
-        lower_bound = row["expectancy_pips"] - z * row["standard_error_pips"]
+        lower_bound = mean - z * standard_error
         if lower_bound > 0:
             by_regime.setdefault(row["regime"], []).append((lower_bound, row["strategy"]))
     selected = {
@@ -172,9 +205,10 @@ def fit_regime_selector(trades, *, min_trades=30, confidence_z=1.96):
         for regime, options in by_regime.items()
     }
     return {
-        "selector_version": "regime-tournament-0.1",
+        "selector_version": "regime-tournament-0.2",
         "strategy_by_regime": selected,
         "untrained_regimes": sorted({str(row["regime"]) for row in trades} - set(selected)),
+        "uncertainty": uncertainty,
         "min_trades": min_trades,
         "confidence_z": z,
         "research_only": True,
