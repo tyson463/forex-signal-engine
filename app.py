@@ -127,7 +127,7 @@ MARKET_DATA_RESEARCH_WAIT_SECONDS = 20 * 60
 def _acquire_market_data_lease(
     owner_id: str, *, wait_seconds: float = 0, yield_to_research: bool = False,
 ) -> bool:
-    """Atomically acquire the shared lease; M1 yields whenever research is queued."""
+    """Atomically acquire the shared lease; M1 yields to queued or live research."""
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
     while True:
         with _connect() as conn:
@@ -141,7 +141,9 @@ def _acquire_market_data_lease(
                     )
                     SELECT %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
                     WHERE NOT EXISTS (
-                        SELECT 1 FROM research_tournament_jobs WHERE status='queued'
+                        SELECT 1 FROM research_tournament_jobs
+                        WHERE status='queued'
+                           OR (status='running' AND updated_at >= NOW() - INTERVAL '5 minutes')
                     )
                     ON CONFLICT (lock_key) DO UPDATE
                     SET owner_id=EXCLUDED.owner_id,
@@ -150,7 +152,9 @@ def _acquire_market_data_lease(
                         lease_until=NOW() + (%s * INTERVAL '1 second')
                     WHERE market_data_scan_leases.lease_until <= NOW()
                       AND NOT EXISTS (
-                          SELECT 1 FROM research_tournament_jobs WHERE status='queued'
+                          SELECT 1 FROM research_tournament_jobs
+                          WHERE status='queued'
+                             OR (status='running' AND updated_at >= NOW() - INTERVAL '5 minutes')
                       )
                     RETURNING owner_id
                 """, (
@@ -1811,7 +1815,7 @@ def start_research_tournament(
             UPDATE research_tournament_jobs
             SET status='failed', error_code='worker_interrupted', updated_at=NOW()
             WHERE status IN ('queued','running')
-              AND updated_at < NOW() - INTERVAL '45 minutes'
+              AND updated_at < NOW() - INTERVAL '5 minutes'
         """)
         active = conn.execute("""
             SELECT job_id FROM research_tournament_jobs
@@ -1842,14 +1846,14 @@ def get_research_tournament_job(
     with _connect() as conn:
         # A process restart can terminate an in-process background task while
         # leaving its persisted row marked running forever. Match the admission
-        # endpoint's 45-minute lease: stale jobs become explicitly terminal
+        # endpoint's five-minute heartbeat timeout: stale jobs become terminal
         # when polled, so callers and the workflow can recover cleanly.
         interrupted = conn.execute("""
             UPDATE research_tournament_jobs
             SET status='failed', error_code='worker_interrupted', updated_at=NOW()
             WHERE job_id=%s
               AND status IN ('queued','running')
-              AND updated_at < NOW() - INTERVAL '45 minutes'
+              AND updated_at < NOW() - INTERVAL '5 minutes'
             RETURNING job_id
         """, (job_id,)).fetchone()
         if interrupted:
