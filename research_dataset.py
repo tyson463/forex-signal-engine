@@ -306,3 +306,42 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0, min_abs_ne
         "research_only": True,
         "orders_submitted": False,
     }
+
+
+def assign_overlapping_market_groups(trades):
+    """Assign one independence group to every transitively overlapping label interval.
+
+    Unlike fixed UTC buckets, interval components cannot split correlated
+    cross-symbol trades merely because they straddle a clock boundary.
+    """
+    if not isinstance(trades, (list, tuple)):
+        raise ValueError("trades must be a list or tuple")
+    ordered = []
+    for index, trade in enumerate(trades):
+        if not isinstance(trade, dict):
+            raise ValueError(f"trade {index} must be a mapping")
+        start, end = trade.get("entry_timestamp"), trade.get("exit_timestamp")
+        if (isinstance(start, bool) or not isinstance(start, int) or start <= 0
+                or isinstance(end, bool) or not isinstance(end, int) or end <= start):
+            raise ValueError("each trade needs a valid positive entry/exit interval")
+        ordered.append((start, end, index))
+    ordered.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    groups = {}
+    component_index = -1
+    component_start = None
+    component_end = None
+    for start, end, original_index in ordered:
+        if component_end is None or start > component_end:
+            component_index += 1
+            component_start = start
+            component_end = end
+        else:
+            component_end = max(component_end, end)
+        groups[original_index] = (
+            f"OVERLAP_BLOCK|{component_index}|{component_start}|{component_end}"
+        )
+    return [
+        {**trade, "independence_group": groups[index]}
+        for index, trade in enumerate(trades)
+    ]
