@@ -265,8 +265,19 @@ def build_context_supervised_dataset(trades, *, min_abs_net_pips=0.0, min_abs_ne
         item["entry_timestamp"], item["symbol"], item["strategy"],
         item["direction"],
     ))
+    # Multiple strategies/pairs inside one overlapping market block are not
+    # independent training votes. Give each block total weight 1.0 so a busy
+    # block cannot dominate a model fit merely by producing more candidates.
+    cluster_sizes = {}
+    for sample in samples:
+        group = sample["independence_group"]
+        cluster_sizes[group] = cluster_sizes.get(group, 0) + 1
+    for sample in samples:
+        sample["cluster_sample_weight"] = round(
+            1.0 / cluster_sizes[sample["independence_group"]], 8
+        )
     return {
-        "dataset_version": "causal-context-supervised-0.2",
+        "dataset_version": "causal-context-supervised-0.3",
         "feature_names": [
             *_CONTEXT_NUMERIC_FEATURES, "candle_direction", "candidate_direction"
         ],
