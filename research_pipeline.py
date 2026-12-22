@@ -64,6 +64,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                     continue
                 entry_ts = int(candidate["entry_timestamp"])
                 exit_ts = int(candles[trade["exit_index"]]["timestamp"])
+                cluster_seconds = max(3600, max_holding_bars * PERIOD_SECONDS[period])
                 trade.update({
                     "symbol": symbol, "timeframe": period,
                     "strategy_version": candidate["strategy_version"],
@@ -71,7 +72,9 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                     "entry_timestamp": entry_ts, "exit_timestamp": exit_ts,
                     "segment_number": segment_number,
                     "label_end_index": trade["exit_index"],
-                    "independence_group": f"{symbol}|{period}|{entry_ts // 3600}",
+                    # Cross-pair entries in the same non-overlapping UTC block
+                    # share one cluster; block size covers the full max hold.
+                    "independence_group": f"UTC_BLOCK|{entry_ts // cluster_seconds}",
                     "research_only": True, "orders_submitted": False,
                 })
                 symbol_trades.append(trade)

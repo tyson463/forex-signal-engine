@@ -53,3 +53,36 @@ def test_runner_keeps_gapped_segments_separate():
     assert result["totals"]["segments_used"] == 0
     assert result["trade_count"] == 0
     assert result["execution_enabled"] is False
+
+
+def test_runner_clusters_correlated_pairs_in_the_same_utc_block(monkeypatch):
+    import research_pipeline
+
+    candles = [
+        {"timestamp": 60 * i, "open": 1.1, "high": 1.101,
+         "low": 1.099, "close": 1.1, "complete": True}
+        for i in range(70)
+    ]
+    def candidates(*args, **kwargs):
+        return {
+            "candidate_count": 1,
+            "candidates": [{
+                "strategy": "test", "regime": "TREND", "direction": "BUY",
+                "entry_index": 50, "entry_bar_index": 50,
+                "entry_price": 1.1, "stop_price": 1.09,
+                "target_price": 1.12, "max_holding_bars": 16,
+                "costs_pips": 1.0, "entry_timestamp": 3000,
+                "signal_timestamp": 2940, "strategy_version": "test-1",
+            }],
+        }
+    monkeypatch.setattr(research_pipeline, "generate_research_candidates", candidates)
+    history = {"history": {
+        symbol: {"timeframe": "M1", "segments": [candles]}
+        for symbol in ("EURUSD", "GBPUSD")
+    }}
+    result = run_research_tournament(
+        history, pip_sizes={"EURUSD": 0.0001, "GBPUSD": 0.0001},
+        spreads_pips={"EURUSD": 1.0, "GBPUSD": 1.0},
+    )
+    assert result["trade_count"] == 2
+    assert result["trades"][0]["independence_group"] == result["trades"][1]["independence_group"]
