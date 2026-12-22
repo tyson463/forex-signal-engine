@@ -1,0 +1,96 @@
+from ctrader_auth import CTraderAuthError
+from research_history import fetch_demo_research_history, split_contiguous_segments
+
+
+def candle(ts):
+    return {"timestamp": ts, "open": 1.1, "high": 1.2,
+            "low": 1.0, "close": 1.15, "complete": True}
+
+
+def page(symbol, rows, has_more=True):
+    return {symbol: {
+        "mode": "DEMO", "read_only": True, "orders_submitted": False,
+        "candles": rows, "has_more": has_more,
+    }}
+
+
+def test_segments_preserve_real_gaps_without_filling_them():
+    rows = [candle(60), candle(120), candle(300), candle(360), candle(900)]
+    segments = split_contiguous_segments(rows, period_seconds=60)
+    assert [[row["timestamp"] for row in part] for part in segments] == [
+        [60, 120], [300, 360], [900],
+    ]
+
+
+def test_segments_reject_duplicate_timestamps():
+    import pytest
+    with pytest.raises(ValueError):
+        split_contiguous_segments([candle(60), candle(60)], period_seconds=60)
+
+
+def test_history_pager_batches_pairs_with_independent_cursors_and_deduplicates():
+    calls = []
+
+    def fetcher(**kwargs):
+        calls.append(kwargs)
+        output = {}
+        for symbol in kwargs["symbols"]:
+            cursor = kwargs["to_timestamp_ms"][symbol]
+            if symbol == "EURUSD" and len(calls) == 1:
+                output.update(page(symbol, [candle(600), candle(660), candle(720)]))
+            elif symbol == "EURUSD":
+                output.update(page(symbol, [candle(480), candle(540), candle(600)], False))
+            elif len(calls) == 1:
+                output.update(page(symbol, [candle(1200), candle(1260), candle(1320)]))
+            else:
+                output.update(page(symbol, [candle(1080), candle(1140), candle(1200)], False))
+        return output
+
+    result = fetch_demo_research_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD", "GBPUSD"], period="M1",
+        count=200, pages=3, end_timestamp_ms=9999999, fetch_page=fetcher,
+    )
+    eur = result["history"]["EURUSD"]
+    gbp = result["history"]["GBPUSD"]
+    assert len(calls) == 2
+    assert calls[1]["to_timestamp_ms"]["EURUSD"] == 599999
+    assert calls[1]["to_timestamp_ms"]["GBPUSD"] == 1199999
+    assert [row["timestamp"] for row in eur["candles"]] == [480, 540, 600, 660, 720]
+    assert eur["pages_fetched"] == 2 and gbp["pages_fetched"] == 2
+    assert result["orders_submitted"] is False
+
+
+def test_history_pager_rejects_non_demo_or_order_capable_result():
+    import pytest
+
+    def fetcher(**kwargs):
+        return {"EURUSD": {
+            "mode": "LIVE", "read_only": False, "orders_submitted": True,
+            "candles": [],
+        }}
+
+    with pytest.raises(CTraderAuthError):
+        fetch_demo_research_history(
+            client_id="id", client_secret="secret", access_token="token",
+            account_id=123, symbols=["EURUSD"], count=200, pages=1,
+            end_timestamp_ms=999999, fetch_page=fetcher,
+        )
+
+
+def test_history_preserves_verified_symbol_id_and_price_digits_for_tick_research():
+    def fetcher(**kwargs):
+        return {"EURUSD": {
+            "mode": "DEMO", "read_only": True, "orders_submitted": False,
+            "symbol_id": 321, "digits": 5,
+            "candles": [candle(60), candle(120)], "has_more": False,
+        }}
+
+    result = fetch_demo_research_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD"], period="M1",
+        count=200, pages=1, end_timestamp_ms=9999999, fetch_page=fetcher,
+    )
+    item = result["history"]["EURUSD"]
+    assert item["symbol_id"] == 321
+    assert item["digits"] == 5

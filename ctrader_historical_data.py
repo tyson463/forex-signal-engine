@@ -15,6 +15,11 @@ from ctrader_session import (
 from ctrader_spot_prices import _normalise_symbol_name
 from config import WATCH_SYMBOLS
 from ctrader_trendbars import build_trendbars_request, decode_trendbars
+from ctrader_tick_data import (
+    MAX_TICK_WINDOW_MS, MAX_TO_TIMESTAMP_MS, build_tick_request,
+    decode_tick_series, next_tick_page_to_timestamp,
+    pair_bid_ask_ticks, summarize_spread_distribution,
+)
 
 
 def _map_broker_symbol_ids(symbol_rows, selected_symbols):
@@ -232,6 +237,7 @@ def fetch_demo_historical_candles_batch(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, symbols, period: str, count: int = 200,
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
+    to_timestamp_ms: int | None = None,
 ):
     """Fetch several major-pair histories over one authenticated DEMO connection.
 
@@ -252,6 +258,18 @@ def fetch_demo_historical_candles_batch(
         raise CTraderAuthError("Candle count must be between 200 and 500.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Historical-data timeout must be between 0 and 60 seconds.")
+    if isinstance(to_timestamp_ms, dict):
+        for cursor_symbol, cursor_value in to_timestamp_ms.items():
+            if cursor_symbol not in selected_symbols or (
+                isinstance(cursor_value, bool) or not isinstance(cursor_value, int)
+                or cursor_value <= 0
+            ):
+                raise CTraderAuthError("Historical-data symbol cursors must map selected pairs to positive UTC milliseconds.")
+    elif to_timestamp_ms is not None and (
+        isinstance(to_timestamp_ms, bool) or not isinstance(to_timestamp_ms, int)
+        or to_timestamp_ms <= 0
+    ):
+        raise CTraderAuthError("Historical-data page cursor must be a positive UTC millisecond timestamp.")
 
     accounts = _resolve_authorized_accounts(
         client_id=client_id, client_secret=client_secret,
@@ -301,8 +319,13 @@ def fetch_demo_historical_candles_batch(
                 finish(value=output)
                 return
             symbol, symbol_id, digits = trendbar_queue.pop(0)
+            symbol_cursor = (
+                to_timestamp_ms.get(symbol)
+                if isinstance(to_timestamp_ms, dict) else to_timestamp_ms
+            )
             request = build_trendbars_request(
                 account_id, symbol_id, period, count=count,
+                to_timestamp_ms=symbol_cursor,
             )
             current.update({
                 "symbol": symbol, "symbol_id": symbol_id,
@@ -431,3 +454,373 @@ def fetch_demo_historical_candles_batch(
         return result.result(timeout=overall_timeout + 5.0)
     except FutureTimeout as exc:
         raise CTraderAuthError("cTrader DEMO batch historical-data request timed out.") from exc
+
+
+
+def _decode_demo_tick_page_response(response, *, account_id: int, digits: int):
+    """Validate the account-scoped cTrader response and decode one tick page."""
+    response_account_id = int(getattr(response, "ctidTraderAccountId", 0) or 0)
+    if response_account_id != account_id:
+        raise CTraderAuthError("Historical tick response belongs to a different account.")
+    has_more = getattr(response, "hasMore", None)
+    if not isinstance(has_more, bool):
+        raise CTraderAuthError("Historical tick response omitted its pagination flag.")
+    tick_data = getattr(response, "tickData", None)
+    if tick_data is None:
+        raise CTraderAuthError("Historical tick response omitted its tick data.")
+    try:
+        ticks = decode_tick_series(tick_data, digits=digits)
+    except (TypeError, ValueError) as exc:
+        raise CTraderAuthError("cTrader returned malformed historical tick data.") from exc
+    return {"ticks": ticks, "has_more": has_more}
+
+
+@serialize_ctrader_connection
+def fetch_demo_historical_tick_page(
+    *, client_id: str, client_secret: str, access_token: str,
+    account_id: int, symbol_id: int, quote_type: str,
+    from_timestamp_ms: int, to_timestamp_ms: int, digits: int,
+    timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
+):
+    """Fetch one read-only BID or ASK tick page from a verified DEMO account."""
+    if not all((client_id, client_secret, access_token)):
+        raise CTraderAuthError("cTrader application credentials and access token are required.")
+    if timeout <= 0 or timeout > 60:
+        raise CTraderAuthError("Historical tick timeout must be between 0 and 60 seconds.")
+    accounts = _resolve_authorized_accounts(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, account_id=account_id,
+        timeout=timeout, authorized_accounts=authorized_accounts,
+    )
+    account_auth_request = build_demo_account_auth_request(accounts, account_id, access_token)
+    try:
+        request = build_tick_request(
+            account_id, symbol_id, quote_type,
+            from_timestamp_ms, to_timestamp_ms,
+        )
+    except (RuntimeError, TypeError, ValueError) as exc:
+        raise CTraderAuthError("Historical tick request parameters or cTrader SDK are invalid.") from exc
+    if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10:
+        raise CTraderAuthError("Broker price precision must be between zero and ten digits.")
+
+    reactor = _get_reactor()
+    result = Future()
+
+    def start():
+        from ctrader_open_api import Client, Protobuf, TcpProtocol
+        from ctrader_open_api.endpoints import EndPoints
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+            ProtoOAAccountAuthRes, ProtoOAApplicationAuthRes, ProtoOAErrorRes,
+            ProtoOAGetTickDataRes,
+        )
+        client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+        _configure_response_timeout(client, timeout)
+        stage = {"value": "application_auth"}
+
+        def finish(value=None, error=None):
+            if result.done():
+                return
+            try:
+                client.stopService()
+            except Exception:
+                pass
+            if error is not None:
+                result.set_exception(error)
+            else:
+                result.set_result(value)
+
+        def on_error(failure):
+            failure_type = type(getattr(failure, "value", failure)).__name__
+            finish(error=CTraderAuthError(
+                f"cTrader DEMO historical-tick transport failed at {stage['value']} ({failure_type})."
+            ))
+
+        def on_connected(_client):
+            client.send(build_application_auth_request(client_id, client_secret)).addErrback(on_error)
+
+        def on_message(_client, message):
+            try:
+                if message.payloadType == ProtoOAErrorRes().payloadType:
+                    error_response = Protobuf.extract(message)
+                    error_code = str(getattr(error_response, "errorCode", "") or "UNKNOWN")[:80]
+                    finish(error=CTraderAuthError(
+                        f"cTrader rejected historical tick request at {stage['value']} ({error_code})."
+                    ))
+                    return
+                if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
+                    stage["value"] = "account_auth"
+                    client.send(account_auth_request).addErrback(on_error)
+                    return
+                if stage["value"] == "account_auth" and message.payloadType == ProtoOAAccountAuthRes().payloadType:
+                    stage["value"] = "tick_data"
+                    client.send(request).addErrback(on_error)
+                    return
+                if stage["value"] == "tick_data" and message.payloadType == ProtoOAGetTickDataRes().payloadType:
+                    response = Protobuf.extract(message)
+                    page = _decode_demo_tick_page_response(
+                        response, account_id=account_id, digits=digits,
+                    )
+                    finish(value={
+                        "mode": "DEMO", "account_id": account_id,
+                        "account_classification_confirmed": True,
+                        "read_only": True, "orders_submitted": False,
+                        "symbol_id": symbol_id, "quote_type": str(quote_type).upper(),
+                        "from_timestamp_ms": from_timestamp_ms,
+                        "to_timestamp_ms": to_timestamp_ms,
+                        **page,
+                    })
+            except CTraderAuthError as exc:
+                finish(error=exc)
+            except Exception:
+                finish(error=CTraderAuthError(
+                    "cTrader returned an unreadable DEMO historical-tick response."
+                ))
+
+        client.setConnectedCallback(on_connected)
+        client.setMessageReceivedCallback(on_message)
+        client.startService()
+        reactor.callLater(
+            max(timeout, 45.0), finish, None,
+            CTraderAuthError("cTrader DEMO historical-tick request timed out."),
+        )
+
+    reactor.callFromThread(start)
+    try:
+        return result.result(timeout=max(timeout + 5, 50))
+    except FutureTimeout as exc:
+        raise CTraderAuthError("cTrader DEMO historical-tick request timed out.") from exc
+
+
+
+@serialize_ctrader_connection
+def fetch_demo_historical_quote_history(
+    *, client_id: str, client_secret: str, access_token: str,
+    account_id: int, symbol_id: int, digits: int, pip_size: float,
+    from_timestamp_ms: int, to_timestamp_ms: int,
+    timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
+    max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
+    max_quote_age_ms: int = 1000,
+):
+    """Fetch bounded historical BID+ASK pages over one authenticated DEMO connection.
+
+    The transport stays connected while the cursor walks backwards through
+    inclusive cTrader pages. Any page-limit exhaustion fails the whole request
+    instead of returning a silently truncated spread sample.
+    """
+    from math import isfinite
+
+    if not all((client_id, client_secret, access_token)):
+        raise CTraderAuthError("cTrader application credentials and access token are required.")
+    if timeout <= 0 or timeout > 60:
+        raise CTraderAuthError("Historical tick timeout must be between 0 and 60 seconds.")
+    if isinstance(symbol_id, bool) or not isinstance(symbol_id, int) or symbol_id <= 0:
+        raise CTraderAuthError("A positive broker symbol ID is required.")
+    if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10:
+        raise CTraderAuthError("Broker price precision must be between zero and ten digits.")
+    if (isinstance(max_quote_age_ms, bool) or not isinstance(max_quote_age_ms, int)
+            or not 0 <= max_quote_age_ms <= 60000):
+        raise CTraderAuthError("Quote alignment age must be between zero and 60000 milliseconds.")
+    if (isinstance(pip_size, bool) or not isinstance(pip_size, (int, float))
+            or not isfinite(float(pip_size)) or pip_size <= 0):
+        raise CTraderAuthError("A valid positive instrument pip size is required.")
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (from_timestamp_ms, to_timestamp_ms)):
+        raise CTraderAuthError("Historical tick bounds must be UTC millisecond integers.")
+    if (from_timestamp_ms < 0 or to_timestamp_ms <= from_timestamp_ms
+            or to_timestamp_ms > MAX_TO_TIMESTAMP_MS
+            or to_timestamp_ms - from_timestamp_ms > 31 * 24 * 60 * 60 * 1000):
+        raise CTraderAuthError("Historical tick range must be valid and no longer than 31 days.")
+    if (isinstance(max_pages_per_quote_window, bool)
+            or not isinstance(max_pages_per_quote_window, int)
+            or not 1 <= max_pages_per_quote_window <= 32):
+        raise CTraderAuthError("Per-window page limit must be between 1 and 32.")
+    if (isinstance(max_total_pages, bool) or not isinstance(max_total_pages, int)
+            or not 2 <= max_total_pages <= 128):
+        raise CTraderAuthError("Total page limit must be between 2 and 128.")
+
+    accounts = _resolve_authorized_accounts(
+        client_id=client_id, client_secret=client_secret,
+        access_token=access_token, account_id=account_id,
+        timeout=timeout, authorized_accounts=authorized_accounts,
+    )
+    account_auth_request = build_demo_account_auth_request(accounts, account_id, access_token)
+    windows = []
+    start = from_timestamp_ms
+    while start < to_timestamp_ms:
+        end = min(to_timestamp_ms, start + MAX_TICK_WINDOW_MS)
+        windows.append((start, end))
+        start = end
+
+    collected = {"BID": {}, "ASK": {}}
+    state = {
+        "stage": "application_auth", "window_index": 0, "side_index": 0,
+        "cursor": None, "page_count": 0, "total_pages": 0,
+    }
+    sides = ("BID", "ASK")
+    reactor = _get_reactor()
+    result = Future()
+    overall_timeout = max(180.0, min(600.0, timeout * 8.0))
+
+    def start_connection():
+        from ctrader_open_api import Client, Protobuf, TcpProtocol
+        from ctrader_open_api.endpoints import EndPoints
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+            ProtoOAAccountAuthRes, ProtoOAApplicationAuthRes, ProtoOAErrorRes,
+            ProtoOAGetTickDataRes,
+        )
+        client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
+        _configure_response_timeout(client, timeout)
+
+        def finish(value=None, error=None):
+            if result.done():
+                return
+            try:
+                client.stopService()
+            except Exception:
+                pass
+            if error is not None:
+                result.set_exception(error)
+            else:
+                result.set_result(value)
+
+        def send_next_page():
+            if result.done():
+                return
+            if state["window_index"] >= len(windows):
+                bids = [collected["BID"][ts] for ts in sorted(collected["BID"])]
+                asks = [collected["ASK"][ts] for ts in sorted(collected["ASK"])]
+                paired = pair_bid_ask_ticks(
+                    bids, asks, digits=digits, pip_size=float(pip_size),
+                    max_quote_age_ms=max_quote_age_ms,
+                )
+                finish(value={
+                    "mode": "DEMO", "account_id": account_id,
+                    "account_classification_confirmed": True,
+                    "read_only": True, "orders_submitted": False,
+                    "symbol_id": symbol_id, "digits": digits,
+                    "from_timestamp_ms": from_timestamp_ms,
+                    "to_timestamp_ms": to_timestamp_ms,
+                    "page_count": state["total_pages"],
+                    "bid_count": len(bids), "ask_count": len(asks),
+                    "paired_quote_count": len(paired),
+                    "bids": bids, "asks": asks, "paired_quotes": paired,
+                    "spread_distribution": summarize_spread_distribution(paired),
+                    "complete": True,
+                })
+                return
+            window_start, window_end = windows[state["window_index"]]
+            side = sides[state["side_index"]]
+            if state["cursor"] is None:
+                state["cursor"] = window_end
+                state["page_count"] = 0
+            if state["total_pages"] >= max_total_pages:
+                finish(error=CTraderAuthError(
+                    "Historical tick request reached its total page safety limit; no partial result returned."
+                ))
+                return
+            try:
+                request = build_tick_request(
+                    account_id, symbol_id, side,
+                    window_start, state["cursor"],
+                )
+            except (RuntimeError, TypeError, ValueError) as exc:
+                finish(error=CTraderAuthError("Unable to construct a valid historical tick page request."))
+                return
+            state["stage"] = "tick_data"
+            client.send(request).addErrback(on_error)
+
+        def advance_window_or_side():
+            state["cursor"] = None
+            state["page_count"] = 0
+            if state["side_index"] == 0:
+                state["side_index"] = 1
+            else:
+                state["side_index"] = 0
+                state["window_index"] += 1
+            send_next_page()
+
+        def on_error(failure):
+            failure_type = type(getattr(failure, "value", failure)).__name__
+            finish(error=CTraderAuthError(
+                f"cTrader DEMO historical-tick transport failed at {state['stage']} ({failure_type})."
+            ))
+
+        def on_connected(_client):
+            client.send(build_application_auth_request(client_id, client_secret)).addErrback(on_error)
+
+        def on_message(_client, message):
+            try:
+                if message.payloadType == ProtoOAErrorRes().payloadType:
+                    response = Protobuf.extract(message)
+                    code = str(getattr(response, "errorCode", "") or "UNKNOWN")[:80]
+                    finish(error=CTraderAuthError(
+                        f"cTrader rejected historical tick request at {state['stage']} ({code})."
+                    ))
+                    return
+                if state["stage"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
+                    state["stage"] = "account_auth"
+                    client.send(account_auth_request).addErrback(on_error)
+                    return
+                if state["stage"] == "account_auth" and message.payloadType == ProtoOAAccountAuthRes().payloadType:
+                    send_next_page()
+                    return
+                if state["stage"] == "tick_data" and message.payloadType == ProtoOAGetTickDataRes().payloadType:
+                    response = Protobuf.extract(message)
+                    page = _decode_demo_tick_page_response(
+                        response, account_id=account_id, digits=digits,
+                    )
+                    side = sides[state["side_index"]]
+                    window_start, _window_end = windows[state["window_index"]]
+                    for tick in page["ticks"]:
+                        timestamp = tick["timestamp_ms"]
+                        price = tick["price"]
+                        if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
+                                or not window_start <= timestamp <= state["cursor"]
+                                or isinstance(price, bool) or not isinstance(price, (int, float))
+                                or price <= 0):
+                            raise CTraderAuthError(
+                                "Historical tick fell outside its requested time window or had an invalid price."
+                            )
+                        previous = collected[side].get(timestamp)
+                        if previous is not None and previous["price"] != float(price):
+                            raise CTraderAuthError(
+                                "Overlapping historical tick pages disagreed at an inclusive boundary."
+                            )
+                        collected[side][timestamp] = {
+                            "timestamp_ms": timestamp,
+                            "price": float(price),
+                        }
+                    state["page_count"] += 1
+                    state["total_pages"] += 1
+                    next_cursor = next_tick_page_to_timestamp(
+                        state["cursor"], page["ticks"], has_more=page["has_more"],
+                    )
+                    if next_cursor is None or next_cursor <= window_start:
+                        advance_window_or_side()
+                        return
+                    if state["page_count"] >= max_pages_per_quote_window:
+                        finish(error=CTraderAuthError(
+                            "Historical tick request exceeded its per-window page limit; no partial result returned."
+                        ))
+                        return
+                    state["cursor"] = next_cursor
+                    send_next_page()
+            except CTraderAuthError as exc:
+                finish(error=exc)
+            except Exception:
+                finish(error=CTraderAuthError(
+                    "cTrader returned an unreadable DEMO historical-tick response."
+                ))
+
+        client.setConnectedCallback(on_connected)
+        client.setMessageReceivedCallback(on_message)
+        client.startService()
+        reactor.callLater(
+            overall_timeout, finish, None,
+            CTraderAuthError("cTrader DEMO historical quote-history request timed out."),
+        )
+
+    reactor.callFromThread(start_connection)
+    try:
+        return result.result(timeout=overall_timeout + 5.0)
+    except FutureTimeout as exc:
+        raise CTraderAuthError("cTrader DEMO historical quote-history request timed out.") from exc

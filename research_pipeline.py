@@ -1,0 +1,248 @@
+"""Research-only orchestration from paginated candle history to simulated outcomes."""
+from __future__ import annotations
+
+from candidate_generator import generate_research_candidates
+from ctrader_trendbars import PERIOD_SECONDS
+from research_tournament import (evaluate_directional_tournament, evaluate_tournament,
+                                  evaluate_walk_forward, simulate_candidate)
+from research_dataset import (assign_overlapping_market_groups, build_context_supervised_dataset)
+from research_model import evaluate_supervised_walk_forward
+
+
+def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
+                            max_holding_bars=16, spreads_pips_by_utc_hour=None):
+    """Simulate candidates only inside complete contiguous candle segments.
+
+    Candidates without their full maximum holding window are excluded rather
+    than given artificially short time exits. Spread is charged once. This
+    function has no broker execution or database-write path.
+    """
+    if not isinstance(history_result, dict) or not isinstance(history_result.get("history"), dict):
+        raise ValueError("history_result must contain a history mapping")
+    if not isinstance(pip_sizes, dict) or not isinstance(spreads_pips, dict):
+        raise ValueError("pip_sizes and spreads_pips must be mappings")
+    if spreads_pips_by_utc_hour is not None and not isinstance(spreads_pips_by_utc_hour, dict):
+        raise ValueError("spreads_pips_by_utc_hour must be a mapping")
+    if (isinstance(max_holding_bars, bool) or not isinstance(max_holding_bars, int)
+            or max_holding_bars < 1):
+        raise ValueError("max_holding_bars must be a positive integer")
+
+    all_trades = []
+    symbol_reports = {}
+    totals = {"segments_seen": 0, "segments_used": 0, "candidates": 0,
+              "simulated": 0, "incomplete_horizon_skipped": 0}
+    for symbol, item in sorted(history_result["history"].items()):
+        if not isinstance(item, dict):
+            continue
+        period = item.get("timeframe")
+        if period not in PERIOD_SECONDS:
+            symbol_reports[symbol] = {"error": "unsupported timeframe"}
+            continue
+        if symbol not in pip_sizes or symbol not in spreads_pips:
+            symbol_reports[symbol] = {"error": "pip size or spread is missing"}
+            continue
+        segments = item.get("segments")
+        if not isinstance(segments, list):
+            symbol_reports[symbol] = {"error": "contiguous segments are missing"}
+            continue
+
+        symbol_trades = []
+        walk_forward_segments = []
+        for segment_number, candles in enumerate(segments):
+            totals["segments_seen"] += 1
+            if not isinstance(candles, list) or len(candles) < 62:
+                continue
+            totals["segments_used"] += 1
+            generated = generate_research_candidates(
+                candles, symbol=symbol,
+                timeframe_seconds=PERIOD_SECONDS[period],
+                pip_size=pip_sizes[symbol],
+                spread_pips=spreads_pips[symbol],
+                spread_pips_by_utc_hour=(spreads_pips_by_utc_hour or {}).get(symbol),
+                max_holding_bars=max_holding_bars,
+            )
+            totals["candidates"] += generated["candidate_count"]
+            segment_trades = []
+            for candidate in generated["candidates"]:
+                if candidate["entry_index"] + max_holding_bars > len(candles):
+                    totals["incomplete_horizon_skipped"] += 1
+                    continue
+                trade = simulate_candidate(
+                    candidate, candles, pip_size=pip_sizes[symbol],
+                    costs_pips=candidate["costs_pips"],
+                )
+                if trade is None:
+                    continue
+                entry_ts = int(candidate["entry_timestamp"])
+                exit_ts = int(candles[trade["exit_index"]]["timestamp"]) + PERIOD_SECONDS[period]
+                spread_cost = float(candidate["costs_pips"])
+                trade["stress_net_pips_1_5x_spread"] = round(
+                    float(trade["gross_pips"]) - 1.5 * spread_cost, 6)
+                trade["stress_net_pips_2x_spread"] = round(
+                    float(trade["gross_pips"]) - 2.0 * spread_cost, 6)
+                risk_pips = float(trade["risk_pips"])
+                trade["stress_net_r_1_5x_spread"] = round(
+                    trade["stress_net_pips_1_5x_spread"] / risk_pips, 8)
+                trade["stress_net_r_2x_spread"] = round(
+                    trade["stress_net_pips_2x_spread"] / risk_pips, 8)
+                trade["cost_model"] = "per_trade_spread_only_proxy"
+                trade.update({
+                    "symbol": symbol, "timeframe": period,
+                    "strategy": candidate["strategy"],
+                    "regime": candidate["regime"],
+                    "direction": candidate["direction"],
+                    "market_context": candidate.get("market_context"),
+                    "strategy_version": candidate["strategy_version"],
+                    "signal_timestamp": int(candidate["signal_timestamp"]),
+                    "entry_timestamp": entry_ts, "exit_timestamp": exit_ts,
+                    "segment_number": segment_number,
+                    "label_end_index": trade["exit_index"],
+                    # Reassigned below using actual overlapping label intervals;
+                    # fixed clock buckets can split correlated trades at boundaries.
+                    "independence_group": f"PENDING_OVERLAP_CLUSTER|{entry_ts}",
+                    "research_only": True, "orders_submitted": False,
+                })
+                symbol_trades.append(trade)
+                segment_trades.append(trade)
+                all_trades.append(trade)
+                totals["simulated"] += 1
+
+            # Cluster overlapping outcome intervals before per-segment walk-forward
+            # fitting. Otherwise repeated signals on the same market move can be
+            # counted as independent training evidence. Cross-symbol clustering is
+            # still applied globally below for the combined tournament.
+            segment_trades = assign_overlapping_market_groups(segment_trades)
+
+            # Each contiguous segment is validated independently. Local candle
+            # indices never leak across real market gaps or weekend boundaries.
+            if len(candles) >= 200:
+                train_bars = max(120, int(len(candles) * 0.50))
+                validation_bars = max(60, int(len(candles) * 0.20))
+                embargo_bars = max_holding_bars
+                walk_forward_segments.append({
+                    "segment_number": segment_number,
+                    "bar_count": len(candles),
+                    "baseline": evaluate_walk_forward(
+                        segment_trades, total_bars=len(candles),
+                        min_train_bars=train_bars,
+                        validation_bars=validation_bars,
+                        step_bars=validation_bars,
+                        embargo_bars=embargo_bars,
+                    ),
+                    "spread_1_5x": evaluate_walk_forward(
+                        [{**trade, "net_pips": trade["stress_net_pips_1_5x_spread"],
+                      "net_r": trade["stress_net_r_1_5x_spread"]}
+                         for trade in segment_trades],
+                        total_bars=len(candles), min_train_bars=train_bars,
+                        validation_bars=validation_bars,
+                        step_bars=validation_bars, embargo_bars=embargo_bars,
+                    ),
+                    "spread_2x": evaluate_walk_forward(
+                        [{**trade, "net_pips": trade["stress_net_pips_2x_spread"],
+                      "net_r": trade["stress_net_r_2x_spread"]}
+                         for trade in segment_trades],
+                        total_bars=len(candles), min_train_bars=train_bars,
+                        validation_bars=validation_bars,
+                        step_bars=validation_bars, embargo_bars=embargo_bars,
+                    ),
+                    "research_only": True, "orders_submitted": False,
+                })
+            else:
+                walk_forward_segments.append({
+                    "segment_number": segment_number,
+                    "bar_count": len(candles),
+                    "status": "insufficient_segment_length",
+                    "research_only": True, "orders_submitted": False,
+                })
+
+        symbol_reports[symbol] = {
+            "timeframe": period, "segments_seen": len(segments),
+            "trade_count": len(symbol_trades),
+            "metrics": evaluate_tournament(symbol_trades),
+            "walk_forward_segments": walk_forward_segments,
+            "research_only": True, "orders_submitted": False,
+        }
+
+    all_trades = assign_overlapping_market_groups(all_trades)
+    supervised_dataset = build_context_supervised_dataset(all_trades)
+    supervised_rows = supervised_dataset["rows"]
+    maximum_period_seconds = max(
+        (PERIOD_SECONDS.get(item.get("timeframe"), 0)
+         for item in history_result["history"].values() if isinstance(item, dict)),
+        default=0,
+    )
+    supervised_model_evaluation = evaluate_supervised_walk_forward(
+        supervised_rows,
+        folds=3,
+        min_train_groups=48,
+        min_validation_groups=12,
+        embargo_seconds=max_holding_bars * maximum_period_seconds,
+    )
+    supervised_groups = {}
+    label_counts = {"positive": 0, "negative": 0}
+    direction_counts = {}
+    strategy_regime_counts = {}
+    for sample in supervised_rows:
+        label = "positive" if sample["target"] == 1 else "negative"
+        label_counts[label] += 1
+        direction = sample["direction"]
+        direction_counts.setdefault(direction, {"positive": 0, "negative": 0})
+        direction_counts[direction][label] += 1
+        group = sample["independence_group"]
+        supervised_groups[group] = supervised_groups.get(group, 0.0) + sample["cluster_sample_weight"]
+        key = sample["strategy"] + "|" + sample["regime"]
+        strategy_regime_counts[key] = strategy_regime_counts.get(key, 0) + 1
+    supervised_dataset_summary = {
+        "dataset_version": supervised_dataset["dataset_version"],
+        "feature_names": supervised_dataset["feature_names"],
+        "eligible_label_count": supervised_dataset["label_count"],
+        "independent_group_count": supervised_dataset["independent_group_count"],
+        "label_counts": label_counts,
+        "direction_label_counts": direction_counts,
+        "strategy_regime_sample_counts": strategy_regime_counts,
+        "cluster_weight_sum_min": round(min(supervised_groups.values()), 8) if supervised_groups else None,
+        "cluster_weight_sum_max": round(max(supervised_groups.values()), 8) if supervised_groups else None,
+        "training_performed": supervised_model_evaluation["training_performed"],
+        "model_evaluation_status": supervised_model_evaluation["status"],
+        "research_gate_passed": supervised_model_evaluation.get("research_gate_passed", False),
+        "promotion_eligible": False,
+        "research_only": True,
+        "orders_submitted": False,
+    }
+
+    stress_1_5x = [
+        {**trade, "net_pips": trade["stress_net_pips_1_5x_spread"],
+         "net_r": trade["stress_net_r_1_5x_spread"]}
+        for trade in all_trades
+    ]
+    stress_2x = [
+        {**trade, "net_pips": trade["stress_net_pips_2x_spread"],
+         "net_r": trade["stress_net_r_2x_spread"]}
+        for trade in all_trades
+    ]
+    return {
+        "symbols": symbol_reports, "trade_count": len(all_trades),
+        "trades": all_trades, "tournament": evaluate_tournament(all_trades),
+        "directional_tournament": evaluate_directional_tournament(all_trades),
+        "cost_sensitivity": {
+            "baseline": evaluate_tournament(all_trades),
+            "spread_1_5x": evaluate_tournament(stress_1_5x),
+            "spread_2x": evaluate_tournament(stress_2x),
+        },
+        "directional_cost_sensitivity": {
+            "baseline": evaluate_directional_tournament(all_trades),
+            "spread_1_5x": evaluate_directional_tournament(stress_1_5x),
+            "spread_2x": evaluate_directional_tournament(stress_2x),
+        },
+        "cost_model": {
+            "type": "per_trade_spread_only_proxy",
+            "hourly_entry_profile_used": bool(spreads_pips_by_utc_hour),
+            "spread_estimator": "utc_hour_empirical_p90_with_overall_p90_fallback" if spreads_pips_by_utc_hour else "caller_supplied_per_symbol_spread",
+            "commission_included": False, "slippage_included": False,
+            "swap_included": False, "production_eligible": False,
+        },
+        "totals": totals, "supervised_dataset_summary": supervised_dataset_summary,
+        "supervised_model_evaluation": supervised_model_evaluation,
+        "supervised_dataset": supervised_dataset,
+        "research_only": True, "execution_enabled": False, "orders_submitted": False,
+    }

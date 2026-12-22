@@ -86,3 +86,12 @@ def test_m5_trendbar_request_is_supported_and_uses_five_minute_window():
     )
     assert request.count == 200
     assert request.toTimestamp - request.fromTimestamp == 200 * 300 * 1000
+
+
+def test_historical_request_honors_explicit_pagination_cursor():
+    cursor = 1_800_000_000_000
+    request = build_trendbars_request(
+        49889986, 1, "M1", count=500, to_timestamp_ms=cursor
+    )
+    assert request.toTimestamp == cursor
+    assert request.fromTimestamp == cursor - 500 * 60 * 1000

@@ -1,0 +1,118 @@
+from types import SimpleNamespace
+
+import pytest
+
+from ctrader_tick_data import (
+    MAX_TICK_WINDOW_MS, build_tick_request, decode_tick_series,
+    next_tick_page_to_timestamp, pair_bid_ask_ticks,
+)
+
+
+def test_tick_request_rejects_invalid_scope_and_windows():
+    with pytest.raises(ValueError):
+        build_tick_request(0, 1, "BID", 1000, 2000)
+    with pytest.raises(ValueError):
+        build_tick_request(123, 1, "MID", 1000, 2000)
+    with pytest.raises(ValueError):
+        build_tick_request(123, 1, "BID", 2000, 1000)
+    with pytest.raises(ValueError):
+        build_tick_request(123, 1, "ASK", 0, MAX_TICK_WINDOW_MS + 1)
+
+
+def test_tick_decoder_accumulates_signed_newest_first_timestamp_deltas():
+    decoded = decode_tick_series([
+        SimpleNamespace(timestamp=1_800_000_000_200, tick=110020),
+        SimpleNamespace(timestamp=-100, tick=110010),
+        SimpleNamespace(timestamp=-100, tick=110000),
+    ], digits=5)
+    assert decoded == [
+        {"timestamp_ms": 1_800_000_000_000, "price": 1.1},
+        {"timestamp_ms": 1_800_000_000_100, "price": 1.1001},
+        {"timestamp_ms": 1_800_000_000_200, "price": 1.1002},
+    ]
+
+
+def test_tick_decoder_rejects_bad_precision():
+    with pytest.raises(ValueError):
+        decode_tick_series([], digits=-1)
+
+
+def test_bid_ask_pairing_uses_only_recent_prior_opposite_quote():
+    bids = [
+        {"timestamp_ms": 1000, "price": 1.1000},
+        {"timestamp_ms": 3000, "price": 1.1001},
+    ]
+    asks = [
+        {"timestamp_ms": 950, "price": 1.1002},
+        {"timestamp_ms": 2900, "price": 1.1003},
+    ]
+    rows = pair_bid_ask_ticks(bids, asks, digits=5, pip_size=0.0001, max_quote_age_ms=200)
+    assert [row["timestamp_ms"] for row in rows] == [1000, 3000]
+    assert rows[0]["spread_pips"] == pytest.approx(2.0)
+    assert rows[1]["quote_age_ms"] == 100
+
+
+def test_bid_ask_pairing_rejects_crossed_or_stale_quotes():
+    bids = [{"timestamp_ms": 1000, "price": 1.1003}]
+    asks = [{"timestamp_ms": 1000, "price": 1.1002}, {"timestamp_ms": 5000, "price": 1.1004}]
+    assert pair_bid_ask_ticks(bids, asks, digits=5, pip_size=0.0001, max_quote_age_ms=100) == []
+
+
+
+def test_tick_pagination_uses_oldest_timestamp_as_inclusive_cursor():
+    page = [{"timestamp_ms": 900}, {"timestamp_ms": 1000}, {"timestamp_ms": 1100}]
+    assert next_tick_page_to_timestamp(1200, page, has_more=True) == 900
+    assert next_tick_page_to_timestamp(1200, page, has_more=False) is None
+
+
+def test_tick_pagination_rejects_empty_or_nonprogressing_page():
+    with pytest.raises(ValueError):
+        next_tick_page_to_timestamp(1200, [], has_more=True)
+    with pytest.raises(ValueError):
+        next_tick_page_to_timestamp(1000, [{"timestamp_ms": 1000}], has_more=True)
+
+
+def test_spread_distribution_reports_empirical_tail_costs_by_utc_hour():
+    from ctrader_tick_data import summarize_spread_distribution
+    rows = [
+        {"timestamp_ms": 0, "spread_pips": 1.0},
+        {"timestamp_ms": 1, "spread_pips": 2.0},
+        {"timestamp_ms": 3_600_000, "spread_pips": 5.0},
+        {"timestamp_ms": 7_200_000, "spread_pips": 99.0},
+        {"timestamp_ms": 10, "spread_pips": float("nan")},
+    ]
+    result = summarize_spread_distribution(rows)
+    assert result["overall"] == {
+        "sample_count": 4, "p50": 2.0, "p90": 99.0, "p95": 99.0, "max": 99.0
+    }
+    assert result["by_utc_hour"]["0"]["sample_count"] == 2
+    assert result["by_utc_hour"]["1"]["p50"] == 5.0
+
+
+def test_spread_distribution_empty_data_is_explicit():
+    from ctrader_tick_data import summarize_spread_distribution
+    assert summarize_spread_distribution([])["overall"]["sample_count"] == 0
+
+
+def test_tick_request_builds_official_bid_and_ask_protobuf_messages():
+    bid = build_tick_request(123, 456, "BID", 1_800_000_000_000, 1_800_000_001_000)
+    ask = build_tick_request(123, 456, "ASK", 1_800_000_000_000, 1_800_000_001_000)
+    assert bid.ctidTraderAccountId == 123
+    assert ask.ctidTraderAccountId == 123
+    assert bid.symbolId == ask.symbolId == 456
+    assert bid.type != ask.type
+    assert bid.fromTimestamp == ask.fromTimestamp == 1_800_000_000_000
+    assert bid.toTimestamp == ask.toTimestamp == 1_800_000_001_000
+
+
+
+
+def test_tick_prices_are_absolute_while_only_timestamps_are_delta_encoded():
+    decoded = decode_tick_series([
+        SimpleNamespace(timestamp=1_800_000_000_200, tick=110020),
+        SimpleNamespace(timestamp=-100, tick=110010),
+    ], digits=5)
+    assert decoded == [
+        {"timestamp_ms": 1_800_000_000_100, "price": 1.1001},
+        {"timestamp_ms": 1_800_000_000_200, "price": 1.1002},
+    ]

@@ -1,0 +1,183 @@
+"""Pure helpers for reconstructing read-only cTrader historical bid/ask ticks.
+
+cTrader tick history is requested separately for BID and ASK. The first
+record carries an absolute millisecond timestamp; later records carry
+millisecond deltas. Responses are newest-first. cTrader encodes later timestamps as signed
+deltas from the previous tick (normally negative); deltas are accumulated.
+A spread is only emitted when the opposite quote is recent enough.
+"""
+from __future__ import annotations
+
+from bisect import bisect_right
+from decimal import Decimal, InvalidOperation
+
+MAX_TICK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+MAX_TO_TIMESTAMP_MS = 2_147_483_646_000
+QUOTE_TYPES = {"BID": 1, "ASK": 2}
+
+
+def build_tick_request(account_id: int, symbol_id: int, quote_type: str,
+                       from_timestamp_ms: int, to_timestamp_ms: int):
+    """Build a bounded historical BID or ASK request for a verified DEMO account."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise ValueError("A positive DEMO account ID is required.")
+    if isinstance(symbol_id, bool) or not isinstance(symbol_id, int) or symbol_id <= 0:
+        raise ValueError("A positive broker symbol ID is required.")
+    quote_type = str(quote_type).upper()
+    if quote_type not in QUOTE_TYPES:
+        raise ValueError("Historical quote type must be BID or ASK.")
+    for value in (from_timestamp_ms, to_timestamp_ms):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("Tick-history timestamps must be non-negative UTC milliseconds.")
+    if from_timestamp_ms >= to_timestamp_ms:
+        raise ValueError("Tick-history start must precede its end.")
+    if to_timestamp_ms > MAX_TO_TIMESTAMP_MS:
+        raise ValueError("Tick-history end exceeds the cTrader timestamp limit.")
+    if to_timestamp_ms - from_timestamp_ms > MAX_TICK_WINDOW_MS:
+        raise ValueError("cTrader historical tick windows cannot exceed seven days.")
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAGetTickDataReq
+        from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOAQuoteType
+        request = ProtoOAGetTickDataReq()
+        request.ctidTraderAccountId = account_id
+        request.symbolId = symbol_id
+        request.type = ProtoOAQuoteType.Value(quote_type)
+        request.fromTimestamp = from_timestamp_ms
+        request.toTimestamp = to_timestamp_ms
+        return request
+    except ImportError as exc:
+        raise RuntimeError("Install the official cTrader Open API SDK.") from exc
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("The installed cTrader SDK does not support historical tick requests.") from exc
+
+
+def decode_tick_series(tick_data, *, digits: int):
+    """Accumulate newest-first signed timestamp deltas; each tick is an absolute price."""
+    if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10:
+        raise ValueError("Broker price precision must be between zero and ten digits.")
+    quantum = Decimal(1).scaleb(-digits)
+    rows = []
+    timestamp_ms = None
+    try:
+        for item in tick_data:
+            raw_timestamp = int(item.timestamp)
+            raw_price = int(item.tick)
+            if timestamp_ms is None:
+                timestamp_ms = raw_timestamp
+            else:
+                timestamp_ms += raw_timestamp
+            if timestamp_ms < 0 or raw_price <= 0:
+                continue
+            price = float((Decimal(raw_price) / Decimal(100000)).quantize(quantum))
+            if price > 0:
+                rows.append({"timestamp_ms": timestamp_ms, "price": price})
+    except (AttributeError, TypeError, ValueError, OverflowError, InvalidOperation) as exc:
+        raise ValueError("cTrader returned malformed historical tick data.") from exc
+    by_timestamp = {row["timestamp_ms"]: row["price"] for row in rows}
+    return [{"timestamp_ms": ts, "price": by_timestamp[ts]} for ts in sorted(by_timestamp)]
+
+
+def next_tick_page_to_timestamp(current_to_timestamp_ms: int, decoded_ticks,
+                                *, has_more: bool):
+    """Return cTrader's next inclusive TO cursor, or None when the series is complete.
+
+    cTrader returns newest-first ticks and documents that the final tick's
+    timestamp is reached by accumulating signed deltas. When hasMore is true,
+    the next request must use that oldest returned timestamp as its TO value.
+    The inclusive boundary intentionally overlaps one timestamp; callers
+    deduplicate by (quote_type, timestamp_ms).
+    """
+    if not isinstance(has_more, bool):
+        raise ValueError("has_more must be a boolean")
+    if not has_more:
+        return None
+    if (isinstance(current_to_timestamp_ms, bool)
+            or not isinstance(current_to_timestamp_ms, int)
+            or current_to_timestamp_ms <= 0):
+        raise ValueError("Current page cursor must be a positive UTC millisecond timestamp.")
+    if not isinstance(decoded_ticks, (list, tuple)) or not decoded_ticks:
+        raise ValueError("A truncated tick page must contain at least one decoded tick.")
+    oldest = min(int(row["timestamp_ms"]) for row in decoded_ticks)
+    if oldest <= 0 or oldest >= current_to_timestamp_ms:
+        raise ValueError("Tick pagination made no backward progress.")
+    return oldest
+
+
+def pair_bid_ask_ticks(bid_ticks, ask_ticks, *, digits: int,
+                       pip_size: float, max_quote_age_ms: int = 1000):
+    """Pair each tick with the latest prior opposite-side quote within an age bound."""
+    if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10:
+        raise ValueError("Broker price precision must be between zero and ten digits.")
+    if not isinstance(pip_size, (int, float)) or isinstance(pip_size, bool) or pip_size <= 0:
+        raise ValueError("A positive instrument pip size is required.")
+    if (isinstance(max_quote_age_ms, bool) or not isinstance(max_quote_age_ms, int)
+            or max_quote_age_ms < 0 or max_quote_age_ms > 60000):
+        raise ValueError("Quote alignment age must be between zero and 60000 milliseconds.")
+    bids = sorted((int(x["timestamp_ms"]), float(x["price"])) for x in bid_ticks)
+    asks = sorted((int(x["timestamp_ms"]), float(x["price"])) for x in ask_ticks)
+    bid_times = [x[0] for x in bids]
+    ask_times = [x[0] for x in asks]
+    output = []
+    for timestamp, bid in bids:
+        idx = bisect_right(ask_times, timestamp) - 1
+        if idx < 0 or timestamp - ask_times[idx] > max_quote_age_ms:
+            continue
+        ask = asks[idx][1]
+        if ask < bid:
+            continue
+        output.append({"timestamp_ms": timestamp, "bid": bid, "ask": ask,
+                       "spread": ask - bid, "spread_pips": (ask - bid) / pip_size,
+                       "quote_age_ms": timestamp - ask_times[idx]})
+    for timestamp, ask in asks:
+        idx = bisect_right(bid_times, timestamp) - 1
+        if idx < 0 or timestamp - bid_times[idx] > max_quote_age_ms:
+            continue
+        bid = bids[idx][1]
+        if ask < bid:
+            continue
+        output.append({"timestamp_ms": timestamp, "bid": bid, "ask": ask,
+                       "spread": ask - bid, "spread_pips": (ask - bid) / pip_size,
+                       "quote_age_ms": timestamp - bid_times[idx]})
+    unique = {row["timestamp_ms"]: row for row in output}
+    return [unique[ts] for ts in sorted(unique)]
+
+
+def summarize_spread_distribution(paired_ticks):
+    """Summarize observed spread costs overall and by UTC hour (no interpolation)."""
+    from datetime import datetime, timezone
+    from math import ceil, isfinite
+
+    buckets = {}
+    values = []
+    for row in paired_ticks:
+        timestamp = row.get("timestamp_ms")
+        spread = row.get("spread_pips")
+        if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
+                or isinstance(spread, bool) or not isinstance(spread, (int, float))
+                or not isfinite(float(spread)) or spread < 0):
+            continue
+        hour = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).hour
+        values.append(float(spread))
+        buckets.setdefault(hour, []).append(float(spread))
+
+    def stats(samples):
+        ordered = sorted(samples)
+        count = len(ordered)
+        if not count:
+            return {"sample_count": 0, "p50": None, "p90": None, "p95": None, "max": None}
+        def nearest_rank(percent):
+            return ordered[max(0, ceil(percent * count) - 1)]
+        return {
+            "sample_count": count,
+            "p50": round(nearest_rank(0.50), 6),
+            "p90": round(nearest_rank(0.90), 6),
+            "p95": round(nearest_rank(0.95), 6),
+            "max": round(ordered[-1], 6),
+        }
+
+    return {
+        "overall": stats(values),
+        "by_utc_hour": {str(hour): stats(samples) for hour, samples in sorted(buckets.items())},
+        "clock": "UTC",
+        "method": "nearest_rank_empirical",
+    }

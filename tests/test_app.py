@@ -93,3 +93,62 @@ def test_daily_risk_routes_use_nairobi_midnight_window():
     assert "nairobi_daily_history_window(now)" in candidate_source
     assert "now.replace(hour=0, minute=0, second=0, microsecond=0)" not in daily_loss_source
     assert "now.replace(hour=0, minute=0, second=0, microsecond=0)" not in candidate_source
+
+
+
+def test_research_sample_inspection_is_authorized_and_paginated(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    calls = []
+
+    class FakeConnection:
+        def execute(self, query, params):
+            normalized = " ".join(query.split())
+            calls.append((normalized, params))
+            if normalized.startswith("SELECT status FROM research_tournament_jobs"):
+                return self._result(("completed",))
+            if normalized.startswith("SELECT COUNT(*) FROM research_supervised_samples"):
+                return self._result((2,))
+            if normalized.startswith("SELECT sample_index"):
+                return self._result((
+                    0, "EURUSD", "trend_pullback", "TREND", "BUY",
+                    100, 200, "block-1", {"rsi14": 52.0}, 1, 3.0, 0.5, 1.0,
+                ))
+            raise AssertionError(f"Unexpected query: {normalized}")
+
+        @staticmethod
+        def _result(row):
+            class Result:
+                def fetchone(self):
+                    return row
+                def fetchall(self):
+                    return [row]
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield FakeConnection()
+
+    authorized = []
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(
+        app_module, "_require_start_key",
+        lambda key: authorized.append(key),
+    )
+
+    result = app_module.get_research_tournament_samples(
+        "job-123", limit=1, offset=1, x_start_key="secret",
+    )
+
+    assert authorized == ["secret"]
+    assert result["job_status"] == "completed"
+    assert result["total_samples"] == 2
+    assert result["limit"] == 1
+    assert result["offset"] == 1
+    assert result["samples"][0]["features"] == {"rsi14": 52.0}
+    assert result["samples"][0]["direction"] == "BUY"
+    assert result["research_only"] is True
+    assert result["orders_submitted"] is False
+    assert calls[-1][1] == ("job-123", 1, 1)
+

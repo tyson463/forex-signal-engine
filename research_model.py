@@ -1,0 +1,445 @@
+"""Research-only, leakage-aware weighted logistic model for candidate outcomes.
+
+This module never connects to a broker or submits orders. Every preprocessing
+statistic and category vocabulary is learned from the training fold only.
+"""
+from __future__ import annotations
+
+from math import exp, isfinite, log, sqrt
+
+
+_NUMERIC = (
+    "atr_price", "atr_fast_to_slow_ratio", "ema_separation_atr",
+    "ema20_slope_5bar_atr", "directional_efficiency_10bar", "rsi14",
+    "close_position_20bar_range", "body_to_range", "upper_wick_to_range",
+    "lower_wick_to_range", "utc_hour", "utc_weekday",
+)
+_CATEGORICAL = (
+    "candle_direction", "candidate_direction", "candidate_strategy",
+    "market_regime",
+)
+
+
+def _sigmoid(value):
+    if value >= 0:
+        z = exp(-min(value, 700.0))
+        return 1.0 / (1.0 + z)
+    z = exp(max(value, -700.0))
+    return z / (1.0 + z)
+
+
+def _logit(p):
+    p = min(max(p, 1e-9), 1.0 - 1e-9)
+    return log(p / (1.0 - p))
+
+
+def _prepare_training(rows):
+    means, scales = {}, {}
+    categories = {}
+    for name in _NUMERIC:
+        values = [float(row["features"][name]) for row in rows]
+        if not all(isfinite(v) for v in values):
+            raise ValueError("numeric training features must be finite")
+        mean = sum(values) / len(values)
+        variance = sum((v - mean) ** 2 for v in values) / max(len(values), 1)
+        means[name] = mean
+        scales[name] = sqrt(variance) or 1.0
+    for name in _CATEGORICAL:
+        categories[name] = tuple(sorted({
+            str(row["features"][name]) for row in rows
+        }))
+    columns = ["intercept"]
+    columns.extend(_NUMERIC)
+    for name in _CATEGORICAL:
+        columns.extend(f"{name}={value}" for value in categories[name])
+        columns.append(f"{name}=__UNKNOWN__")
+    return means, scales, categories, columns
+
+
+def _vector(features, means, scales, categories):
+    values = [1.0]
+    for name in _NUMERIC:
+        value = float(features[name])
+        if not isfinite(value):
+            raise ValueError("model features must be finite")
+        values.append((value - means[name]) / scales[name])
+    for name in _CATEGORICAL:
+        value = str(features[name])
+        known = categories[name]
+        values.extend(1.0 if value == item else 0.0 for item in known)
+        values.append(1.0 if value not in known else 0.0)
+    return values
+
+
+def fit_weighted_logistic(rows, *, learning_rate=0.08, epochs=900, l2=0.02):
+    """Fit deterministic weighted logistic regression; expects training rows only."""
+    if not isinstance(rows, (list, tuple)) or not rows:
+        raise ValueError("training rows must be a non-empty list")
+    if isinstance(epochs, bool) or not isinstance(epochs, int) or epochs < 1:
+        raise ValueError("epochs must be a positive integer")
+    for name, value in (("learning_rate", learning_rate), ("l2", l2)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)):
+            raise ValueError(f"{name} must be finite")
+    if learning_rate <= 0 or l2 < 0:
+        raise ValueError("learning_rate must be positive and l2 non-negative")
+    if any(isinstance(row.get("target"), bool) or row.get("target") not in (0, 1) for row in rows):
+        raise ValueError("targets must be integer 0 or 1")
+    for row in rows:
+        weight = row.get("cluster_sample_weight", 0)
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+            raise ValueError("every sample needs a finite positive cluster weight")
+        if not isfinite(float(weight)) or float(weight) <= 0:
+            raise ValueError("every sample needs a finite positive cluster weight")
+    means, scales, categories, columns = _prepare_training(rows)
+    x = [_vector(row["features"], means, scales, categories) for row in rows]
+    y = [float(row["target"]) for row in rows]
+    weights = [float(row["cluster_sample_weight"]) for row in rows]
+    total_weight = sum(weights)
+    prevalence = sum(w * target for w, target in zip(weights, y)) / total_weight
+    beta = [0.0] * len(columns)
+    beta[0] = _logit(prevalence)
+    for _ in range(epochs):
+        gradient = [0.0] * len(beta)
+        for vector, target, weight in zip(x, y, weights):
+            error = (_sigmoid(sum(a * b for a, b in zip(beta, vector))) - target)
+            for j, value in enumerate(vector):
+                gradient[j] += weight * error * value / total_weight
+        for j in range(1, len(beta)):
+            gradient[j] += l2 * beta[j]
+        beta = [b - learning_rate * g for b, g in zip(beta, gradient)]
+    return {
+        "coefficients": beta, "columns": columns, "means": means,
+        "scales": scales, "categories": categories,
+        "weighted_prevalence": prevalence,
+        "training_rows": len(rows),
+        "training_groups": len({row["independence_group"] for row in rows}),
+        "research_only": True, "orders_submitted": False,
+    }
+
+
+def predict_probability(model, features):
+    vector = _vector(features, model["means"], model["scales"], model["categories"])
+    return _sigmoid(sum(a * b for a, b in zip(model["coefficients"], vector)))
+
+
+def _metrics(rows, probabilities):
+    if not rows:
+        return {"sample_count": 0}
+    weights = [float(row.get("cluster_sample_weight", 1.0)) for row in rows]
+    total = sum(weights)
+    labels = [int(row["target"]) for row in rows]
+    loss = sum(
+        w * -(y * log(max(p, 1e-9)) + (1-y) * log(max(1-p, 1e-9)))
+        for w, y, p in zip(weights, labels, probabilities)
+    ) / total
+    brier = sum(w * (p-y)**2 for w, y, p in zip(weights, labels, probabilities)) / total
+    thresholded = [int(p >= 0.5) for p in probabilities]
+    accuracy = sum(w for w, y, pred in zip(weights, labels, thresholded) if y == pred) / total
+    positives = sum(w for w, y in zip(weights, labels) if y == 1)
+    negatives = total - positives
+    sensitivity = (
+        sum(w for w, y, pred in zip(weights, labels, thresholded) if y == 1 and pred == 1) / positives
+        if positives else None
+    )
+    specificity = (
+        sum(w for w, y, pred in zip(weights, labels, thresholded) if y == 0 and pred == 0) / negatives
+        if negatives else None
+    )
+    mean_net_r = sum(
+        w * float(row.get("net_r", 0.0))
+        for w, row in zip(weights, rows)
+    ) / total
+    return {
+        "sample_count": len(rows),
+        "independent_group_count": len({row["independence_group"] for row in rows}),
+        "weighted_log_loss": loss, "weighted_brier": brier,
+        "weighted_accuracy": accuracy,
+        "balanced_accuracy": (
+            (sensitivity + specificity) / 2
+            if sensitivity is not None and specificity is not None else None
+        ),
+        "observed_sample_mean_net_r": mean_net_r,
+    }
+
+
+
+def _selection_metrics(rows, probabilities, *, threshold, return_field="net_r"):
+    """Score confidence-gated candidates by independent market block, not row count."""
+    if len(rows) != len(probabilities):
+        raise ValueError("rows and probabilities must have equal length")
+    if not isfinite(float(threshold)) or not 0.0 <= float(threshold) <= 1.0:
+        raise ValueError("threshold must be between zero and one")
+    selected = []
+    for row, probability in zip(rows, probabilities):
+        probability = float(probability)
+        if not isfinite(probability) or not 0.0 <= probability <= 1.0:
+            raise ValueError("probabilities must be finite values between zero and one")
+        if probability >= threshold:
+            selected.append(row)
+    by_group = {}
+    return_candidate_count = 0
+    for row in selected:
+        group = row.get("independence_group")
+        if not isinstance(group, str) or not group:
+            raise ValueError("every selected row needs an independence_group")
+        if return_field not in row or row[return_field] is None:
+            continue
+        value = row[return_field]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)):
+            raise ValueError(f"{return_field} must be finite when present")
+        by_group.setdefault(group, []).append(float(value))
+        return_candidate_count += 1
+    cluster_returns = [sum(values) / len(values) for values in by_group.values()]
+    positive = sum(value for value in cluster_returns if value > 0)
+    negative = -sum(value for value in cluster_returns if value < 0)
+    total_rows = len(rows)
+    total_groups = len({row["independence_group"] for row in rows})
+    selected_groups = len(cluster_returns)
+    return {
+        "threshold": float(threshold),
+        "return_field": return_field,
+        "return_data_available": return_candidate_count > 0,
+        "selected_return_candidate_count": return_candidate_count,
+        "selected_candidate_count": len(selected),
+        "validation_candidate_count": total_rows,
+        "candidate_coverage": len(selected) / total_rows if total_rows else 0.0,
+        "selected_independent_group_count": selected_groups,
+        "validation_independent_group_count": total_groups,
+        "independent_group_coverage": selected_groups / total_groups if total_groups else 0.0,
+        "mean_net_r_per_selected_group": sum(cluster_returns) / selected_groups if selected_groups else None,
+        "positive_group_rate": sum(value > 0 for value in cluster_returns) / selected_groups if selected_groups else None,
+        "profit_factor_r_by_group": positive / negative if negative > 0 else (None if positive == 0 else "infinite"),
+        "profit_factor_by_group": positive / negative if negative > 0 else (None if positive == 0 else "infinite"),
+        "research_only": True,
+        "orders_submitted": False,
+    }
+
+
+def _probability_selection_report(rows, probabilities):
+    """Show the coverage/return trade-off; this is diagnostic, never an execution rule."""
+    thresholds = (0.0, 0.5, 0.55, 0.6, 0.65, 0.7)
+    overall = [
+        _selection_metrics(rows, probabilities, threshold=threshold)
+        for threshold in thresholds
+    ]
+    by_direction = {}
+    for direction in ("BUY", "SELL"):
+        selected = [
+            (row, probability) for row, probability in zip(rows, probabilities)
+            if row["features"]["candidate_direction"] == direction
+        ]
+        by_direction[direction] = [
+            _selection_metrics(
+                [item[0] for item in selected],
+                [item[1] for item in selected],
+                threshold=threshold,
+            )
+            for threshold in thresholds
+        ]
+    cost_sensitivity = {}
+    for label, field in (
+        ("spread_1_5x", "stress_net_r_1_5x_spread"),
+        ("spread_2x", "stress_net_r_2x_spread"),
+    ):
+        cost_sensitivity[label] = {
+            "overall": [
+                _selection_metrics(rows, probabilities, threshold=threshold, return_field=field)
+                for threshold in thresholds
+            ],
+            "by_direction": {},
+        }
+        for direction in ("BUY", "SELL"):
+            selected = [
+                (row, probability) for row, probability in zip(rows, probabilities)
+                if row["features"]["candidate_direction"] == direction
+            ]
+            cost_sensitivity[label]["by_direction"][direction] = [
+                _selection_metrics(
+                    [item[0] for item in selected],
+                    [item[1] for item in selected],
+                    threshold=threshold, return_field=field,
+                )
+                for threshold in thresholds
+            ]
+    return {
+        "overall": overall,
+        "by_direction": by_direction,
+        "cost_sensitivity": cost_sensitivity,
+        "interpretation": (
+            "Thresholds are research diagnostics only. Compare normal-spread and "
+            "1.5x/2x spread-stressed net R per independent market block alongside "
+            "candidate and block coverage; no threshold is approved for execution."
+        ),
+        "research_only": True,
+        "orders_submitted": False,
+    }
+
+
+def evaluate_supervised_walk_forward(
+    samples, *, folds=3, min_train_groups=48, min_validation_groups=12,
+    min_class_groups=8, embargo_seconds=0,
+):
+    """Expanding timestamp folds; purge any training label reaching validation."""
+    if not isinstance(samples, (list, tuple)):
+        raise ValueError("samples must be a list or tuple")
+    if isinstance(embargo_seconds, bool) or not isinstance(embargo_seconds, int) or embargo_seconds < 0:
+        raise ValueError("embargo_seconds must be a non-negative integer")
+    if isinstance(folds, bool) or not isinstance(folds, int) or folds < 1:
+        raise ValueError("folds must be a positive integer")
+    for name, value in (
+        ("min_train_groups", min_train_groups),
+        ("min_validation_groups", min_validation_groups),
+        ("min_class_groups", min_class_groups),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    ordered = sorted(samples, key=lambda row: (row["entry_timestamp"], row["symbol"], row["strategy"]))
+    timestamps = sorted({int(row["entry_timestamp"]) for row in ordered})
+    if len(timestamps) < folds + 2:
+        return {"status": "INSUFFICIENT_CHRONOLOGICAL_DATA", "folds": [],
+                "training_performed": False, "promotion_eligible": False,
+                "research_gate_passed": False, "requires_external_validation": True,
+                "research_only": True, "orders_submitted": False}
+    # Reserve the first 50% for initial training; divide the remainder into
+    # chronological validation windows without shuffling.
+    first_validation = max(1, len(timestamps) // 2)
+    remaining = timestamps[first_validation:]
+    chunk = max(1, len(remaining) // folds)
+    reports = []
+    for fold_index in range(folds):
+        start = fold_index * chunk
+        end = len(remaining) if fold_index == folds - 1 else min(len(remaining), start + chunk)
+        validation_times = remaining[start:end]
+        if not validation_times:
+            continue
+        validation_start, validation_end = validation_times[0], validation_times[-1]
+        cutoff = validation_start - embargo_seconds
+        validation = [
+            row for row in ordered
+            if validation_start <= int(row["entry_timestamp"]) <= validation_end
+            and int(row["label_end_timestamp"]) > int(row["entry_timestamp"])
+        ]
+        # Purge the complete validation cluster from training, not merely the
+        # overlapping row. A market block must never vote on both sides.
+        validation_groups = {row["independence_group"] for row in validation}
+        candidate_train = [
+            row for row in ordered
+            if int(row["entry_timestamp"]) < validation_start
+            and int(row["label_end_timestamp"]) < cutoff
+        ]
+        candidate_train_groups = {
+            row["independence_group"] for row in candidate_train
+        }
+        purged_shared_cluster_count = len(candidate_train_groups & validation_groups)
+        train = [
+            row for row in candidate_train
+            if row["independence_group"] not in validation_groups
+        ]
+        train_groups = {row["independence_group"] for row in train}
+        train_class_groups = {
+            label: len({
+                row["independence_group"] for row in train
+                if int(row["target"]) == label
+            })
+            for label in (0, 1)
+        }
+        if (len(train_groups) < min_train_groups or len(validation_groups) < min_validation_groups):
+            reports.append({
+                "fold": fold_index + 1, "status": "INSUFFICIENT_INDEPENDENT_SAMPLES",
+                "train_rows": len(train), "train_groups": len(train_groups),
+                "validation_rows": len(validation), "validation_groups": len(validation_groups),
+                "train_class_group_counts": train_class_groups,
+            })
+            continue
+        if any(count < min_class_groups for count in train_class_groups.values()):
+            reports.append({
+                "fold": fold_index + 1, "status": "INSUFFICIENT_CLASS_DIVERSITY",
+                "train_rows": len(train), "train_groups": len(train_groups),
+                "validation_rows": len(validation), "validation_groups": len(validation_groups),
+                "train_class_group_counts": train_class_groups,
+            })
+            continue
+        model = fit_weighted_logistic(train)
+        predictions = [predict_probability(model, row["features"]) for row in validation]
+        metrics = _metrics(validation, predictions)
+        directional_metrics = {}
+        for direction in ("BUY", "SELL"):
+            selected = [
+                (row, probability) for row, probability in zip(validation, predictions)
+                if row["features"]["candidate_direction"] == direction
+            ]
+            directional_metrics[direction] = _metrics(
+                [item[0] for item in selected], [item[1] for item in selected]
+            )
+        prevalence = sum(
+            float(row.get("cluster_sample_weight", 1.0)) * int(row["target"])
+            for row in train
+        ) / sum(float(row.get("cluster_sample_weight", 1.0)) for row in train)
+        global_baseline = [prevalence] * len(validation)
+        direction_rates = {}
+        for direction in ("BUY", "SELL"):
+            subset = [row for row in train if row["features"]["candidate_direction"] == direction]
+            weight = sum(float(row.get("cluster_sample_weight", 1.0)) for row in subset)
+            direction_rates[direction] = (
+                sum(float(row.get("cluster_sample_weight", 1.0)) * int(row["target"]) for row in subset) / weight
+                if weight else prevalence
+            )
+        direction_baseline = [
+            direction_rates.get(row["features"]["candidate_direction"], prevalence)
+            for row in validation
+        ]
+        bucket_rates = {}
+        bucket_weights = {}
+        for row in train:
+            features = row["features"]
+            key = (
+                features["candidate_strategy"], features["market_regime"],
+                features["candidate_direction"],
+            )
+            weight = float(row.get("cluster_sample_weight", 1.0))
+            bucket_rates[key] = bucket_rates.get(key, 0.0) + weight * int(row["target"])
+            bucket_weights[key] = bucket_weights.get(key, 0.0) + weight
+        context_bucket_baseline = []
+        for row in validation:
+            features = row["features"]
+            key = (
+                features["candidate_strategy"], features["market_regime"],
+                features["candidate_direction"],
+            )
+            weight = bucket_weights.get(key, 0.0)
+            context_bucket_baseline.append(
+                bucket_rates[key] / weight if weight else
+                direction_rates.get(features["candidate_direction"], prevalence)
+            )
+        reports.append({
+            "fold": fold_index + 1, "status": "SCORED",
+            "train_rows": len(train), "train_groups": len(train_groups),
+            "train_class_group_counts": train_class_groups,
+            "validation_rows": len(validation), "validation_groups": len(validation_groups),
+            "validation_start": validation_start, "validation_end": validation_end,
+            "model": metrics,
+            "model_by_direction": directional_metrics,
+            "probability_selection": _probability_selection_report(validation, predictions),
+            "majority_baseline": _metrics(validation, global_baseline),
+            "direction_only_baseline": _metrics(validation, direction_baseline),
+            "strategy_regime_direction_baseline": _metrics(validation, context_bucket_baseline),
+            "train_validation_group_overlap": len(train_groups & validation_groups),
+            "purged_shared_cluster_count": purged_shared_cluster_count,
+            "train_label_purge_cutoff": cutoff,
+        })
+    scored = [item for item in reports if item["status"] == "SCORED"]
+    return {
+        "status": "EVALUATED" if scored else "INSUFFICIENT_INDEPENDENT_SAMPLES",
+        "folds": reports, "scored_fold_count": len(scored),
+        "training_performed": bool(scored),
+        "research_gate_passed": bool(scored) and all(
+            item["model"]["weighted_log_loss"] < min(
+                item["majority_baseline"]["weighted_log_loss"],
+                item["direction_only_baseline"]["weighted_log_loss"],
+                item["strategy_regime_direction_baseline"]["weighted_log_loss"],
+            ) for item in scored
+        ),
+        # Beating research baselines is not sufficient for production promotion.
+        "promotion_eligible": False, "requires_external_validation": True,
+        "research_only": True, "orders_submitted": False,
+    }
