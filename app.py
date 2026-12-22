@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import gc
 import logging
 import os
 import threading
@@ -1652,6 +1653,11 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "orders_submitted": False,
         })
         supervised_rows = tournament.get("supervised_dataset", {}).get("rows", [])
+        # Keep only the compact persisted summary and the supervised rows needed
+        # for DB insertion. Release candles, simulated trades and spread inputs
+        # before serializing/persisting to keep peak RSS below the service limit.
+        del tournament, history, usable_history, spread_costs, pip_sizes, spreads_pips
+        gc.collect()
         progress("persisting_research_results")
         with _connect() as conn:
             conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
@@ -1665,7 +1671,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                         %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb,
                         %s, %s, %s, %s
                     )
-                """, [
+                """, (
                     (
                         job_id, index, sample["symbol"], sample["strategy"],
                         sample["regime"], sample["direction"],
@@ -1676,7 +1682,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                         sample["cluster_sample_weight"],
                     )
                     for index, sample in enumerate(supervised_rows)
-                ])
+                ))
             conn.execute("""
                 UPDATE research_tournament_jobs
                 SET status='completed', result_json=%s::jsonb, error_code=NULL, updated_at=NOW()
