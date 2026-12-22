@@ -253,7 +253,14 @@ def fetch_demo_historical_candles_batch(
         raise CTraderAuthError("Candle count must be between 200 and 500.")
     if timeout <= 0 or timeout > 60:
         raise CTraderAuthError("Historical-data timeout must be between 0 and 60 seconds.")
-    if to_timestamp_ms is not None and (
+    if isinstance(to_timestamp_ms, dict):
+        for cursor_symbol, cursor_value in to_timestamp_ms.items():
+            if cursor_symbol not in selected_symbols or (
+                isinstance(cursor_value, bool) or not isinstance(cursor_value, int)
+                or cursor_value <= 0
+            ):
+                raise CTraderAuthError("Historical-data symbol cursors must map selected pairs to positive UTC milliseconds.")
+    elif to_timestamp_ms is not None and (
         isinstance(to_timestamp_ms, bool) or not isinstance(to_timestamp_ms, int)
         or to_timestamp_ms <= 0
     ):
@@ -307,9 +314,13 @@ def fetch_demo_historical_candles_batch(
                 finish(value=output)
                 return
             symbol, symbol_id, digits = trendbar_queue.pop(0)
+            symbol_cursor = (
+                to_timestamp_ms.get(symbol)
+                if isinstance(to_timestamp_ms, dict) else to_timestamp_ms
+            )
             request = build_trendbars_request(
                 account_id, symbol_id, period, count=count,
-                to_timestamp_ms=to_timestamp_ms,
+                to_timestamp_ms=symbol_cursor,
             )
             current.update({
                 "symbol": symbol, "symbol_id": symbol_id,

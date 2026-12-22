@@ -1,8 +1,8 @@
 """Bounded, read-only pagination and quality checks for cTrader research candles.
 
-This module never places orders or writes broker/database state. It fetches
-older pages using explicit UTC cursors, de-duplicates overlaps, and preserves
-market-data gaps instead of fabricating candles.
+History is paged backwards in one authenticated batch per page. Every pair has
+its own UTC cursor; overlapping bars are de-duplicated and real market gaps
+remain explicit. No synthetic candles or broker orders are created.
 """
 from __future__ import annotations
 
@@ -51,8 +51,9 @@ def fetch_demo_research_history(
     """Fetch bounded historical pages for each symbol on the verified DEMO API.
 
     The callback seam permits deterministic tests. Production defaults to the
-    existing read-only cTrader batch fetcher. Each symbol gets its own cursor,
-    so one pair's sparse session does not truncate another pair's history.
+    existing read-only cTrader batch fetcher. Per-symbol cursors allow different
+    pairs to exhaust history independently while sharing each authenticated
+    connection and symbol catalogue request.
     """
     if period not in PERIOD_SECONDS:
         raise ValueError("unsupported research timeframe")
@@ -70,73 +71,84 @@ def fetch_demo_research_history(
     _positive_int(end_timestamp_ms, "end_timestamp_ms")
 
     fetcher = fetch_page or fetch_demo_historical_candles_batch
-    output = {}
-    for symbol in normalized:
-        by_timestamp = {}
-        cursor = end_timestamp_ms
-        page_count = 0
-        errors = []
-        for _ in range(pages):
-            kwargs = {
-                "client_id": client_id, "client_secret": client_secret,
-                "access_token": access_token, "account_id": account_id,
-                "symbols": [symbol], "period": period, "count": count,
-                "timeout": timeout, "authorized_accounts": authorized_accounts,
-                "to_timestamp_ms": cursor,
-            }
-            try:
-                page_result = fetcher(**kwargs)
-            except Exception as exc:
-                errors.append(f"{type(exc).__name__}: {str(exc)[:160]}")
-                break
+    active = set(normalized)
+    cursors = {symbol: end_timestamp_ms for symbol in normalized}
+    by_timestamp = {symbol: {} for symbol in normalized}
+    page_counts = {symbol: 0 for symbol in normalized}
+    errors = {symbol: [] for symbol in normalized}
+
+    for _ in range(pages):
+        if not active:
+            break
+        page_cursors = {symbol: cursors[symbol] for symbol in active}
+        try:
+            page_result = fetcher(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                symbols=sorted(active), period=period, count=count,
+                timeout=timeout, authorized_accounts=authorized_accounts,
+                to_timestamp_ms=page_cursors,
+            )
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {str(exc)[:160]}"
+            for symbol in active:
+                errors[symbol].append(reason)
+            break
+
+        for symbol in tuple(active):
             item = page_result.get(symbol) if isinstance(page_result, dict) else None
             if not isinstance(item, dict) or item.get("error"):
-                errors.append(str((item or {}).get("error", "missing symbol history"))[:180])
-                break
-            if item.get("mode") != "DEMO" or item.get("read_only") is not True or item.get("orders_submitted") is not False:
+                errors[symbol].append(
+                    str((item or {}).get("error", "missing symbol history"))[:180]
+                )
+                active.remove(symbol)
+                continue
+            if (item.get("mode") != "DEMO" or item.get("read_only") is not True
+                    or item.get("orders_submitted") is not False):
                 raise CTraderAuthError("Historical page did not prove DEMO read-only status.")
             candles = item.get("candles")
             if not isinstance(candles, list) or not candles:
-                break
-            page_count += 1
+                active.remove(symbol)
+                continue
+
+            page_counts[symbol] += 1
             for candle in candles:
                 timestamp = candle.get("timestamp")
                 if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
                     raise ValueError("broker candle has an invalid timestamp")
                 if candle.get("complete") is not True:
                     raise ValueError("broker returned an incomplete candle")
-                by_timestamp[timestamp] = candle
+                by_timestamp[symbol][timestamp] = candle
+
             earliest = min(int(candle["timestamp"]) for candle in candles)
             next_cursor = earliest * 1000 - 1
-            if next_cursor >= cursor:
-                raise ValueError("historical cursor failed to move backwards")
-            cursor = next_cursor
-            # cTrader's hasMore flag is authoritative when present. The
-            # length fallback supports providers that omit that field.
+            if next_cursor >= cursors[symbol]:
+                raise ValueError(f"historical cursor failed to move backwards for {symbol}")
+            cursors[symbol] = next_cursor
             has_more = item.get("has_more")
             if has_more is False or (has_more is None and len(candles) < count):
-                break
+                active.remove(symbol)
 
-        candles = [by_timestamp[key] for key in sorted(by_timestamp)]
+    output = {}
+    for symbol in normalized:
+        candles = [by_timestamp[symbol][key] for key in sorted(by_timestamp[symbol])]
         segments = split_contiguous_segments(
             candles, period_seconds=PERIOD_SECONDS[period],
         )
         gaps = max(0, len(segments) - 1)
         output[symbol] = {
             "symbol": symbol, "timeframe": period,
-            "requested_page_size": count, "pages_fetched": page_count,
+            "requested_page_size": count, "pages_fetched": page_counts[symbol],
             "candle_count": len(candles), "candles": candles,
             "segments": segments,
             "segment_lengths": [len(segment) for segment in segments],
-            "gap_count": gaps,
-            "contiguous": bool(candles) and gaps == 0,
-            "errors": errors,
+            "gap_count": gaps, "contiguous": bool(candles) and gaps == 0,
+            "errors": errors[symbol],
             "mode": "DEMO", "read_only": True,
             "research_only": True, "orders_submitted": False,
         }
     return {
-        "history": output,
-        "period_seconds": PERIOD_SECONDS[period],
+        "history": output, "period_seconds": PERIOD_SECONDS[period],
         "research_only": True, "execution_enabled": False,
         "orders_submitted": False,
     }
