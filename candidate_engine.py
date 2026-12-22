@@ -63,7 +63,11 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
         except (TypeError, ValueError):
             raise CandidateError(f"{frame} candle timestamp is missing or invalid.")
         if not isfinite(bar_age) or bar_age < -5 or bar_age > maximum_age:
-            raise CandidateError(f"{frame} completed candle data is stale.")
+            raise CandidateError(
+                f"{frame} completed candle data is stale "
+                f"(age_seconds={bar_age:.1f}, max_age_seconds={maximum_age:.1f}, "
+                f"last_timestamp={stamp})."
+            )
     if not research_only and conversion_snapshot.get("account_id") != account_state.get("account_id"):
         raise CandidateError("Conversion and account snapshots do not belong to the same DEMO account.")
     if not research_only and not conversion_snapshot.get("same_currency"):
