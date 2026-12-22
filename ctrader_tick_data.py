@@ -52,26 +52,23 @@ def build_tick_request(account_id: int, symbol_id: int, quote_type: str,
 
 
 def decode_tick_series(tick_data, *, digits: int):
-    """Accumulate newest-first signed timestamp and price deltas into sorted ticks."""
+    """Accumulate newest-first signed timestamp deltas; each tick is an absolute price."""
     if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10:
         raise ValueError("Broker price precision must be between zero and ten digits.")
     quantum = Decimal(1).scaleb(-digits)
     rows = []
     timestamp_ms = None
-    price_units = None
     try:
         for item in tick_data:
             raw_timestamp = int(item.timestamp)
-            raw_tick = int(item.tick)
+            raw_price = int(item.tick)
             if timestamp_ms is None:
                 timestamp_ms = raw_timestamp
-                price_units = raw_tick
             else:
                 timestamp_ms += raw_timestamp
-                price_units += raw_tick
-            if timestamp_ms < 0 or price_units <= 0:
+            if timestamp_ms < 0 or raw_price <= 0:
                 continue
-            price = float((Decimal(price_units) / Decimal(100000)).quantize(quantum))
+            price = float((Decimal(raw_price) / Decimal(100000)).quantize(quantum))
             if price > 0:
                 rows.append({"timestamp_ms": timestamp_ms, "price": price})
     except (AttributeError, TypeError, ValueError, OverflowError, InvalidOperation) as exc:
