@@ -150,3 +150,12 @@ def test_earlier_candidate_context_is_independent_of_future_candles():
         for row in modified["candidates"] if row["signal_index"] < 69
     }
     assert original_rows == modified_rows
+
+
+def test_context_feature_generator_version_is_explicit():
+    result = generate(candles())
+    assert result["generator_version"] == "candidate-generator-0.2-context"
+    assert all(
+        candidate["strategy_version"] == "candidate-generator-0.2-context"
+        for candidate in result["candidates"]
+    )

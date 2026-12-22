@@ -8,7 +8,7 @@ from __future__ import annotations
 from math import isfinite
 
 
-VERSION = "candidate-generator-0.1"
+VERSION = "candidate-generator-0.2-context"
 MIN_HISTORY = 60
 MAX_SPREAD_TO_ATR = 0.20
 STOP_ATR = 1.5
