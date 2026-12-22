@@ -3,7 +3,11 @@ from datetime import datetime, timedelta, timezone
 from collections.abc import Mapping
 
 
-_PERIOD_INTERVALS = {"M5": timedelta(minutes=5), "M15": timedelta(minutes=15)}
+_PERIOD_INTERVALS = {
+    "M5": timedelta(minutes=5),
+    "M15": timedelta(minutes=15),
+    "H1": timedelta(hours=1),
+}
 
 
 def due_research_timeframes(
