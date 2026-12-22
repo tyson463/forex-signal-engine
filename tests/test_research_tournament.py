@@ -353,3 +353,28 @@ def test_walk_forward_validation_scores_correlated_pair_signals_as_one_cluster()
     assert fold["validation_r_cluster_count"] == 1
     assert fold["validation_metrics_r"]["net_pips"] == pytest.approx(0.1)
     assert fold["validation_r_metric_unit"] == "mean_net_r_per_independence_cluster"
+
+
+
+def test_tournament_can_score_alternate_cost_adjusted_metric_without_copying_trade_payloads():
+    rows = [
+        {"strategy": "edge", "regime": "TREND", "net_pips": 5.0,
+         "stress_15x": 2.0, "large_context": {"x": 1}},
+        {"strategy": "edge", "regime": "TREND", "net_pips": -3.0,
+         "stress_15x": -6.0, "large_context": {"x": 2}},
+    ]
+    baseline = evaluate_tournament(rows)
+    stressed = evaluate_tournament(rows, value_key="stress_15x")
+    assert baseline["groups"][0]["net_pips"] == 2.0
+    assert stressed["groups"][0]["net_pips"] == -4.0
+
+
+def test_directional_tournament_can_score_alternate_stress_r_field():
+    from research_tournament import evaluate_directional_tournament
+    rows = [{
+        "strategy": "edge", "regime": "TREND", "direction": "BUY",
+        "net_r": 0.5, "stress_r": -0.25,
+        "independence_group": "cluster-1", "entry_timestamp": 1000,
+    }]
+    report = evaluate_directional_tournament(rows, value_key="stress_r")
+    assert report["groups"][0]["metrics_r"]["net_r"] == -0.25
