@@ -136,13 +136,15 @@ def test_candidate_engine_rejects_stale_timeframe_features():
     quote["prices"][0]["event_timestamp"] = 2_800_000
     quote["prices"][0]["bid_timestamp"] = 2_800_000
     quote["prices"][0]["ask_timestamp"] = 2_800_000
-    with pytest.raises(CandidateError, match="M15 completed candle data is stale"):
+    with pytest.raises(CandidateError, match="M15 completed candle data is stale") as exc_info:
         build_demo_candidate(
             symbol="EURUSD", features_by_timeframe=features,
             quote_snapshot=quote, contract_response=contract,
             conversion_snapshot=conversion, account_state=account,
             now_timestamp=2800,
         )
+    assert "age_seconds=2799.0" in str(exc_info.value)
+    assert "max_age_seconds=1800.0" in str(exc_info.value)
 
 
 def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
