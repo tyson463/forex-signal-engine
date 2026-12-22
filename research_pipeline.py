@@ -5,7 +5,7 @@ from candidate_generator import generate_research_candidates
 from ctrader_trendbars import PERIOD_SECONDS
 from research_tournament import (evaluate_directional_tournament, evaluate_tournament,
                                   evaluate_walk_forward, simulate_candidate)
-from research_dataset import build_context_supervised_dataset
+from research_dataset import (assign_overlapping_market_groups, build_context_supervised_dataset)
 from research_model import evaluate_supervised_walk_forward
 
 
@@ -98,9 +98,9 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                     "entry_timestamp": entry_ts, "exit_timestamp": exit_ts,
                     "segment_number": segment_number,
                     "label_end_index": trade["exit_index"],
-                    # Cross-pair entries in the same non-overlapping UTC block
-                    # share one cluster; block size covers the full max hold.
-                    "independence_group": f"UTC_BLOCK|{entry_ts // cluster_seconds}",
+                    # Reassigned below using actual overlapping label intervals;
+                    # fixed clock buckets can split correlated trades at boundaries.
+                    "independence_group": f"PENDING_OVERLAP_CLUSTER|{entry_ts}",
                     "research_only": True, "orders_submitted": False,
                 })
                 symbol_trades.append(trade)
@@ -158,6 +158,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             "research_only": True, "orders_submitted": False,
         }
 
+    all_trades = assign_overlapping_market_groups(all_trades)
     supervised_dataset = build_context_supervised_dataset(all_trades)
     supervised_rows = supervised_dataset["rows"]
     maximum_period_seconds = max(
