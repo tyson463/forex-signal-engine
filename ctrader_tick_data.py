@@ -2,7 +2,8 @@
 
 cTrader tick history is requested separately for BID and ASK. The first
 record carries an absolute millisecond timestamp; later records carry
-millisecond deltas. Responses are newest-first, so deltas are subtracted.
+millisecond deltas. Responses are newest-first. cTrader encodes later timestamps as signed
+deltas from the previous tick (normally negative); deltas are accumulated.
 A spread is only emitted when the opposite quote is recent enough.
 """
 from __future__ import annotations
@@ -63,9 +64,7 @@ def decode_tick_series(tick_data, *, digits: int):
             if timestamp_ms is None:
                 timestamp_ms = raw_timestamp
             else:
-                if raw_timestamp < 0:
-                    raise ValueError("Negative tick timestamp delta.")
-                timestamp_ms -= raw_timestamp
+                timestamp_ms += raw_timestamp
             raw_price = int(item.tick)
             if timestamp_ms < 0 or raw_price <= 0:
                 continue
@@ -76,6 +75,32 @@ def decode_tick_series(tick_data, *, digits: int):
         raise ValueError("cTrader returned malformed historical tick data.") from exc
     by_timestamp = {row["timestamp_ms"]: row["price"] for row in rows}
     return [{"timestamp_ms": ts, "price": by_timestamp[ts]} for ts in sorted(by_timestamp)]
+
+
+def next_tick_page_to_timestamp(current_to_timestamp_ms: int, decoded_ticks,
+                                *, has_more: bool):
+    """Return cTrader's next inclusive TO cursor, or None when the series is complete.
+
+    cTrader returns newest-first ticks and documents that the final tick's
+    timestamp is reached by accumulating signed deltas. When hasMore is true,
+    the next request must use that oldest returned timestamp as its TO value.
+    The inclusive boundary intentionally overlaps one timestamp; callers
+    deduplicate by (quote_type, timestamp_ms).
+    """
+    if not isinstance(has_more, bool):
+        raise ValueError("has_more must be a boolean")
+    if not has_more:
+        return None
+    if (isinstance(current_to_timestamp_ms, bool)
+            or not isinstance(current_to_timestamp_ms, int)
+            or current_to_timestamp_ms <= 0):
+        raise ValueError("Current page cursor must be a positive UTC millisecond timestamp.")
+    if not isinstance(decoded_ticks, (list, tuple)) or not decoded_ticks:
+        raise ValueError("A truncated tick page must contain at least one decoded tick.")
+    oldest = min(int(row["timestamp_ms"]) for row in decoded_ticks)
+    if oldest <= 0 or oldest >= current_to_timestamp_ms:
+        raise ValueError("Tick pagination made no backward progress.")
+    return oldest
 
 
 def pair_bid_ask_ticks(bid_ticks, ask_ticks, *, digits: int,

@@ -2,7 +2,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from ctrader_tick_data import MAX_TICK_WINDOW_MS, build_tick_request, decode_tick_series, pair_bid_ask_ticks
+from ctrader_tick_data import (
+    MAX_TICK_WINDOW_MS, build_tick_request, decode_tick_series,
+    next_tick_page_to_timestamp, pair_bid_ask_ticks,
+)
 
 
 def test_tick_request_rejects_invalid_scope_and_windows():
@@ -16,11 +19,11 @@ def test_tick_request_rejects_invalid_scope_and_windows():
         build_tick_request(123, 1, "ASK", 0, MAX_TICK_WINDOW_MS + 1)
 
 
-def test_tick_decoder_subtracts_newest_first_timestamp_deltas():
+def test_tick_decoder_accumulates_signed_newest_first_timestamp_deltas():
     decoded = decode_tick_series([
         SimpleNamespace(timestamp=1_800_000_000_200, tick=110020),
-        SimpleNamespace(timestamp=100, tick=110010),
-        SimpleNamespace(timestamp=100, tick=110000),
+        SimpleNamespace(timestamp=-100, tick=110010),
+        SimpleNamespace(timestamp=-100, tick=110000),
     ], digits=5)
     assert decoded == [
         {"timestamp_ms": 1_800_000_000_000, "price": 1.1},
@@ -53,3 +56,17 @@ def test_bid_ask_pairing_rejects_crossed_or_stale_quotes():
     bids = [{"timestamp_ms": 1000, "price": 1.1003}]
     asks = [{"timestamp_ms": 1000, "price": 1.1002}, {"timestamp_ms": 5000, "price": 1.1004}]
     assert pair_bid_ask_ticks(bids, asks, digits=5, pip_size=0.0001, max_quote_age_ms=100) == []
+
+
+
+def test_tick_pagination_uses_oldest_timestamp_as_inclusive_cursor():
+    page = [{"timestamp_ms": 900}, {"timestamp_ms": 1000}, {"timestamp_ms": 1100}]
+    assert next_tick_page_to_timestamp(1200, page, has_more=True) == 900
+    assert next_tick_page_to_timestamp(1200, page, has_more=False) is None
+
+
+def test_tick_pagination_rejects_empty_or_nonprogressing_page():
+    with pytest.raises(ValueError):
+        next_tick_page_to_timestamp(1200, [], has_more=True)
+    with pytest.raises(ValueError):
+        next_tick_page_to_timestamp(1000, [{"timestamp_ms": 1000}], has_more=True)
