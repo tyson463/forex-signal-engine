@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -58,6 +59,7 @@ from research_spread_costs import collect_empirical_spread_costs
 
 logger = logging.getLogger(__name__)
 _M1_BACKGROUND_LOCK = threading.Lock()
+MARKET_DATA_SCAN_LOCK_KEY = 20261220
 _PROFIT_MANAGER_LOCK = threading.Lock()
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
 
@@ -899,7 +901,7 @@ def _run_m1_shadow_scan_job(
         # while the seven-symbol scan is waiting on cTrader. Autocommit keeps
         # each short DB statement independent while retaining the session lock.
         scan_lock_conn.autocommit = True
-        lock_key = 20261220
+        lock_key = MARKET_DATA_SCAN_LOCK_KEY
         acquired = scan_lock_conn.execute(
             "SELECT pg_try_advisory_lock(%s)", (lock_key,)
         ).fetchone()[0]
@@ -1375,10 +1377,27 @@ def _research_json_safe(value):
 
 def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> None:
     """Background, read-only DEMO history collection and strategy simulation."""
+    market_data_lock_conn = None
     try:
         if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
                 or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
             raise RuntimeError("research_requires_demo_only_configuration")
+
+        # Research pagination and the seven-pair scanner are both memory-heavy.
+        # Share the scanner's PostgreSQL session lock to prevent concurrent runs
+        # on the 512 MiB web instance. Profit-manager ticks remain independent.
+        market_data_lock_conn = _connect()
+        market_data_lock_conn.autocommit = True
+        lock_deadline = time.monotonic() + 180
+        while not market_data_lock_conn.execute(
+            "SELECT pg_try_advisory_lock(%s)", (MARKET_DATA_SCAN_LOCK_KEY,)
+        ).fetchone()[0]:
+            if time.monotonic() >= lock_deadline:
+                raise RuntimeError("research_market_data_lock_wait_timeout")
+            logger.info("Research tournament waiting for exclusive market-data lock; job_id=%s", job_id)
+            time.sleep(5)
+        logger.info("Research tournament acquired exclusive market-data lock; job_id=%s", job_id)
+
         with _connect() as conn:
             conn.execute(
                 "UPDATE research_tournament_jobs SET status='running', updated_at=NOW() WHERE job_id=%s",
@@ -1541,6 +1560,18 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 """, (error_code, job_id))
         except Exception:
             logger.exception("Could not persist research job failure; job_id=%s", job_id)
+    finally:
+        if market_data_lock_conn is not None:
+            try:
+                market_data_lock_conn.execute(
+                    "SELECT pg_advisory_unlock(%s)", (MARKET_DATA_SCAN_LOCK_KEY,)
+                )
+            except Exception:
+                logger.exception("Could not release research market-data lock; job_id=%s", job_id)
+            try:
+                market_data_lock_conn.close()
+            except Exception:
+                logger.exception("Could not close research market-data lock connection; job_id=%s", job_id)
 
 
 @app.post("/research/tournament", status_code=202)
