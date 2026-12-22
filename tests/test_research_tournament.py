@@ -145,3 +145,31 @@ def test_walk_forward_rejects_missing_outcome_end_index():
               "entry_index": 1}],
             total_bars=100, min_train_bars=40, validation_bars=20,
         )
+
+
+
+def test_selector_uses_independent_clusters_for_confidence():
+    trades = []
+    # 40 minute-level rows but only 8 independent market-event blocks.
+    for block in range(8):
+        for minute in range(5):
+            trades.append({
+                "strategy": "trend", "regime": "TREND", "net_pips": 3.0,
+                "independence_group": f"block-{block}",
+            })
+    selector = fit_regime_selector(trades, min_trades=30)
+    assert selector["strategy_by_regime"] == {}
+    detail = selector["uncertainty"]["trend|TREND"]
+    assert detail["sample_size"] == 8
+    assert detail["method"] == "independence_group_clustered"
+
+
+def test_selector_clustered_confidence_accepts_enough_independent_blocks():
+    trades = [
+        {"strategy": "trend", "regime": "TREND", "net_pips": 2.0,
+         "independence_group": f"block-{i}"}
+        for i in range(35)
+    ]
+    selector = fit_regime_selector(trades, min_trades=30)
+    assert selector["strategy_by_regime"] == {"TREND": "trend"}
+    assert selector["uncertainty"]["trend|TREND"]["sample_size"] == 35
