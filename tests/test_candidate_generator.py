@@ -1,0 +1,96 @@
+import pytest
+
+from candidate_generator import generate_research_candidates
+from research_tournament import simulate_candidate
+
+
+def candles(count=90, *, step=60, start=1_800_000_000, close_start=1.1000,
+            increment=0.00002):
+    rows = []
+    price = close_start
+    for index in range(count):
+        op = price
+        price += increment
+        rows.append({
+            "timestamp": start + index * step,
+            "open": op,
+            "high": max(op, price) + 0.00008,
+            "low": min(op, price) - 0.00030,
+            "close": price,
+            "complete": True,
+        })
+    return rows
+
+
+def generate(data, spread=0.5):
+    return generate_research_candidates(
+        data, symbol="EURUSD", timeframe_seconds=60,
+        pip_size=0.0001, spread_pips=spread,
+    )
+
+
+def test_generator_is_research_only_and_enters_next_bar():
+    data = candles()
+    result = generate(data)
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+    assert result["candidate_count"] > 0
+    for candidate in result["candidates"]:
+        assert candidate["entry_index"] == candidate["signal_index"] + 1
+        assert candidate["entry_timestamp"] > candidate["signal_timestamp"]
+        if candidate["direction"] == "BUY":
+            assert candidate["stop_price"] < candidate["entry_price"] < candidate["target_price"]
+        else:
+            assert candidate["target_price"] < candidate["entry_price"] < candidate["stop_price"]
+
+
+def test_candidate_simulator_checks_the_entry_bar_itself():
+    data = candles()
+    result = generate(data)
+    candidate = result["candidates"][0]
+    entry_index = candidate["entry_index"]
+    entry = candidate["entry_price"]
+    # Force the entry bar to hit both boundaries; conservative simulator must
+    # record the stop first rather than skip the entry bar.
+    data[entry_index]["high"] = max(data[entry_index]["high"], candidate["target_price"] + 0.0001)
+    data[entry_index]["low"] = min(data[entry_index]["low"], candidate["stop_price"] - 0.0001)
+    simulated = simulate_candidate(candidate, data, pip_size=0.0001, costs_pips=candidate["costs_pips"])
+    assert simulated["exit_index"] == entry_index
+    assert simulated["exit_reason"] == "STOP"
+    assert simulated["orders_submitted"] is False
+
+
+def test_generator_rejects_incomplete_and_gapped_market_history():
+    data = candles()
+    data[-1]["complete"] = False
+    with pytest.raises(ValueError, match="completed"):
+        generate(data)
+    data = candles()
+    data[40]["timestamp"] += 60
+    with pytest.raises(ValueError, match="contiguous"):
+        generate(data)
+
+
+def test_spread_gate_blocks_candidates_when_cost_dominates_volatility():
+    data = candles(increment=0.000001)
+    result = generate_research_candidates(
+        data, symbol="EURUSD", timeframe_seconds=60,
+        pip_size=0.0001, spread_pips=100,
+    )
+    assert result["candidate_count"] == 0
+
+
+def test_candidate_costs_and_holding_period_are_explicit():
+    result = generate(candles())
+    for candidate in result["candidates"]:
+        assert candidate["costs_pips"] == 0.5
+        assert candidate["max_holding_bars"] == 16
+        assert candidate["research_only"] is True
+
+
+def test_invalid_inputs_are_rejected():
+    with pytest.raises(ValueError):
+        generate_research_candidates(candles(), symbol="EURUSD", timeframe_seconds=0, pip_size=0.0001, spread_pips=0.5)
+    with pytest.raises(ValueError):
+        generate_research_candidates(candles(), symbol="EURUSD", timeframe_seconds=60, pip_size=0, spread_pips=0.5)

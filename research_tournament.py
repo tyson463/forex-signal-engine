@@ -49,14 +49,22 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
         raise ValueError("BUY requires stop < entry < target")
     if direction == "SELL" and not target < entry < stop:
         raise ValueError("SELL requires target < entry < stop")
-    if entry_index >= len(candles) - 1:
+    if entry_index >= len(candles):
         return None
 
-    end = min(len(candles), entry_index + 1 + max_holding)
+    entry_bar_index = candidate.get("entry_bar_index")
+    if entry_bar_index is None:
+        entry_bar_index = entry_index + 1
+    elif (isinstance(entry_bar_index, bool) or not isinstance(entry_bar_index, int)
+          or entry_bar_index < 1):
+        raise ValueError("entry_bar_index must be a positive integer")
+    if entry_bar_index >= len(candles):
+        return None
+    end = min(len(candles), entry_bar_index + max_holding)
     exit_price = None
     exit_index = None
     exit_reason = None
-    for index in range(entry_index + 1, end):
+    for index in range(entry_bar_index, end):
         bar = candles[index]
         if not isinstance(bar, dict):
             raise ValueError(f"candle {index} must be a mapping")
@@ -97,7 +105,8 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
         "strategy": strategy,
         "regime": regime,
         "direction": direction,
-        "entry_index": entry_index,
+        "entry_index": entry_bar_index,
+        "signal_index": entry_index,
         "exit_index": exit_index,
         "exit_reason": exit_reason,
         "gross_pips": round(gross, 6),

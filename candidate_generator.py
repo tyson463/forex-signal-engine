@@ -1,0 +1,197 @@
+"""Generate auditable, next-bar research candidates from completed OHLC candles.
+
+Signals use data through a completed bar and enter at the following bar open.
+This module is research-only and never connects to a broker.
+"""
+from __future__ import annotations
+
+from math import isfinite
+
+
+VERSION = "candidate-generator-0.1"
+MIN_HISTORY = 60
+MAX_SPREAD_TO_ATR = 0.20
+STOP_ATR = 1.5
+TARGET_R = 1.5
+MAX_ENTRY_GAP_ATR = 0.25
+
+
+def _finite(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+        raise ValueError(f"{label} must be a finite number")
+    return float(value)
+
+
+def _ema(values, period):
+    alpha = 2.0 / (period + 1.0)
+    result = sum(values[:period]) / period
+    for value in values[period:]:
+        result = alpha * value + (1.0 - alpha) * result
+    return result
+
+
+def _atr(rows, period):
+    ranges = []
+    previous = None
+    for row in rows[-(period + 1):]:
+        tr = row["high"] - row["low"]
+        if previous is not None:
+            tr = max(tr, abs(row["high"] - previous), abs(row["low"] - previous))
+        ranges.append(tr)
+        previous = row["close"]
+    return sum(ranges[-period:]) / period
+
+
+def _rsi(closes, period=14):
+    changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+    recent = changes[-period:]
+    gains = [max(change, 0.0) for change in recent]
+    losses = [max(-change, 0.0) for change in recent]
+    avg_gain = sum(gains) / period
+    avg_loss = sum(losses) / period
+    if avg_loss == 0:
+        return 100.0 if avg_gain else 50.0
+    return 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+
+
+def _validate(candles, timeframe_seconds):
+    if not isinstance(candles, (list, tuple)) or len(candles) < MIN_HISTORY + 1:
+        raise ValueError(f"At least {MIN_HISTORY + 1} candles are required")
+    if (isinstance(timeframe_seconds, bool) or not isinstance(timeframe_seconds, int)
+            or timeframe_seconds <= 0):
+        raise ValueError("timeframe_seconds must be a positive integer")
+    rows = []
+    previous = None
+    for index, candle in enumerate(candles):
+        if not isinstance(candle, dict) or candle.get("complete") is not True:
+            raise ValueError(f"candle {index} must be completed")
+        row = {"timestamp": _finite(candle.get("timestamp"), f"candle {index} timestamp")}
+        for key in ("open", "high", "low", "close"):
+            row[key] = _finite(candle.get(key), f"candle {index} {key}")
+        if row["timestamp"] <= 0 or min(row[k] for k in ("open", "high", "low", "close")) <= 0:
+            raise ValueError(f"candle {index} has non-positive values")
+        if row["high"] < max(row["open"], row["close"], row["low"]):
+            raise ValueError(f"candle {index} has inconsistent high")
+        if row["low"] > min(row["open"], row["close"], row["high"]):
+            raise ValueError(f"candle {index} has inconsistent low")
+        if previous is not None and row["timestamp"] - previous != timeframe_seconds:
+            raise ValueError("candles must be contiguous at the requested timeframe")
+        previous = row["timestamp"]
+        rows.append(row)
+    return rows
+
+
+def generate_research_candidates(candles, *, symbol, timeframe_seconds,
+                                 pip_size, spread_pips, max_holding_bars=16):
+    """Generate trend pullback, range reversal and breakout hypotheses.
+
+    entry_index is the actual next-bar entry index; signal_index is the bar
+    whose completed data generated the signal. The simulator evaluates the
+    entry bar's post-open high/low, avoiding a one-bar execution delay.
+    """
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise ValueError("symbol is required")
+    pip = _finite(pip_size, "pip_size")
+    spread = _finite(spread_pips, "spread_pips")
+    if pip <= 0 or spread < 0:
+        raise ValueError("pip_size must be positive and spread_pips non-negative")
+    if (isinstance(max_holding_bars, bool) or not isinstance(max_holding_bars, int)
+            or max_holding_bars < 1):
+        raise ValueError("max_holding_bars must be a positive integer")
+
+    rows = _validate(candles, timeframe_seconds)
+    candidates = []
+    for signal_index in range(MIN_HISTORY, len(rows) - 1):
+        history = rows[:signal_index + 1]
+        signal_bar = history[-1]
+        entry_bar = rows[signal_index + 1]
+        closes = [row["close"] for row in history]
+        atr = _atr(history, 14)
+        atr_slow = _atr(history, 40)
+        if atr <= 0 or atr_slow <= 0:
+            continue
+        if spread * pip / atr > MAX_SPREAD_TO_ATR:
+            continue
+
+        ema20 = _ema(closes[-80:], 20)
+        ema50 = _ema(closes[-100:], 50)
+        rsi = _rsi(closes)
+        prior = history[-21:-1]
+        prior_high = max(row["high"] for row in prior)
+        prior_low = min(row["low"] for row in prior)
+        close = signal_bar["close"]
+
+        hypotheses = []
+        if (ema20 > ema50 and close > ema50
+                and signal_bar["low"] <= ema20 + 0.15 * atr and close > ema20):
+            hypotheses.append(("trend_pullback", "BUY"))
+        if (ema20 < ema50 and close < ema50
+                and signal_bar["high"] >= ema20 - 0.15 * atr and close < ema20):
+            hypotheses.append(("trend_pullback", "SELL"))
+
+        if close > prior_high and (close - prior_high) / atr <= 0.50:
+            hypotheses.append(("range_breakout", "BUY"))
+        if close < prior_low and (prior_low - close) / atr <= 0.50:
+            hypotheses.append(("range_breakout", "SELL"))
+
+        compression = atr / atr_slow <= 0.80
+        if compression and close > prior_high and (close - prior_high) / atr <= 0.50:
+            hypotheses.append(("volatility_expansion_breakout", "BUY"))
+        if compression and close < prior_low and (prior_low - close) / atr <= 0.50:
+            hypotheses.append(("volatility_expansion_breakout", "SELL"))
+
+        range_high = max(row["high"] for row in history[-30:])
+        range_low = min(row["low"] for row in history[-30:])
+        range_width_atr = (range_high - range_low) / atr
+        if range_width_atr <= 8.0 and rsi <= 30 and close <= range_low + 0.20 * atr:
+            hypotheses.append(("range_reversion", "BUY"))
+        if range_width_atr <= 8.0 and rsi >= 70 and close >= range_high - 0.20 * atr:
+            hypotheses.append(("range_reversion", "SELL"))
+
+        entry = entry_bar["open"]
+        for strategy, direction in hypotheses:
+            adverse_gap = entry - close if direction == "BUY" else close - entry
+            if adverse_gap > MAX_ENTRY_GAP_ATR * atr:
+                continue
+            risk = STOP_ATR * atr
+            stop = entry - risk if direction == "BUY" else entry + risk
+            target_distance = risk * TARGET_R
+            target = entry + target_distance if direction == "BUY" else entry - target_distance
+            candidates.append({
+                "strategy": strategy,
+                "strategy_version": VERSION,
+                "symbol": symbol.upper(),
+                "regime": (
+                    "VOLATILITY_COMPRESSION" if compression else
+                    "TREND" if abs(ema20 - ema50) / atr >= 0.5 else "RANGE_OR_MIXED"
+                ),
+                "direction": direction,
+                "signal_index": signal_index,
+                "signal_timestamp": int(signal_bar["timestamp"]),
+                "entry_index": signal_index + 1,
+                "entry_bar_index": signal_index + 1,
+                "entry_timestamp": int(entry_bar["timestamp"]),
+                "entry_price": entry,
+                "stop_price": stop,
+                "target_price": target,
+                "atr_at_signal": atr,
+                "rsi_at_signal": rsi,
+                "ema20_at_signal": ema20,
+                "ema50_at_signal": ema50,
+                "spread_pips": spread,
+                "costs_pips": spread,
+                "max_holding_bars": max_holding_bars,
+                "independence_group": f"{symbol.upper()}|{timeframe_seconds}|{int(entry_bar['timestamp'])}",
+                "research_only": True,
+                "execution_enabled": False,
+                "orders_submitted": False,
+            })
+
+    return {
+        "generator_version": VERSION,
+        "candidate_count": len(candidates),
+        "candidates": candidates,
+        "research_only": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+    }
