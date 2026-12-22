@@ -1,0 +1,55 @@
+from types import SimpleNamespace
+
+import pytest
+
+from ctrader_tick_data import MAX_TICK_WINDOW_MS, build_tick_request, decode_tick_series, pair_bid_ask_ticks
+
+
+def test_tick_request_rejects_invalid_scope_and_windows():
+    with pytest.raises(ValueError):
+        build_tick_request(0, 1, "BID", 1000, 2000)
+    with pytest.raises(ValueError):
+        build_tick_request(123, 1, "MID", 1000, 2000)
+    with pytest.raises(ValueError):
+        build_tick_request(123, 1, "BID", 2000, 1000)
+    with pytest.raises(ValueError):
+        build_tick_request(123, 1, "ASK", 0, MAX_TICK_WINDOW_MS + 1)
+
+
+def test_tick_decoder_subtracts_newest_first_timestamp_deltas():
+    decoded = decode_tick_series([
+        SimpleNamespace(timestamp=1_800_000_000_200, tick=110020),
+        SimpleNamespace(timestamp=100, tick=110010),
+        SimpleNamespace(timestamp=100, tick=110000),
+    ], digits=5)
+    assert decoded == [
+        {"timestamp_ms": 1_800_000_000_000, "price": 1.1},
+        {"timestamp_ms": 1_800_000_000_100, "price": 1.1001},
+        {"timestamp_ms": 1_800_000_000_200, "price": 1.1002},
+    ]
+
+
+def test_tick_decoder_rejects_bad_precision():
+    with pytest.raises(ValueError):
+        decode_tick_series([], digits=-1)
+
+
+def test_bid_ask_pairing_uses_only_recent_prior_opposite_quote():
+    bids = [
+        {"timestamp_ms": 1000, "price": 1.1000},
+        {"timestamp_ms": 3000, "price": 1.1001},
+    ]
+    asks = [
+        {"timestamp_ms": 950, "price": 1.1002},
+        {"timestamp_ms": 2900, "price": 1.1003},
+    ]
+    rows = pair_bid_ask_ticks(bids, asks, digits=5, pip_size=0.0001, max_quote_age_ms=200)
+    assert [row["timestamp_ms"] for row in rows] == [1000, 3000]
+    assert rows[0]["spread_pips"] == pytest.approx(2.0)
+    assert rows[1]["quote_age_ms"] == 100
+
+
+def test_bid_ask_pairing_rejects_crossed_or_stale_quotes():
+    bids = [{"timestamp_ms": 1000, "price": 1.1003}]
+    asks = [{"timestamp_ms": 1000, "price": 1.1002}, {"timestamp_ms": 5000, "price": 1.1004}]
+    assert pair_bid_ask_ticks(bids, asks, digits=5, pip_size=0.0001, max_quote_age_ms=100) == []
