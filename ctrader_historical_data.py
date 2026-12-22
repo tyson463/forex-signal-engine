@@ -766,9 +766,23 @@ def fetch_demo_historical_quote_history(
                     side = sides[state["side_index"]]
                     window_start, _window_end = windows[state["window_index"]]
                     for tick in page["ticks"]:
-                        collected[side][tick["timestamp_ms"]] = {
-                            "timestamp_ms": tick["timestamp_ms"],
-                            "price": tick["price"],
+                        timestamp = tick["timestamp_ms"]
+                        price = tick["price"]
+                        if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
+                                or not window_start <= timestamp <= state["cursor"]
+                                or isinstance(price, bool) or not isinstance(price, (int, float))
+                                or price <= 0):
+                            raise CTraderAuthError(
+                                "Historical tick fell outside its requested time window or had an invalid price."
+                            )
+                        previous = collected[side].get(timestamp)
+                        if previous is not None and previous["price"] != float(price):
+                            raise CTraderAuthError(
+                                "Overlapping historical tick pages disagreed at an inclusive boundary."
+                            )
+                        collected[side][timestamp] = {
+                            "timestamp_ms": timestamp,
+                            "price": float(price),
                         }
                     state["page_count"] += 1
                     state["total_pages"] += 1
