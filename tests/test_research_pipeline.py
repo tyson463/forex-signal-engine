@@ -117,6 +117,10 @@ def test_runner_reports_spread_stress_and_marks_missing_costs(monkeypatch):
     trade = result["trades"][0]
     assert trade["stress_net_pips_1_5x_spread"] == -1.5
     assert trade["stress_net_pips_2x_spread"] == -2.0
+    assert trade["stress_net_r_1_5x_spread"] == trade["stress_net_pips_1_5x_spread"] / trade["risk_pips"]
+    assert result["directional_tournament"]["groups"][0]["direction"] == "BUY"
+    assert result["directional_tournament"]["groups"][0]["metric_unit"] == "R_per_independence_cluster"
+    assert "spread_2x" in result["directional_cost_sensitivity"]
     assert result["cost_model"]["commission_included"] is False
     assert result["cost_model"]["production_eligible"] is False
 
