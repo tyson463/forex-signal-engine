@@ -140,3 +140,44 @@ def pair_bid_ask_ticks(bid_ticks, ask_ticks, *, digits: int,
                        "quote_age_ms": timestamp - bid_times[idx]})
     unique = {row["timestamp_ms"]: row for row in output}
     return [unique[ts] for ts in sorted(unique)]
+
+
+def summarize_spread_distribution(paired_ticks):
+    """Summarize observed spread costs overall and by UTC hour (no interpolation)."""
+    from datetime import datetime, timezone
+    from math import ceil, isfinite
+
+    buckets = {}
+    values = []
+    for row in paired_ticks:
+        timestamp = row.get("timestamp_ms")
+        spread = row.get("spread_pips")
+        if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
+                or isinstance(spread, bool) or not isinstance(spread, (int, float))
+                or not isfinite(float(spread)) or spread < 0):
+            continue
+        hour = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).hour
+        values.append(float(spread))
+        buckets.setdefault(hour, []).append(float(spread))
+
+    def stats(samples):
+        ordered = sorted(samples)
+        count = len(ordered)
+        if not count:
+            return {"sample_count": 0, "p50": None, "p90": None, "p95": None, "max": None}
+        def nearest_rank(percent):
+            return ordered[max(0, ceil(percent * count) - 1)]
+        return {
+            "sample_count": count,
+            "p50": round(nearest_rank(0.50), 6),
+            "p90": round(nearest_rank(0.90), 6),
+            "p95": round(nearest_rank(0.95), 6),
+            "max": round(ordered[-1], 6),
+        }
+
+    return {
+        "overall": stats(values),
+        "by_utc_hour": {str(hour): stats(samples) for hour, samples in sorted(buckets.items())},
+        "clock": "UTC",
+        "method": "nearest_rank_empirical",
+    }

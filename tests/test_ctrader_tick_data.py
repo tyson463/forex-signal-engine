@@ -70,3 +70,25 @@ def test_tick_pagination_rejects_empty_or_nonprogressing_page():
         next_tick_page_to_timestamp(1200, [], has_more=True)
     with pytest.raises(ValueError):
         next_tick_page_to_timestamp(1000, [{"timestamp_ms": 1000}], has_more=True)
+
+
+def test_spread_distribution_reports_empirical_tail_costs_by_utc_hour():
+    from ctrader_tick_data import summarize_spread_distribution
+    rows = [
+        {"timestamp_ms": 0, "spread_pips": 1.0},
+        {"timestamp_ms": 1, "spread_pips": 2.0},
+        {"timestamp_ms": 3_600_000, "spread_pips": 5.0},
+        {"timestamp_ms": 7_200_000, "spread_pips": 99.0},
+        {"timestamp_ms": 10, "spread_pips": float("nan")},
+    ]
+    result = summarize_spread_distribution(rows)
+    assert result["overall"] == {
+        "sample_count": 4, "p50": 2.0, "p90": 99.0, "p95": 99.0, "max": 99.0
+    }
+    assert result["by_utc_hour"]["0"]["sample_count"] == 2
+    assert result["by_utc_hour"]["1"]["p50"] == 5.0
+
+
+def test_spread_distribution_empty_data_is_explicit():
+    from ctrader_tick_data import summarize_spread_distribution
+    assert summarize_spread_distribution([])["overall"]["sample_count"] == 0
