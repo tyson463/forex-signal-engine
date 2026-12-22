@@ -166,7 +166,9 @@ def evaluate_supervised_walk_forward(
     timestamps = sorted({int(row["entry_timestamp"]) for row in ordered})
     if len(timestamps) < folds + 2:
         return {"status": "INSUFFICIENT_CHRONOLOGICAL_DATA", "folds": [],
-                "training_performed": False, "research_only": True, "orders_submitted": False}
+                "training_performed": False, "promotion_eligible": False,
+                "research_gate_passed": False, "requires_external_validation": True,
+                "research_only": True, "orders_submitted": False}
     # Reserve the first 50% for initial training; divide the remainder into
     # chronological validation windows without shuffling.
     first_validation = max(1, len(timestamps) // 2)
@@ -249,11 +251,13 @@ def evaluate_supervised_walk_forward(
         "status": "EVALUATED" if scored else "INSUFFICIENT_INDEPENDENT_SAMPLES",
         "folds": reports, "scored_fold_count": len(scored),
         "training_performed": bool(scored),
-        "promotion_eligible": bool(scored) and all(
+        "research_gate_passed": bool(scored) and all(
             item["model"]["weighted_log_loss"] < min(
                 item["majority_baseline"]["weighted_log_loss"],
                 item["direction_only_baseline"]["weighted_log_loss"],
             ) for item in scored
         ),
+        # Beating research baselines is not sufficient for production promotion.
+        "promotion_eligible": False, "requires_external_validation": True,
         "research_only": True, "orders_submitted": False,
     }
