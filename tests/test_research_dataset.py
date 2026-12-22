@@ -245,3 +245,40 @@ def test_context_dataset_preserves_spread_stress_returns_as_evaluation_metadata(
     assert row["stress_net_r_1_5x_spread"] == 0.15
     assert row["stress_net_r_2x_spread"] == 0.05
     assert "stress_net_r_2x_spread" not in row["features"]
+
+
+def test_overlapping_market_groups_join_intervals_across_utc_bucket_boundary():
+    from research_dataset import assign_overlapping_market_groups
+
+    trades = [
+        {"entry_timestamp": 3590, "exit_timestamp": 3620, "symbol": "EURUSD"},
+        {"entry_timestamp": 3605, "exit_timestamp": 3640, "symbol": "GBPUSD"},
+        {"entry_timestamp": 3700, "exit_timestamp": 3720, "symbol": "USDJPY"},
+        {"entry_timestamp": 3610, "exit_timestamp": 3630, "symbol": "AUDUSD"},
+    ]
+    grouped = assign_overlapping_market_groups(trades)
+    assert grouped[0]["independence_group"] == grouped[1]["independence_group"]
+    assert grouped[0]["independence_group"] == grouped[3]["independence_group"]
+    assert grouped[2]["independence_group"] != grouped[0]["independence_group"]
+    assert [item["symbol"] for item in grouped] == ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD"]
+
+
+def test_overlapping_market_groups_merge_transitive_intervals():
+    from research_dataset import assign_overlapping_market_groups
+
+    trades = [
+        {"entry_timestamp": 100, "exit_timestamp": 150},
+        {"entry_timestamp": 140, "exit_timestamp": 180},
+        {"entry_timestamp": 175, "exit_timestamp": 200},
+        {"entry_timestamp": 201, "exit_timestamp": 220},
+    ]
+    grouped = assign_overlapping_market_groups(trades)
+    assert len({item["independence_group"] for item in grouped[:3]}) == 1
+    assert grouped[3]["independence_group"] != grouped[2]["independence_group"]
+
+
+def test_overlapping_market_groups_reject_invalid_intervals():
+    from research_dataset import assign_overlapping_market_groups
+
+    with pytest.raises(ValueError):
+        assign_overlapping_market_groups([{"entry_timestamp": 10, "exit_timestamp": 10}])
