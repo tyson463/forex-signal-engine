@@ -124,7 +124,7 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         signal_bar = history[-1]
         entry_bar = rows[signal_index + 1]
         from datetime import datetime, timezone
-        utc_hour = datetime.fromtimestamp(signal_bar["timestamp"], tz=timezone.utc).hour
+        utc_hour = datetime.fromtimestamp(entry_bar["timestamp"], tz=timezone.utc).hour
         spread = hourly_spreads.get(utc_hour, float(spread_pips))
         closes = [row["close"] for row in history]
         atr = _atr(history, 14)
