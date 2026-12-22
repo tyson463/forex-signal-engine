@@ -22,8 +22,8 @@ def test_tick_request_rejects_invalid_scope_and_windows():
 def test_tick_decoder_accumulates_signed_newest_first_timestamp_deltas():
     decoded = decode_tick_series([
         SimpleNamespace(timestamp=1_800_000_000_200, tick=110020),
-        SimpleNamespace(timestamp=-100, tick=110010),
-        SimpleNamespace(timestamp=-100, tick=110000),
+        SimpleNamespace(timestamp=-100, tick=-10),
+        SimpleNamespace(timestamp=-100, tick=-10),
     ], digits=5)
     assert decoded == [
         {"timestamp_ms": 1_800_000_000_000, "price": 1.1},
@@ -103,3 +103,16 @@ def test_tick_request_builds_official_bid_and_ask_protobuf_messages():
     assert bid.type != ask.type
     assert bid.fromTimestamp == ask.fromTimestamp == 1_800_000_000_000
     assert bid.toTimestamp == ask.toTimestamp == 1_800_000_001_000
+
+
+def test_tick_decoder_accumulates_signed_price_deltas_before_scaling():
+    decoded = decode_tick_series([
+        SimpleNamespace(timestamp=1_800_000_000_300, tick=773874),
+        SimpleNamespace(timestamp=-50, tick=-45),
+        SimpleNamespace(timestamp=-50, tick=-5),
+    ], digits=5)
+    assert decoded == [
+        {"timestamp_ms": 1_800_000_000_200, "price": 7.73824},
+        {"timestamp_ms": 1_800_000_000_250, "price": 7.73829},
+        {"timestamp_ms": 1_800_000_000_300, "price": 7.73874},
+    ]
