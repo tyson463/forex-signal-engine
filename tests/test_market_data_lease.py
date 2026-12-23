@@ -101,7 +101,9 @@ def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
 
     assert app._claim_next_research_job() == ("job-1", "M15", 8, 1)
     sql, _params = connection.calls[0]
-    assert "LIMIT 1 FOR UPDATE SKIP LOCKED" in sql
+    assert "LIMIT 1" in sql
+    assert "FOR UPDATE SKIP LOCKED" in sql
+    assert sql.index("LIMIT 1") < sql.index("FOR UPDATE SKIP LOCKED")
     assert "NOT EXISTS" in sql
     assert "active.status IN ('starting','running')" in sql
     assert "SET status='starting', attempts=attempts+1" in sql
