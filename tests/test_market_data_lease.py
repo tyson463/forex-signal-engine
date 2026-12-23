@@ -101,21 +101,27 @@ def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
 
     assert app._claim_next_research_job() == ("job-1", "M15", 8, 1)
     sql, _params = connection.calls[0]
-    assert "FOR UPDATE SKIP LOCKED" in sql
+    assert "LIMIT 1 FOR UPDATE SKIP LOCKED" in sql
+    assert "NOT EXISTS" in sql
+    assert "active.status IN ('starting','running')" in sql
     assert "SET status='starting', attempts=attempts+1" in sql
     assert "RETURNING job.job_id, job.timeframe, job.pages, job.attempts" in sql
 
 
 def test_research_queue_recovers_interrupted_jobs_with_bounded_attempts(monkeypatch):
-    connection = _Connection(responses=[None, None])
+    connection = _Connection(responses=[None, None, None])
     monkeypatch.setattr(app, "_connect", lambda: connection)
 
     app._recover_research_queue_jobs()
 
-    assert len(connection.calls) == 2
+    assert len(connection.calls) == 3
     first_sql, _ = connection.calls[0]
-    second_sql, _ = connection.calls[1]
+    superseded_sql, _ = connection.calls[1]
+    retry_sql, _ = connection.calls[2]
     assert "status IN ('starting','running')" in first_sql
     assert "attempts < 3" in first_sql
-    assert "status='failed' AND error_code='worker_interrupted'" in second_sql
-    assert "attempts < 3" in second_sql
+    assert "superseded_by_newer_job" in superseded_sql
+    assert "newer.status IN ('queued','starting','running','completed')" in superseded_sql
+    assert "interrupted.error_code='worker_interrupted'" in retry_sql
+    assert "attempts < 3" in retry_sql
+    assert "NOT EXISTS" in retry_sql
