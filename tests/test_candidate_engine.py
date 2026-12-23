@@ -72,7 +72,7 @@ def test_candidate_engine_returns_wait_without_a_confluent_signal():
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
         conversion_snapshot=conversion, account_state=account,
-        now_timestamp=1000,
+        now_timestamp=100_000,
     )
     assert result["candidate"] is False
     assert result["signal"] == "WAIT"
@@ -90,7 +90,7 @@ def test_candidate_engine_allows_independent_aligned_breakout_when_generic_mtf_s
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
         conversion_snapshot=conversion, account_state=account,
-        now_timestamp=1000,
+        now_timestamp=100_000,
     )
     assert result["candidate"] is True
     assert result["signal"] == "BUY"
@@ -114,7 +114,7 @@ def test_candidate_engine_rejects_stale_quote_and_wrong_account():
             symbol="EURUSD", features_by_timeframe=features,
             quote_snapshot=quote, contract_response=contract,
             conversion_snapshot=conversion, account_state=account,
-            now_timestamp=1000,
+            now_timestamp=100_000,
         )
 
 
@@ -126,7 +126,7 @@ def test_candidate_engine_blocks_duplicate_symbol_position():
             symbol="EURUSD", features_by_timeframe=features,
             quote_snapshot=quote, contract_response=contract,
             conversion_snapshot=conversion, account_state=account,
-            now_timestamp=1000,
+            now_timestamp=100_000,
         )
 
 
@@ -173,7 +173,7 @@ def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
         symbol="USDJPY", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
         conversion_snapshot=conversion, account_state=account,
-        now_timestamp=1000,
+        now_timestamp=100_000,
     )
     assert result["candidate"] is True
     assert result["digits"] == 3
@@ -190,7 +190,7 @@ def test_candidate_engine_rejects_one_stale_side_even_when_other_side_is_fresh()
             symbol="EURUSD", features_by_timeframe=features,
             quote_snapshot=quote, contract_response=contract,
             conversion_snapshot=conversion, account_state=account,
-            now_timestamp=1000,
+            now_timestamp=100_000,
         )
 
 
@@ -206,7 +206,7 @@ def test_candidate_engine_rejects_conversion_quotes_that_age_during_pipeline():
             symbol="EURUSD", features_by_timeframe=features,
             quote_snapshot=quote, contract_response=contract,
             conversion_snapshot=conversion, account_state=account,
-            now_timestamp=1000,
+            now_timestamp=100_000,
         )
 
 
@@ -219,7 +219,7 @@ def test_candidate_engine_still_rejects_mtf_score_below_risk_review_threshold():
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
         conversion_snapshot=conversion, account_state=account,
-        now_timestamp=1000,
+        now_timestamp=100_000,
     )
     assert result["candidate"] is False
     assert result["signal"] == "WAIT"
@@ -235,7 +235,7 @@ def test_candidate_engine_does_not_let_research_extension_filter_veto_strong_mtf
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
         conversion_snapshot=conversion, account_state=account,
-        now_timestamp=1000,
+        now_timestamp=100_000,
     )
     assert result["candidate"] is True
     assert result["signal"] == "BUY"
@@ -252,7 +252,7 @@ def test_candidate_engine_blocks_gold_until_broker_ounces_units_are_verified():
             symbol="XAUUSD", features_by_timeframe=features,
             quote_snapshot=quote, contract_response=contract,
             conversion_snapshot=conversion, account_state=account,
-            now_timestamp=1000,
+            now_timestamp=100_000,
         )
 
 
@@ -288,7 +288,7 @@ def test_candidate_engine_allows_m15_pullback_only_when_momentum_and_structure_c
     result = build_demo_candidate(
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
-        conversion_snapshot=conversion, account_state=account, now_timestamp=1000,
+        conversion_snapshot=conversion, account_state=account, now_timestamp=100_000,
     )
 
     assert result["candidate"] is True
@@ -306,7 +306,7 @@ def test_candidate_engine_keeps_m15_conflict_blocked_without_both_confirmations(
     result = build_demo_candidate(
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
-        conversion_snapshot=conversion, account_state=account, now_timestamp=1000,
+        conversion_snapshot=conversion, account_state=account, now_timestamp=100_000,
     )
 
     assert result["candidate"] is False
@@ -324,7 +324,7 @@ def test_research_only_candidate_bypasses_daily_risk_sizing_and_conversion_requi
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
         conversion_snapshot=None, account_state=account,
-        now_timestamp=1000, research_only=True,
+        now_timestamp=100_000, research_only=True,
     )
     assert result["candidate"] is True
     assert result["signal"] == "BUY"
@@ -344,7 +344,7 @@ def test_candidate_engine_uses_local_receive_time_when_broker_last_update_is_old
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
         conversion_snapshot=conversion, account_state=account,
-        now_timestamp=1000,
+        now_timestamp=100_000,
     )
     assert result["candidate"] is True
     assert result["quote_age_seconds"] == 0
