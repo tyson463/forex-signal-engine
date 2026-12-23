@@ -149,3 +149,36 @@ def test_expensive_spread_preserves_pre_cost_direction_but_blocks_signal():
     assert result["cost_status"] == "BLOCKED"
     assert result["orders_submitted"] is False
     assert result["execution_enabled"] is False
+
+
+
+def test_rejected_candle_preserves_raw_direction_and_exact_rejection_stage():
+    values = inputs()
+    # Same bullish hypothesis, but too small relative to ATR.
+    values["atr"] = 0.01
+    result = evaluate_candle_opportunity(**values)
+    assert result["signal"] == "WAIT"
+    assert result["pre_cost_signal"] == "WAIT"
+    assert result["raw_direction_hypothesis"] == "BUY"
+    assert result["rejection_stage"] == "VOLATILITY_FLOOR"
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+
+
+def test_body_and_spread_rejections_are_distinguishable_without_promoting_signals():
+    values = inputs()
+    values["candle"].update({"open": 1.1000, "high": 1.1020, "low": 1.0998, "close": 1.1008})
+    weak = evaluate_candle_opportunity(**values)
+    assert weak["raw_direction_hypothesis"] == "BUY"
+    assert weak["rejection_stage"] == "BODY_STRENGTH"
+    assert weak["signal"] == "WAIT"
+
+    values = inputs()
+    values.update({"bid": 1.1010, "ask": 1.1018})
+    expensive = evaluate_candle_opportunity(**values)
+    assert expensive["raw_direction_hypothesis"] == "BUY"
+    assert expensive["rejection_stage"] == "SPREAD_COST"
+    assert expensive["pre_cost_signal"] == "BUY"
+    assert expensive["signal"] == "WAIT"
+    assert expensive["execution_enabled"] is False
+    assert expensive["orders_submitted"] is False
