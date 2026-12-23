@@ -75,6 +75,7 @@ def test_m1_lease_acquisition_yields_atomically_when_research_is_queued(monkeypa
     assert "NOT EXISTS" in sql
     assert "research_tournament_jobs" in sql
     assert "status IN ('queued','starting')" in sql
+    assert "market_data_released_at IS NULL" in sql
     assert params[0] == app.MARKET_DATA_SCAN_LOCK_KEY
 
 
