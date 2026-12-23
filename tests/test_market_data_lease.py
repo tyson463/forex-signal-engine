@@ -74,7 +74,7 @@ def test_m1_lease_acquisition_yields_atomically_when_research_is_queued(monkeypa
     assert "SELECT %s, %s" in sql
     assert "NOT EXISTS" in sql
     assert "research_tournament_jobs" in sql
-    assert "status='queued'" in sql
+    assert "status IN ('queued','starting')" in sql
     assert params[0] == app.MARKET_DATA_SCAN_LOCK_KEY
 
 
@@ -91,4 +91,31 @@ def test_market_data_lease_assertion_yields_when_research_is_queued(monkeypatch)
         raise AssertionError("M1 worker must yield at a safe checkpoint")
     assert lost_event.is_set()
     assert "research_tournament_jobs" in connection.calls[0][0]
-    assert "status='queued'" in connection.calls[0][0]
+    assert "status IN ('queued','starting')" in connection.calls[0][0]
+
+
+
+def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
+    connection = _Connection(responses=[("job-1", "M15", 8, 1)])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    assert app._claim_next_research_job() == ("job-1", "M15", 8, 1)
+    sql, _params = connection.calls[0]
+    assert "FOR UPDATE SKIP LOCKED" in sql
+    assert "SET status='starting', attempts=attempts+1" in sql
+    assert "RETURNING job.job_id, job.timeframe, job.pages, job.attempts" in sql
+
+
+def test_research_queue_recovers_interrupted_jobs_with_bounded_attempts(monkeypatch):
+    connection = _Connection(responses=[None, None])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    app._recover_research_queue_jobs()
+
+    assert len(connection.calls) == 2
+    first_sql, _ = connection.calls[0]
+    second_sql, _ = connection.calls[1]
+    assert "status IN ('starting','running')" in first_sql
+    assert "attempts < 3" in first_sql
+    assert "status='failed' AND error_code='worker_interrupted'" in second_sql
+    assert "attempts < 3" in second_sql

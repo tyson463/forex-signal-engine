@@ -9,9 +9,9 @@ from ctrader_historical_data import fetch_demo_historical_quote_history
 MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
 # cTrader permits up to seven days per request, but daily subwindows reset the
 # broker's per-window pagination cap. The total budget remains bounded per pair.
-MAX_SPREAD_HISTORY_DAYS = 7
+MAX_SPREAD_HISTORY_DAYS = 3
 MAX_PAGES_PER_QUOTE_WINDOW = 32
-MAX_TOTAL_QUOTE_PAGES = 256
+MAX_TOTAL_QUOTE_PAGES = 128
 QUOTE_WINDOW_MS = 24 * 60 * 60 * 1000
 
 
