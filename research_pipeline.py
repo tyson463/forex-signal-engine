@@ -126,6 +126,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             # Each contiguous segment is validated independently. Local candle
             # indices never leak across real market gaps or weekend boundaries.
             if len(candles) >= 200:
+                check("before_segment_walk_forward")
                 train_bars = max(120, int(len(candles) * 0.50))
                 validation_bars = max(60, int(len(candles) * 0.20))
                 embargo_bars = max_holding_bars
@@ -157,6 +158,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                     ),
                     "research_only": True, "orders_submitted": False,
                 })
+                check("after_segment_walk_forward")
             else:
                 walk_forward_segments.append({
                     "segment_number": segment_number,
