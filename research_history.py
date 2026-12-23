@@ -47,6 +47,7 @@ def fetch_demo_research_history(
     *, client_id, client_secret, access_token, account_id, symbols,
     period="M1", count=500, pages=8, timeout=25.0,
     authorized_accounts=None, end_timestamp_ms=None, fetch_page=None,
+    page_checkpoint=None,
 ):
     """Fetch bounded historical pages for each symbol on the verified DEMO API.
 
@@ -133,6 +134,8 @@ def fetch_demo_research_history(
             if next_cursor >= cursors[symbol]:
                 raise ValueError(f"historical cursor failed to move backwards for {symbol}")
             cursors[symbol] = next_cursor
+            if page_checkpoint is not None:
+                page_checkpoint(symbol, page_counts[symbol], cursors[symbol])
             # cTrader hasMore only describes the requested time window; it can
             # be false even when an earlier cursor can retrieve older bars. Continue
             # backwards until an empty page, the page budget, or the cursor guard.
