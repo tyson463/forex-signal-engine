@@ -97,8 +97,13 @@ def evaluate_candle_opportunity(
     spread_pips = spread / pip
     spread_to_atr = spread / atr_value
 
+    raw_direction = "BUY" if close > open_price else "SELL" if close < open_price else "NONE"
     common = {
         "strategy_version": STRATEGY_VERSION,
+        # Preserve the direction hypothesis before quality gates. This is
+        # diagnostic only: it must never be interpreted as an executable signal.
+        "raw_direction_hypothesis": raw_direction,
+        "rejection_stage": None,
         "research_only": True,
         "execution_enabled": False,
         "orders_submitted": False,
@@ -117,11 +122,11 @@ def evaluate_candle_opportunity(
     }
 
     if range_to_atr < min_range_to_atr:
-        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "reason": "Candle impulse is too small relative to ATR."}
+        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "rejection_stage": "VOLATILITY_FLOOR", "reason": "Candle impulse is too small relative to ATR."}
     if range_to_atr > max_range_to_atr:
-        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "reason": "Candle is overextended; avoid chasing the move."}
+        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "rejection_stage": "VOLATILITY_CEILING", "reason": "Candle is overextended; avoid chasing the move."}
     if body_ratio < min_body_ratio:
-        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "reason": "Candle body is too weak relative to its range."}
+        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "rejection_stage": "BODY_STRENGTH", "reason": "Candle body is too weak relative to its range."}
 
     if close > open_price and close_location >= min_close_location:
         side, entry = "BUY", ask_value
@@ -130,7 +135,7 @@ def evaluate_candle_opportunity(
         side, entry = "SELL", bid_value
         reason = "Completed bearish impulse candle closed near its low."
     else:
-        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "reason": "Candle direction did not finish near its directional extreme."}
+        return {**common, "signal": "WAIT", "pre_cost_signal": "WAIT", "rejection_stage": "CLOSE_LOCATION", "reason": "Candle direction did not finish near its directional extreme."}
 
     # FX M1 spread is assessed in broker pips, not as a fraction of M1 ATR.
     # ATR-normalised spread collapses on quiet one-minute bars and can reject
@@ -142,6 +147,7 @@ def evaluate_candle_opportunity(
             "signal": "WAIT",
             "pre_cost_signal": side,
             "cost_status": "BLOCKED",
+            "rejection_stage": "SPREAD_COST",
             "reason": "Directional candle found, but Spread exceeds the permitted broker pip cost.",
         }
 
@@ -150,6 +156,7 @@ def evaluate_candle_opportunity(
         "signal": side,
         "pre_cost_signal": side,
         "cost_status": "PASSED",
+        "rejection_stage": None,
         "entry_reference": entry,
         "reason": reason + " Quote and cost filters passed.",
     }
