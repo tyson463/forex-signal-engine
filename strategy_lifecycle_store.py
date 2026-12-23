@@ -48,6 +48,23 @@ def ensure_strategy_lifecycle_schema(conn):
         )
     """)
     conn.execute("""
+        CREATE OR REPLACE FUNCTION reject_strategy_lifecycle_event_mutation()
+        RETURNS trigger LANGUAGE plpgsql AS $
+        BEGIN
+            RAISE EXCEPTION 'strategy lifecycle events are append-only';
+        END;
+        $
+    """)
+    conn.execute("""
+        DROP TRIGGER IF EXISTS strategy_lifecycle_events_immutable
+        ON strategy_lifecycle_events
+    """)
+    conn.execute("""
+        CREATE TRIGGER strategy_lifecycle_events_immutable
+        BEFORE UPDATE OR DELETE ON strategy_lifecycle_events
+        FOR EACH ROW EXECUTE FUNCTION reject_strategy_lifecycle_event_mutation()
+    """)
+    conn.execute("""
         CREATE INDEX IF NOT EXISTS strategy_lifecycle_events_scope_idx
         ON strategy_lifecycle_events
             (strategy_name, symbol, side, market_regime, created_at DESC)
