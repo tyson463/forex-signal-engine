@@ -299,3 +299,44 @@ def test_rsi_divergence_uses_full_causal_history_at_confirmed_pivots(monkeypatch
     # pre-pivot history; none may be calculated from a short window prefix.
     assert len(observed_lengths) >= 3
     assert min(observed_lengths) >= 60
+
+
+def test_london_opening_range_breakout_is_a_separate_research_hypothesis():
+    step = 900
+    day_start = 1_800_000_000 - (1_800_000_000 % 86400)
+    start = day_start - 20 * step
+    data = candles(66, step=step, start=start, increment=0.000005)
+    # London range is 07:00-10:00 UTC (12 complete M15 candles).
+    range_rows = [row for row in data if day_start + 7 * 3600 <= row['timestamp'] < day_start + 10 * 3600]
+    assert len(range_rows) == 12
+    opening_high = max(row['high'] for row in range_rows)
+    signal = data[60]  # exactly 10:00 UTC
+    previous_close = data[59]['close']
+    signal.update({
+        'open': previous_close, 'close': opening_high + 0.00040,
+        'high': opening_high + 0.00045, 'low': previous_close - 0.00003,
+    })
+    data[61].update({
+        'open': signal['close'], 'high': signal['close'] + 0.00005,
+        'low': signal['close'] - 0.00005, 'close': signal['close'] + 0.00002,
+    })
+    result = generate_research_candidates(
+        data, symbol='EURUSD', timeframe_seconds=step,
+        pip_size=0.0001, spread_pips=0.1,
+    )
+    assert any(
+        item['strategy'] == 'session_opening_range_breakout_london'
+        and item['direction'] == 'BUY' and item['signal_index'] == 60
+        for item in result['candidates']
+    )
+    assert result['research_only'] is True
+    assert result['execution_enabled'] is False
+    assert result['orders_submitted'] is False
+
+
+def test_new_hypothesis_version_does_not_enable_execution():
+    result = generate(candles())
+    assert result['generator_version'] == 'candidate-generator-0.4-expanded-lab'
+    assert result['research_only'] is True
+    assert result['execution_enabled'] is False
+    assert result['orders_submitted'] is False
