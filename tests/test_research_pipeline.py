@@ -254,8 +254,8 @@ def test_runner_builds_leakage_controlled_supervised_dataset_summary(monkeypatch
     assert summary["direction_label_counts"]["BUY"]["negative"] == 3
     assert summary["training_performed"] is False
     assert summary["orders_submitted"] is False
-    assert summary["cluster_weight_sum_min"] == 1.0
-    assert summary["cluster_weight_sum_max"] == 1.0
+    assert round(summary["cluster_weight_sum_min"], 6) == 1.0
+    assert round(summary["cluster_weight_sum_max"], 6) == 1.0
 
 
 
