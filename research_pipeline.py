@@ -205,8 +205,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     label_counts = {"positive": 0, "negative": 0}
     direction_counts = {}
     strategy_regime_counts = {}
+    check("before_supervised_dataset_summary")
     for sample in supervised_rows:
-        check("supervised_dataset_summary")
         label = "positive" if sample["target"] == 1 else "negative"
         label_counts[label] += 1
         direction = sample["direction"]
