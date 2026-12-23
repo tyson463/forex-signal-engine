@@ -185,8 +185,11 @@ def validate_specialist_assignments(training_trades, validation_trades, *,\n    
         if key in selected:
             grouped.setdefault(key, []).append(row)
 
-    min_trades = discovery_options.get("min_trades", 48)
-    min_clusters = discovery_options.get("min_independent_clusters", 30)
+    min_trades = (discovery_options.get("min_trades", 48) if validation_min_trades is None
+                  else validation_min_trades)
+    min_clusters = (discovery_options.get("min_independent_clusters", 30)
+                    if validation_min_independent_clusters is None
+                    else validation_min_independent_clusters)
     alpha = discovery_options.get("alpha", 0.01)
     value_key = discovery_options.get("value_key", "net_r")
     comparisons = max(1, len(selected))
