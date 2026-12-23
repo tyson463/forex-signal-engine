@@ -1,0 +1,89 @@
+import pytest
+
+from specialist_strategy_discovery import (
+    discover_specialists,
+    validate_specialist_assignments,
+)
+
+
+def sample(strategy, symbol, direction, regime, session, exit_profile,
+           value, group):
+    return {
+        "strategy": strategy, "symbol": symbol, "direction": direction,
+        "regime": regime, "session": session, "exit_profile": exit_profile,
+        "net_r": value, "independence_group": group,
+    }
+
+
+def test_discovery_selects_best_strategy_per_full_symbol_context_cell():
+    rows = []
+    for i in range(40):
+        rows.append(sample("specialist-a", "EURUSD", "BUY", "TREND",
+                           "LONDON", "TRAIL", 0.8, f"a-{i}"))
+        rows.append(sample("specialist-b", "EURUSD", "BUY", "TREND",
+                           "LONDON", "TRAIL", -0.3, f"b-{i}"))
+        rows.append(sample("specialist-b", "USDJPY", "SELL", "RANGE",
+                           "NY", "FIXED", 0.7, f"c-{i}"))
+    result = discover_specialists(rows, min_trades=30, min_independent_clusters=30)
+    assignments = {(r["symbol"], r["direction"]): r["strategy"]
+                   for r in result["candidate_cells"]}
+    assert assignments == {("EURUSD", "BUY"): "specialist-a",
+                           ("USDJPY", "SELL"): "specialist-b"}
+    failed = [r for r in result["strategy_cell_results"]
+              if r["strategy"] == "specialist-b" and r["symbol"] == "EURUSD"]
+    assert failed[0]["status"] == "EXCLUDE_THIS_CELL"
+    assert result["orders_submitted"] is False
+
+
+def test_weak_symbol_cell_does_not_globally_disable_strategy():
+    rows = []
+    for i in range(40):
+        rows.append(sample("multi-pair", "EURUSD", "BUY", "TREND",
+                           "LONDON", "TRAIL", 0.7, f"eur-{i}"))
+        rows.append(sample("multi-pair", "GBPUSD", "BUY", "TREND",
+                           "LONDON", "TRAIL", -0.5, f"gbp-{i}"))
+    result = discover_specialists(rows, min_trades=30, min_independent_clusters=30)
+    states = {(r["symbol"], r["status"]) for r in result["strategy_cell_results"]}
+    assert ("EURUSD", "RESEARCH_CANDIDATE") in states
+    assert ("GBPUSD", "EXCLUDE_THIS_CELL") in states
+    assert len(result["candidate_cells"]) == 1
+
+
+def test_correlated_rows_do_not_fake_independent_sample_size():
+    rows = [sample("trend", "EURUSD", "BUY", "TREND", "LONDON",
+                   "FIXED", 1.0, "same-market-event") for _ in range(100)]
+    result = discover_specialists(rows, min_trades=30, min_independent_clusters=30)
+    assert result["strategy_cell_results"][0]["independent_cluster_count"] == 1
+    assert result["strategy_cell_results"][0]["status"] == "INSUFFICIENT_EVIDENCE"
+
+
+def test_holdout_failure_is_limited_to_exact_specialist_cell():
+    training = [
+        sample("trend", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+               0.8, f"train-{i}") for i in range(40)
+    ]
+    validation = [
+        sample("trend", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+               -0.5, f"test-{i}") for i in range(40)
+    ]
+    result = validate_specialist_assignments(
+        training, validation, min_trades=30, min_independent_clusters=30
+    )
+    assert result["validation_results"][0]["status"] == "FAILED_VALIDATION_FOR_THIS_CELL"
+    assert result["validation_results"][0]["execution_enabled"] is False
+    assert result["policy"] == "holdout_only; failed_cells_do_not_disable_strategy_elsewhere"
+
+
+def test_unknown_independence_provenance_is_one_cluster():
+    rows = [sample("trend", "EURUSD", "BUY", "TREND", "LONDON",
+                   "FIXED", 0.5, None) for _ in range(50)]
+    result = discover_specialists(rows, min_trades=30, min_independent_clusters=30)
+    assert result["strategy_cell_results"][0]["independent_cluster_count"] == 1
+
+
+def test_invalid_direction_is_rejected():
+    with pytest.raises(ValueError):
+        discover_specialists([
+            sample("trend", "EURUSD", "LONG", "TREND", "LONDON",
+                   "FIXED", 0.5, "block")
+        ])
