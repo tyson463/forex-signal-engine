@@ -1087,6 +1087,18 @@ def _run_m1_shadow_scan_background(x_start_key: str) -> None:
             manager_result=manager_result,
             reconciliation_result=reconciliation_result,
         )
+    except RuntimeError as exc:
+        if str(exc) == "m1_scanner_market_data_lease_lost":
+            # A queued research tournament can request the shared market-data
+            # lease at the scanner's safe checkpoint. The M1 scan has already
+            # persisted its result; yielding here is expected coordination,
+            # not a failed background scan.
+            logger.info(
+                "M1_WORKER_SCAN stage=yielded_to_research "
+                "reason=market_data_lease_handoff"
+            )
+        else:
+            logger.exception("M1_WORKER_SCAN stage=background_failed")
     except Exception:
         logger.exception("M1_WORKER_SCAN stage=background_failed")
     finally:
