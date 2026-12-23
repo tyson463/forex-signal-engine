@@ -1592,14 +1592,32 @@ def _recover_research_queue_jobs() -> None:
             WHERE status IN ('starting','running')
               AND updated_at < NOW() - INTERVAL '5 minutes'
         """)
-        # Recover interrupted jobs already marked failed by an older deployment.
+        # Do not replay an older interrupted run if a newer research run
+        # already exists; the newer run supersedes it.
         conn.execute("""
-            UPDATE research_tournament_jobs
+            UPDATE research_tournament_jobs AS older
+            SET status='failed', error_code='superseded_by_newer_job', updated_at=NOW()
+            WHERE older.status='queued'
+              AND EXISTS (
+                  SELECT 1 FROM research_tournament_jobs AS newer
+                  WHERE newer.created_at > older.created_at
+                    AND newer.status IN ('queued','starting','running','completed')
+              )
+        """)
+        # Recover only the newest interrupted job when no later run supersedes it.
+        conn.execute("""
+            UPDATE research_tournament_jobs AS interrupted
             SET status='queued', error_code='worker_interrupted_retry', updated_at=NOW()
-            WHERE status='failed' AND error_code='worker_interrupted'
-              AND attempts < 3
-              AND updated_at < NOW() - INTERVAL '5 seconds'
-              AND created_at >= NOW() - INTERVAL '24 hours'
+            WHERE interrupted.status='failed'
+              AND interrupted.error_code='worker_interrupted'
+              AND interrupted.attempts < 3
+              AND interrupted.updated_at < NOW() - INTERVAL '5 seconds'
+              AND interrupted.created_at >= NOW() - INTERVAL '24 hours'
+              AND NOT EXISTS (
+                  SELECT 1 FROM research_tournament_jobs AS newer
+                  WHERE newer.created_at > interrupted.created_at
+                    AND newer.status IN ('queued','starting','running','completed')
+              )
         """)
 
 
@@ -1608,11 +1626,15 @@ def _claim_next_research_job():
     with _connect() as conn:
         return conn.execute("""
             WITH next_job AS (
-                SELECT job_id FROM research_tournament_jobs
-                WHERE status='queued'
-                ORDER BY created_at, job_id
-                FOR UPDATE SKIP LOCKED
+                SELECT job_id FROM research_tournament_jobs AS candidate
+                WHERE candidate.status='queued'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM research_tournament_jobs AS active
+                      WHERE active.status IN ('starting','running')
+                  )
+                ORDER BY candidate.created_at DESC, candidate.job_id
                 LIMIT 1
+                FOR UPDATE SKIP LOCKED
             )
             UPDATE research_tournament_jobs AS job
             SET status='starting', attempts=attempts+1, updated_at=NOW()
