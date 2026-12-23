@@ -95,47 +95,62 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                 if candidate["entry_index"] + max_holding_bars > len(candles):
                     totals["incomplete_horizon_skipped"] += 1
                     continue
-                trade = simulate_candidate(
-                    candidate, candles, pip_size=pip_sizes[symbol],
-                    costs_pips=candidate["costs_pips"],
-                )
-                if trade is None:
-                    continue
-                entry_ts = int(candidate["entry_timestamp"])
-                exit_ts = int(candles[trade["exit_index"]]["timestamp"]) + PERIOD_SECONDS[period]
-                spread_cost = float(candidate["costs_pips"])
-                trade["stress_net_pips_1_5x_spread"] = round(
-                    float(trade["gross_pips"]) - 1.5 * spread_cost, 6)
-                trade["stress_net_pips_2x_spread"] = round(
-                    float(trade["gross_pips"]) - 2.0 * spread_cost, 6)
-                risk_pips = float(trade["risk_pips"])
-                trade["stress_net_r_1_5x_spread"] = round(
-                    trade["stress_net_pips_1_5x_spread"] / risk_pips, 8)
-                trade["stress_net_r_2x_spread"] = round(
-                    trade["stress_net_pips_2x_spread"] / risk_pips, 8)
-                trade["cost_model"] = "per_trade_spread_only_proxy"
-                trade.update({
-                    "symbol": symbol, "timeframe": period,
-                    "strategy": candidate["strategy"],
-                    "regime": candidate["regime"],
-                    "direction": candidate["direction"],
-                    "market_context": candidate.get("market_context"),
-                    "strategy_version": candidate["strategy_version"],
-                    "signal_timestamp": int(candidate["signal_timestamp"]),
-                    "entry_timestamp": entry_ts, "exit_timestamp": exit_ts,
-                    "segment_number": segment_number,
-                    "session": _utc_session(entry_ts),
-                    "exit_profile": "atr_stop_1.5_target_1.5r",
-                    "label_end_index": trade["exit_index"],
-                    # Reassigned below using actual overlapping label intervals;
-                    # fixed clock buckets can split correlated trades at boundaries.
-                    "independence_group": f"PENDING_OVERLAP_CLUSTER|{entry_ts}",
-                    "research_only": True, "orders_submitted": False,
-                })
-                symbol_trades.append(trade)
-                segment_trades.append(trade)
-                all_trades.append(trade)
-                totals["simulated"] += 1
+                # Compare alternative fixed-R exits on the same entry signal.
+                # All variants share the same event cluster so they cannot inflate
+                # independent evidence against one another.
+                entry = float(candidate["entry_price"])
+                stop = float(candidate["stop_price"])
+                risk_distance = abs(entry - stop)
+                for exit_profile, target_r in (
+                    ("fixed_1r", 1.0),
+                    ("fixed_1_5r", 1.5),
+                    ("fixed_2r", 2.0),
+                ):
+                    profile_candidate = dict(candidate)
+                    profile_candidate["target_price"] = (
+                        entry + risk_distance * target_r
+                        if candidate["direction"] == "BUY"
+                        else entry - risk_distance * target_r
+                    )
+                    trade = simulate_candidate(
+                        profile_candidate, candles, pip_size=pip_sizes[symbol],
+                        costs_pips=candidate["costs_pips"],
+                    )
+                    if trade is None:
+                        continue
+                    entry_ts = int(candidate["entry_timestamp"])
+                    exit_ts = int(candles[trade["exit_index"]]["timestamp"]) + PERIOD_SECONDS[period]
+                    spread_cost = float(candidate["costs_pips"])
+                    trade["stress_net_pips_1_5x_spread"] = round(
+                        float(trade["gross_pips"]) - 1.5 * spread_cost, 6)
+                    trade["stress_net_pips_2x_spread"] = round(
+                        float(trade["gross_pips"]) - 2.0 * spread_cost, 6)
+                    risk_pips = float(trade["risk_pips"])
+                    trade["stress_net_r_1_5x_spread"] = round(
+                        trade["stress_net_pips_1_5x_spread"] / risk_pips, 8)
+                    trade["stress_net_r_2x_spread"] = round(
+                        trade["stress_net_pips_2x_spread"] / risk_pips, 8)
+                    trade["cost_model"] = "per_trade_spread_only_proxy"
+                    trade.update({
+                        "symbol": symbol, "timeframe": period,
+                        "strategy": candidate["strategy"],
+                        "regime": candidate["regime"],
+                        "direction": candidate["direction"],
+                        "market_context": candidate.get("market_context"),
+                        "strategy_version": candidate["strategy_version"],
+                        "signal_timestamp": int(candidate["signal_timestamp"]),
+                        "entry_timestamp": entry_ts, "exit_timestamp": exit_ts,
+                        "segment_number": segment_number,
+                        "session": _utc_session(entry_ts),
+                        "exit_profile": exit_profile,
+                        "label_end_index": trade["exit_index"],
+                        "independence_group": f"PENDING_OVERLAP_CLUSTER|{entry_ts}",
+                        "research_only": True, "orders_submitted": False,
+                    })
+                    symbol_trades.append(trade)
+                    segment_trades.append(trade)
+                    all_trades.append(trade)
+                    totals["simulated"] += 1
 
             # Cluster overlapping outcome intervals before per-segment walk-forward
             # fitting. Otherwise repeated signals on the same market move can be
