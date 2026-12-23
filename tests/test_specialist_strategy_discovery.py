@@ -9,7 +9,7 @@ from specialist_strategy_discovery import (
 def sample(strategy, symbol, direction, regime, session, exit_profile,
            value, group):
     return {
-        "strategy": strategy, "symbol": symbol, "direction": direction,
+        "strategy": strategy, "strategy_version": "v1", "symbol": symbol, "direction": direction,
         "regime": regime, "session": session, "exit_profile": exit_profile,
         "net_r": value, "independence_group": group,
     }
