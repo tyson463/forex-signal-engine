@@ -74,3 +74,15 @@ def test_approval_requires_explicit_operator_confirmation():
             FakeConnection(), decision_id="00000000-0000-0000-0000-000000000001",
             approved_by="operator", explicit_approval=False,
         )
+
+
+def test_explicit_approval_is_required_before_demo_eligibility_changes():
+    conn = FakeConnection(current_state="RESEARCH_LAB")
+    result = apply_approved_lifecycle_transition(
+        conn, decision_id="00000000-0000-0000-0000-000000000001",
+        approved_by="authorized_operator", explicit_approval=True,
+    )
+    assert result["state"] == "ACTIVE_DEMO"
+    assert result["demo_eligible"] is True
+    assert any("UPDATE strategy_lifecycle_inventory" in sql for sql, _ in conn.calls)
+    assert any("APPROVAL_APPLIED" in sql for sql, _ in conn.calls)
