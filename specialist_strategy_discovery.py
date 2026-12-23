@@ -210,7 +210,8 @@ def validate_specialist_assignments(
     value_key = discovery_options.get("value_key", "net_r")
     comparisons = max(1, len(selected))
     results = []
-    for (cell, strategy, strategy_version), rows in sorted(grouped.items()):
+    for cell, strategy, strategy_version in sorted(selected):
+        rows = grouped.get((cell, strategy, strategy_version), [])
         values, trade_count = _clustered_values(rows, value_key)
         stats = _stats(values, comparisons=comparisons, alpha=alpha)
         enough = trade_count >= min_trades and stats["independent_cluster_count"] >= min_clusters
@@ -224,11 +225,26 @@ def validate_specialist_assignments(
             "trade_count": trade_count, **stats, "status": status,
             "research_only": True, "execution_enabled": False,
         })
+    validated = [
+        {field: row[field] for field in ("strategy", "strategy_version") + CELL_FIELDS}
+        for row in results if row["status"] == "VALIDATED_FOR_THIS_CELL"
+    ]
+    failed = [
+        {field: row[field] for field in ("strategy", "strategy_version") + CELL_FIELDS}
+        for row in results if row["status"] == "FAILED_VALIDATION_FOR_THIS_CELL"
+    ]
+    unverified = [
+        {field: row[field] for field in ("strategy", "strategy_version") + CELL_FIELDS}
+        for row in results if row["status"] == "UNVERIFIED"
+    ]
     return {
-        "version": "specialist-validation-0.1",
+        "version": "specialist-validation-0.2",
         "training_candidate_count": len(selected),
         "validation_results": results,
-        "unseen_candidate_cells": len(selected) - len(grouped),
+        "validated_specialist_cells": validated,
+        "failed_validation_cells": failed,
+        "unverified_candidate_cells": unverified,
+        "unseen_candidate_cells": sum(1 for row in results if row["trade_count"] == 0),
         "policy": "holdout_only; failed_cells_do_not_disable_strategy_elsewhere",
         "research_only": True,
         "orders_submitted": False,
