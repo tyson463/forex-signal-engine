@@ -91,7 +91,7 @@ def test_market_data_lease_assertion_yields_when_research_is_queued(monkeypatch)
         raise AssertionError("M1 worker must yield at a safe checkpoint")
     assert lost_event.is_set()
     assert "research_tournament_jobs" in connection.calls[0][0]
-    assert "status='queued'" in connection.calls[0][0]
+    assert "status IN ('queued','starting')" in connection.calls[0][0]
 
 
 
