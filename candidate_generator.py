@@ -415,7 +415,7 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
             target = entry + target_distance if direction == "BUY" else entry - target_distance
             candidates.append({
                 "strategy": strategy,
-                "strategy_version": VERSION,
+                "strategy_version": (f"{VERSION}:{strategy}:0.1" if strategy.startswith("satan_") else VERSION),
                 "symbol": symbol.upper(),
                 "regime": (
                     "VOLATILITY_COMPRESSION" if compression else
