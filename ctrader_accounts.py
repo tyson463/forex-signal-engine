@@ -150,9 +150,16 @@ def discover_authorized_accounts(
         def on_disconnected(_client, reason):
             reason_value = getattr(reason, "value", reason)
             logger.error(
-                "cTrader DEMO connection disconnected at stage=%s reason_type=%s reason=%s",
+                "cTrader DEMO connection disconnected at stage=%s reason_type=%s reason=%s; ending this attempt so the next scheduled scan can reconnect",
                 stage["value"], type(reason_value).__name__, str(reason_value)[:240],
             )
+            # A disconnected client cannot complete account discovery. Resolve the
+            # in-flight attempt immediately; the caller records the failure and the
+            # next scheduled scan creates a fresh client/socket. This avoids holding
+            # the serialized cTrader connection lock until the long timeout expires.
+            finish(error=CTraderAuthError(
+                "cTrader demo connection disconnected; a fresh connection will be attempted on the next scan."
+            ))
 
         def on_message(_client, message):
             try:
