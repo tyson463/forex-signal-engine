@@ -123,3 +123,20 @@ def test_history_pager_continues_after_499_of_500_bars_even_when_has_more_false(
     assert item["pages_fetched"] == 2
     assert item["candle_count"] == 998
     assert result["orders_submitted"] is False
+
+
+def test_history_pager_invokes_safe_checkpoint_after_each_successful_page():
+    checkpoints = []
+
+    def fetcher(**kwargs):
+        return page("EURUSD", [candle(600), candle(660)], has_more=False)
+
+    fetch_demo_research_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD"], period="M1",
+        count=200, pages=2, end_timestamp_ms=9999999, fetch_page=fetcher,
+        page_checkpoint=lambda symbol, page_number, cursor: checkpoints.append(
+            (symbol, page_number, cursor)
+        ),
+    )
+    assert checkpoints == [("EURUSD", 1, 599999)]
