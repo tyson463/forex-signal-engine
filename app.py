@@ -1750,6 +1750,46 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 (job_id,),
             )
 
+    def yield_market_data_at_checkpoint(stage):
+        """Yield between broker requests so M1 can run, then resume this job."""
+        nonlocal market_data_lease_thread, market_data_lease_stop, market_data_lease_lost
+        _assert_research_enabled(job_id, f"before_yield:{stage}")
+        logger.info("RESEARCH_JOB stage=market_data_yield job_id=%s checkpoint=%s", job_id, stage)
+        market_data_lease_stop.set()
+        if market_data_lease_thread is not None:
+            market_data_lease_thread.join(timeout=2)
+            market_data_lease_thread = None
+        _release_market_data_lease(market_data_lease_owner)
+        with _connect() as release_conn:
+            release_conn.execute(
+                "UPDATE research_tournament_jobs SET market_data_released_at=NOW(), updated_at=NOW() WHERE job_id=%s AND status='running'",
+                (job_id,),
+            )
+        _assert_research_enabled(job_id, f"after_yield_release:{stage}")
+        if not _acquire_market_data_lease(
+            market_data_lease_owner,
+            wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            abort_if=lambda: not _research_runs_enabled(),
+        ):
+            raise RuntimeError("research_market_data_lock_wait_timeout")
+        with _connect() as reacquire_conn:
+            reacquire_conn.execute(
+                "UPDATE research_tournament_jobs SET market_data_released_at=NULL, updated_at=NOW() WHERE job_id=%s AND status='running'",
+                (job_id,),
+            )
+        market_data_lease_stop = threading.Event()
+        market_data_lease_lost = threading.Event()
+        market_data_lease_thread = threading.Thread(
+            target=_market_data_lease_heartbeat,
+            args=(market_data_lease_owner, market_data_lease_stop, market_data_lease_lost, "research"),
+            name=f"research-lease-resume-{job_id[:8]}",
+            daemon=True,
+        )
+        market_data_lease_thread.start()
+        _assert_market_data_lease(market_data_lease_lost, "research")
+        _assert_research_enabled(job_id, f"after_yield_reacquire:{stage}")
+        logger.info("RESEARCH_JOB stage=market_data_resumed job_id=%s checkpoint=%s", job_id, stage)
+
     try:
         if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
                 or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
@@ -1835,6 +1875,9 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             symbols=list(MAJOR_PAIRS), period=timeframe,
             count=500, pages=pages, timeout=25,
             authorized_accounts=accounts,
+            page_checkpoint=lambda symbol, page, cursor: yield_market_data_at_checkpoint(
+                f"candle_page:{symbol}:{page}"
+            ),
         )
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "after_historical_collection")
@@ -1849,6 +1892,9 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             access_token=access_token, account_id=account_id,
             pip_sizes=pip_sizes, authorized_accounts=accounts,
             minimum_paired_quotes=500,
+            symbol_checkpoint=lambda symbol: yield_market_data_at_checkpoint(
+                f"spread_symbol:{symbol}"
+            ),
         )
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "after_spread_collection")
