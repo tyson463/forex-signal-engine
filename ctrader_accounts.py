@@ -110,6 +110,7 @@ def discover_authorized_accounts(
     def start():
         from ctrader_open_api import Client, Protobuf, TcpProtocol
         from ctrader_open_api.endpoints import EndPoints
+        from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import ProtoHeartbeatEvent
         from ctrader_open_api.messages.OpenApiMessages_pb2 import (
             ProtoOAApplicationAuthRes,
             ProtoOAGetAccountListByAccessTokenRes,
@@ -119,10 +120,29 @@ def discover_authorized_accounts(
         client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
         _configure_response_timeout(client, timeout)
         stage = {"value": "application_auth"}
+        heartbeat_call = {"call": None}
+
+        def send_heartbeat():
+            if result.done():
+                return
+            try:
+                heartbeat = client.send(ProtoHeartbeatEvent())
+                heartbeat.addErrback(
+                    lambda failure: logger.warning(
+                        "cTrader DEMO heartbeat request failed detail=%s",
+                        str(getattr(failure, "value", failure))[:180],
+                    )
+                )
+            except Exception:
+                logger.exception("cTrader DEMO heartbeat dispatch failed")
+            if not result.done():
+                heartbeat_call["call"] = reactor.callLater(8.0, send_heartbeat)
 
         def finish(value=None, error=None):
             if result.done():
                 return
+            if heartbeat_call["call"] is not None and heartbeat_call["call"].active():
+                heartbeat_call["call"].cancel()
             try:
                 client.stopService()
             except Exception:
@@ -144,6 +164,7 @@ def discover_authorized_accounts(
 
         def on_connected(_client):
             logger.warning("cTrader DEMO TCP/TLS connection established; sending application auth request")
+            heartbeat_call["call"] = reactor.callLater(8.0, send_heartbeat)
             deferred = client.send(build_application_auth_request(client_id, client_secret))
             deferred.addCallbacks(
                 lambda response: logger.info(
