@@ -155,7 +155,8 @@ def _acquire_market_data_lease(
                     WHERE NOT EXISTS (
                         SELECT 1 FROM research_tournament_jobs
                         WHERE status IN ('queued','starting')
-                           OR (status='running' AND updated_at >= NOW() - INTERVAL '5 minutes')
+                           OR (status='running' AND market_data_released_at IS NULL
+                               AND updated_at >= NOW() - INTERVAL '5 minutes')
                     )
                     ON CONFLICT (lock_key) DO UPDATE
                     SET owner_id=EXCLUDED.owner_id,
@@ -166,7 +167,8 @@ def _acquire_market_data_lease(
                       AND NOT EXISTS (
                           SELECT 1 FROM research_tournament_jobs
                           WHERE status IN ('queued','starting')
-                             OR (status='running' AND updated_at >= NOW() - INTERVAL '5 minutes')
+                             OR (status='running' AND market_data_released_at IS NULL
+                                 AND updated_at >= NOW() - INTERVAL '5 minutes')
                       )
                     RETURNING owner_id
                 """, (
@@ -323,12 +325,14 @@ def _init_schema() -> None:
                 pages INTEGER NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                market_data_released_at TIMESTAMPTZ,
                 result_json JSONB,
                 error_code TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0
             )
         """)
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0")
+        conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS market_data_released_at TIMESTAMPTZ")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS research_supervised_samples (
                 job_id TEXT NOT NULL REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
@@ -1615,7 +1619,7 @@ def _claim_next_research_job():
                 LIMIT 1
             )
             UPDATE research_tournament_jobs AS job
-            SET status='starting', attempts=attempts+1, updated_at=NOW()
+            SET status='starting', attempts=attempts+1, market_data_released_at=NULL, updated_at=NOW()
             FROM next_job
             WHERE job.job_id=next_job.job_id
             RETURNING job.job_id, job.timeframe, job.pages, job.attempts
@@ -1787,6 +1791,21 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             logger.error("Research spread-cost collection produced no eligible symbols; diagnostics=%s", json.dumps(diagnostic, sort_keys=True)[:3000])
             raise RuntimeError("no_symbols_with_sufficient_historical_bid_ask_spread_data:" + json.dumps(diagnostic, sort_keys=True)[:1200])
         _assert_market_data_lease(market_data_lease_lost, "research")
+        # Broker history and paired bid/ask collection are complete. The rest
+        # of this job is CPU/DB-only, so it must not monopolize the shared
+        # market-data lease while simulations and validation run.
+        market_data_lease_stop.set()
+        if market_data_lease_thread is not None:
+            market_data_lease_thread.join(timeout=2)
+            market_data_lease_thread = None
+        _release_market_data_lease(market_data_lease_owner)
+        market_data_lease_owner = None
+        with _connect() as release_conn:
+            release_conn.execute(
+                "UPDATE research_tournament_jobs SET market_data_released_at=NOW(), updated_at=NOW() WHERE job_id=%s",
+                (job_id,),
+            )
+        logger.info("RESEARCH_JOB stage=market_data_released job_id=%s", job_id)
         progress("strategy_tournament_start")
         tournament = run_research_tournament(
             {"history": usable_history},
@@ -1869,10 +1888,11 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         market_data_lease_stop.set()
         if market_data_lease_thread is not None:
             market_data_lease_thread.join(timeout=2)
-        try:
-            _release_market_data_lease(market_data_lease_owner)
-        except Exception:
-            logger.exception("Could not release research market-data lease; job_id=%s", job_id)
+        if market_data_lease_owner is not None:
+            try:
+                _release_market_data_lease(market_data_lease_owner)
+            except Exception:
+                logger.exception("Could not release research market-data lease; job_id=%s", job_id)
 
 
 @app.post("/research/tournament", status_code=202)
