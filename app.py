@@ -1141,8 +1141,8 @@ def _run_m1_shadow_scan_job(
                 strategy_version.rsplit("-", 1)[-1]: scanned_at
                 for strategy_version, scanned_at in previous_rows
             }
-            due_periods = due_research_timeframes(schedule_now, last_scanned_at)
-            logger.info("M1_WORKER_SCAN stage=schedule_ready due_periods=%s unresolved_intents=%s", due_periods, unresolved_intents)
+            due_periods = [] if _research_runs_paused() else due_research_timeframes(schedule_now, last_scanned_at)
+            logger.info("M1_WORKER_SCAN stage=schedule_ready due_periods=%s research_paused=%s unresolved_intents=%s", due_periods, _research_runs_paused(), unresolved_intents)
             # An unresolved intent is isolated to its symbol by the execution
             # ledger. Do not suppress valid signals on every other FX pair.
             force_research_only = gate == "RESEARCH_ONLY"
@@ -1607,8 +1607,16 @@ def _recover_research_queue_jobs() -> None:
         """)
 
 
+def _research_runs_paused() -> bool:
+    """Deployment hold: allow active research to finish, but start no new runs."""
+    return os.getenv("PAUSE_NEW_RESEARCH_RUNS", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _claim_next_research_job():
     """Atomically claim one queued job across all Render instances."""
+    if _research_runs_paused():
+        logger.info("RESEARCH_QUEUE stage=claim_skipped reason=deployment_pause")
+        return None
     with _connect() as conn:
         return conn.execute("""
             WITH next_job AS (
@@ -1903,6 +1911,8 @@ def start_research_tournament(
 ):
     """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
     _require_start_key(x_start_key)
+    if _research_runs_paused():
+        raise HTTPException(status_code=423, detail="New research runs are paused for deployment. Existing runs are allowed to finish.")
     if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
             or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
         raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
