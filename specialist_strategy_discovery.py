@@ -12,6 +12,7 @@ from statistics import NormalDist
 
 CELL_FIELDS = ("symbol", "direction", "regime", "session", "exit_profile")
 STRATEGY_FIELD = "strategy"
+VERSION_FIELD = "strategy_version"
 
 
 def _number(value, name):
@@ -96,13 +97,16 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
         strategy = row.get(STRATEGY_FIELD)
         if not isinstance(strategy, str) or not strategy.strip():
             raise ValueError("strategy is required")
+        version = row.get(VERSION_FIELD)
+        if not isinstance(version, str) or not version.strip():
+            raise ValueError("strategy_version is required and must be a non-empty string")
         cell = _identity(row, CELL_FIELDS)
         _number(row.get(value_key), value_key)
-        grouped.setdefault((strategy.strip(),) + cell, []).append(row)
+        grouped.setdefault((strategy.strip(), version.strip()) + cell, []).append(row)
 
     comparisons = max(1, len(grouped))
     reports = []
-    for (strategy, *cell), rows in sorted(grouped.items()):
+    for (strategy, strategy_version, *cell), rows in sorted(grouped.items()):
         values, trade_count = _clustered_values(rows, value_key)
         stats = _stats(values, comparisons=comparisons, alpha=alpha)
         enough = trade_count >= min_trades and stats["independent_cluster_count"] >= min_independent_clusters
@@ -115,6 +119,7 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
             status = "EXCLUDE_THIS_CELL"
         reports.append({
             "strategy": strategy,
+            "strategy_version": strategy_version,
             **dict(zip(CELL_FIELDS, cell)),
             "trade_count": trade_count,
             **stats,
@@ -133,11 +138,12 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
     for key, candidates in sorted(by_cell.items()):
         winner = max(candidates, key=lambda item: (
             item["adjusted_lower_bound_r"], item["expectancy_r_per_cluster"],
-            item["strategy"],
+            item["strategy"], item["strategy_version"],
         ))
         assignments.append({
             **dict(zip(CELL_FIELDS, key)),
             "strategy": winner["strategy"],
+            "strategy_version": winner["strategy_version"],
             "training_lower_bound_r": winner["adjusted_lower_bound_r"],
             "status": "RESEARCH_CANDIDATE",
             "research_only": True,
@@ -150,7 +156,7 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
         "candidate_cells": assignments,
         "strategy_cell_results": reports,
         "excluded_strategy_cells": [
-            {field: row[field] for field in ("strategy",) + CELL_FIELDS}
+            {field: row[field] for field in ("strategy", "strategy_version") + CELL_FIELDS}
             for row in reports if row["status"] == "EXCLUDE_THIS_CELL"
         ],
         "insufficient_evidence_cells": [
@@ -178,7 +184,7 @@ def validate_specialist_assignments(
     bound is FAILED_VALIDATION for that cell only.
     """
     shortlist = discover_specialists(training_trades, **discovery_options)
-    selected = {(tuple(row[field] for field in CELL_FIELDS), row["strategy"]): row
+    selected = {(tuple(row[field] for field in CELL_FIELDS), row["strategy"], row["strategy_version"]): row
                 for row in shortlist["candidate_cells"]}
     grouped = {}
     for row in validation_trades:
@@ -188,7 +194,10 @@ def validate_specialist_assignments(
         strategy = row.get("strategy")
         if not isinstance(strategy, str) or not strategy.strip():
             raise ValueError("validation strategy is required")
-        key = (cell, strategy.strip())
+        version = row.get(VERSION_FIELD)
+        if not isinstance(version, str) or not version.strip():
+            raise ValueError("validation strategy_version is required")
+        key = (cell, strategy.strip(), version.strip())
         if key in selected:
             grouped.setdefault(key, []).append(row)
 
@@ -201,7 +210,7 @@ def validate_specialist_assignments(
     value_key = discovery_options.get("value_key", "net_r")
     comparisons = max(1, len(selected))
     results = []
-    for (cell, strategy), rows in sorted(grouped.items()):
+    for (cell, strategy, strategy_version), rows in sorted(grouped.items()):
         values, trade_count = _clustered_values(rows, value_key)
         stats = _stats(values, comparisons=comparisons, alpha=alpha)
         enough = trade_count >= min_trades and stats["independent_cluster_count"] >= min_clusters
@@ -210,7 +219,8 @@ def validate_specialist_assignments(
                   "VALIDATED_FOR_THIS_CELL" if lower is not None and lower > 0 else
                   "FAILED_VALIDATION_FOR_THIS_CELL")
         results.append({
-            "strategy": strategy, **dict(zip(CELL_FIELDS, cell)),
+            "strategy": strategy, "strategy_version": strategy_version,
+            **dict(zip(CELL_FIELDS, cell)),
             "trade_count": trade_count, **stats, "status": status,
             "research_only": True, "execution_enabled": False,
         })
