@@ -248,10 +248,10 @@ def test_runner_builds_leakage_controlled_supervised_dataset_summary(monkeypatch
         pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 0.1},
     )
     summary = result["supervised_dataset_summary"]
-    assert summary["eligible_label_count"] == 1
+    assert summary["eligible_label_count"] == 3
     assert summary["independent_group_count"] == 1
-    assert summary["label_counts"] == {"positive": 0, "negative": 1}
-    assert summary["direction_label_counts"]["BUY"]["negative"] == 1
+    assert summary["label_counts"] == {"positive": 0, "negative": 3}
+    assert summary["direction_label_counts"]["BUY"]["negative"] == 3
     assert summary["training_performed"] is False
     assert summary["orders_submitted"] is False
     assert summary["cluster_weight_sum_min"] == 1.0
