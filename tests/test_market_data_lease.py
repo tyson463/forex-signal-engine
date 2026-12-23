@@ -75,6 +75,7 @@ def test_m1_lease_acquisition_yields_atomically_when_research_is_queued(monkeypa
     assert "NOT EXISTS" in sql
     assert "research_tournament_jobs" in sql
     assert "status IN ('queued','starting')" in sql
+    assert "market_data_released_at IS NULL" in sql
     assert params[0] == app.MARKET_DATA_SCAN_LOCK_KEY
 
 
@@ -95,6 +96,23 @@ def test_market_data_lease_assertion_yields_when_research_is_queued(monkeypatch)
 
 
 
+def test_research_pause_switch_defaults_off_and_accepts_common_true_values(monkeypatch):
+    monkeypatch.delenv("PAUSE_NEW_RESEARCH_RUNS", raising=False)
+    assert app._research_runs_paused() is False
+    for value in ("1", "true", "yes", "on", "TRUE"):
+        monkeypatch.setenv("PAUSE_NEW_RESEARCH_RUNS", value)
+        assert app._research_runs_paused() is True
+    for value in ("0", "false", "no", "off"):
+        monkeypatch.setenv("PAUSE_NEW_RESEARCH_RUNS", value)
+        assert app._research_runs_paused() is False
+
+
+def test_research_claim_does_not_claim_queued_job_during_deployment_pause(monkeypatch):
+    monkeypatch.setenv("PAUSE_NEW_RESEARCH_RUNS", "true")
+    monkeypatch.setattr(app, "_connect", lambda: (_ for _ in ()).throw(AssertionError("DB must not be queried")))
+    assert app._claim_next_research_job() is None
+
+
 def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
     connection = _Connection(responses=[("job-1", "M15", 8, 1)])
     monkeypatch.setattr(app, "_connect", lambda: connection)
@@ -103,6 +121,7 @@ def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
     sql, _params = connection.calls[0]
     assert "FOR UPDATE SKIP LOCKED" in sql
     assert "SET status='starting', attempts=attempts+1" in sql
+    assert "market_data_released_at=NULL" in sql
     assert "RETURNING job.job_id, job.timeframe, job.pages, job.attempts" in sql
 
 

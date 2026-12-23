@@ -52,6 +52,7 @@ from profit_exit_manager import (
     PROFIT_EXIT_SAMPLE_RETENTION_MS,
 )
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
+from strategy_lifecycle_store import ensure_strategy_lifecycle_schema, list_strategy_lifecycle_inventory, list_strategy_lifecycle_events
 from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
 from research_history import fetch_demo_research_history
@@ -79,6 +80,7 @@ def initialize_database_schema() -> None:
     with _connect() as conn:
         ensure_order_ledger(conn)
         ensure_strategy_observation_schema(conn)
+        ensure_strategy_lifecycle_schema(conn)
     _start_research_queue_worker()
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
 
@@ -155,7 +157,8 @@ def _acquire_market_data_lease(
                     WHERE NOT EXISTS (
                         SELECT 1 FROM research_tournament_jobs
                         WHERE status IN ('queued','starting')
-                           OR (status='running' AND updated_at >= NOW() - INTERVAL '5 minutes')
+                           OR (status='running' AND market_data_released_at IS NULL
+                               AND updated_at >= NOW() - INTERVAL '5 minutes')
                     )
                     ON CONFLICT (lock_key) DO UPDATE
                     SET owner_id=EXCLUDED.owner_id,
@@ -166,7 +169,8 @@ def _acquire_market_data_lease(
                       AND NOT EXISTS (
                           SELECT 1 FROM research_tournament_jobs
                           WHERE status IN ('queued','starting')
-                             OR (status='running' AND updated_at >= NOW() - INTERVAL '5 minutes')
+                             OR (status='running' AND market_data_released_at IS NULL
+                                 AND updated_at >= NOW() - INTERVAL '5 minutes')
                       )
                     RETURNING owner_id
                 """, (
@@ -323,12 +327,14 @@ def _init_schema() -> None:
                 pages INTEGER NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                market_data_released_at TIMESTAMPTZ,
                 result_json JSONB,
                 error_code TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0
             )
         """)
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0")
+        conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS market_data_released_at TIMESTAMPTZ")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS research_supervised_samples (
                 job_id TEXT NOT NULL REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
@@ -1137,8 +1143,8 @@ def _run_m1_shadow_scan_job(
                 strategy_version.rsplit("-", 1)[-1]: scanned_at
                 for strategy_version, scanned_at in previous_rows
             }
-            due_periods = due_research_timeframes(schedule_now, last_scanned_at)
-            logger.info("M1_WORKER_SCAN stage=schedule_ready due_periods=%s unresolved_intents=%s", due_periods, unresolved_intents)
+            due_periods = [] if _research_runs_paused() else due_research_timeframes(schedule_now, last_scanned_at)
+            logger.info("M1_WORKER_SCAN stage=schedule_ready due_periods=%s research_paused=%s unresolved_intents=%s", due_periods, _research_runs_paused(), unresolved_intents)
             # An unresolved intent is isolated to its symbol by the execution
             # ledger. Do not suppress valid signals on every other FX pair.
             force_research_only = gate == "RESEARCH_ONLY"
@@ -1603,8 +1609,16 @@ def _recover_research_queue_jobs() -> None:
         """)
 
 
+def _research_runs_paused() -> bool:
+    """Deployment hold: allow active research to finish, but start no new runs."""
+    return os.getenv("PAUSE_NEW_RESEARCH_RUNS", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _claim_next_research_job():
     """Atomically claim one queued job across all Render instances."""
+    if _research_runs_paused():
+        logger.info("RESEARCH_QUEUE stage=claim_skipped reason=deployment_pause")
+        return None
     with _connect() as conn:
         return conn.execute("""
             WITH next_job AS (
@@ -1615,7 +1629,7 @@ def _claim_next_research_job():
                 LIMIT 1
             )
             UPDATE research_tournament_jobs AS job
-            SET status='starting', attempts=attempts+1, updated_at=NOW()
+            SET status='starting', attempts=attempts+1, market_data_released_at=NULL, updated_at=NOW()
             FROM next_job
             WHERE job.job_id=next_job.job_id
             RETURNING job.job_id, job.timeframe, job.pages, job.attempts
@@ -1787,6 +1801,21 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             logger.error("Research spread-cost collection produced no eligible symbols; diagnostics=%s", json.dumps(diagnostic, sort_keys=True)[:3000])
             raise RuntimeError("no_symbols_with_sufficient_historical_bid_ask_spread_data:" + json.dumps(diagnostic, sort_keys=True)[:1200])
         _assert_market_data_lease(market_data_lease_lost, "research")
+        # Broker history and paired bid/ask collection are complete. The rest
+        # of this job is CPU/DB-only, so it must not monopolize the shared
+        # market-data lease while simulations and validation run.
+        market_data_lease_stop.set()
+        if market_data_lease_thread is not None:
+            market_data_lease_thread.join(timeout=2)
+            market_data_lease_thread = None
+        _release_market_data_lease(market_data_lease_owner)
+        market_data_lease_owner = None
+        with _connect() as release_conn:
+            release_conn.execute(
+                "UPDATE research_tournament_jobs SET market_data_released_at=NOW(), updated_at=NOW() WHERE job_id=%s",
+                (job_id,),
+            )
+        logger.info("RESEARCH_JOB stage=market_data_released job_id=%s", job_id)
         progress("strategy_tournament_start")
         tournament = run_research_tournament(
             {"history": usable_history},
@@ -1869,10 +1898,11 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         market_data_lease_stop.set()
         if market_data_lease_thread is not None:
             market_data_lease_thread.join(timeout=2)
-        try:
-            _release_market_data_lease(market_data_lease_owner)
-        except Exception:
-            logger.exception("Could not release research market-data lease; job_id=%s", job_id)
+        if market_data_lease_owner is not None:
+            try:
+                _release_market_data_lease(market_data_lease_owner)
+            except Exception:
+                logger.exception("Could not release research market-data lease; job_id=%s", job_id)
 
 
 @app.post("/research/tournament", status_code=202)
@@ -1883,6 +1913,8 @@ def start_research_tournament(
 ):
     """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
     _require_start_key(x_start_key)
+    if _research_runs_paused():
+        raise HTTPException(status_code=423, detail="New research runs are paused for deployment. Existing runs are allowed to finish.")
     if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
             or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
         raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
@@ -2598,6 +2630,31 @@ def ctrader_strategy_research_summary(
     except (RuntimeError, ValueError) as exc:
         logger.exception("Strategy research summary unavailable; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Strategy research summary is temporarily unavailable.") from exc
+
+
+@app.get("/strategy/lifecycle")
+def strategy_lifecycle_readout(
+    limit: int = Query(default=100, ge=1, le=500),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read-only inventory and immutable lifecycle decision history."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            ensure_strategy_lifecycle_schema(conn)
+            inventory = list_strategy_lifecycle_inventory(conn)
+            events = list_strategy_lifecycle_events(conn, limit=limit)
+        return {
+            "mode": "DEMO",
+            "research_only": True,
+            "execution_enabled": False,
+            "orders_submitted": False,
+            "inventory": inventory,
+            "events": events,
+        }
+    except (RuntimeError, ValueError) as exc:
+        logger.exception("Strategy lifecycle readout unavailable; exception_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Strategy lifecycle readout is temporarily unavailable.") from exc
 
 
 @app.get("/ctrader/gold-analysis")
