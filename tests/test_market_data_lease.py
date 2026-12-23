@@ -96,21 +96,21 @@ def test_market_data_lease_assertion_yields_when_research_is_queued(monkeypatch)
 
 
 
-def test_research_pause_switch_defaults_off_and_accepts_common_true_values(monkeypatch):
-    monkeypatch.delenv("PAUSE_NEW_RESEARCH_RUNS", raising=False)
-    assert app._research_runs_paused() is False
-    for value in ("1", "true", "yes", "on", "TRUE"):
-        monkeypatch.setenv("PAUSE_NEW_RESEARCH_RUNS", value)
-        assert app._research_runs_paused() is True
-    for value in ("0", "false", "no", "off"):
-        monkeypatch.setenv("PAUSE_NEW_RESEARCH_RUNS", value)
-        assert app._research_runs_paused() is False
-
-
-def test_research_claim_does_not_claim_queued_job_during_deployment_pause(monkeypatch):
+def test_research_runtime_switch_defaults_to_enabled_and_ignores_deploy_env(monkeypatch):
     monkeypatch.setenv("PAUSE_NEW_RESEARCH_RUNS", "true")
-    monkeypatch.setattr(app, "_connect", lambda: (_ for _ in ()).throw(AssertionError("DB must not be queried")))
+    monkeypatch.setattr(app, "_research_runs_enabled", lambda: True)
+    assert app._research_runs_paused() is False
+    monkeypatch.setattr(app, "_research_runs_enabled", lambda: False)
+    assert app._research_runs_paused() is True
+
+
+def test_research_claim_query_checks_durable_runtime_switch(monkeypatch):
+    connection = _Connection(responses=[None])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
     assert app._claim_next_research_job() is None
+    sql, _params = connection.calls[0]
+    assert "research_runtime_control" in sql
+    assert "control.enabled=TRUE" in sql
 
 
 def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
@@ -120,6 +120,8 @@ def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
     assert app._claim_next_research_job() == ("job-1", "M15", 8, 1)
     sql, _params = connection.calls[0]
     assert "FOR UPDATE SKIP LOCKED" in sql
+    assert "research_runtime_control" in sql
+    assert "control.enabled=TRUE" in sql
     assert "SET status='starting', attempts=attempts+1" in sql
     assert "market_data_released_at=NULL" in sql
     assert "RETURNING job.job_id, job.timeframe, job.pages, job.attempts" in sql
@@ -138,3 +140,17 @@ def test_research_queue_recovers_interrupted_jobs_with_bounded_attempts(monkeypa
     assert "attempts < 3" in first_sql
     assert "status='failed' AND error_code='worker_interrupted'" in second_sql
     assert "attempts < 3" in second_sql
+
+
+def test_research_market_data_lease_wait_can_abort_when_runtime_paused(monkeypatch):
+    connection = _Connection(responses=[None])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+    try:
+        app._acquire_market_data_lease(
+            "research-worker", wait_seconds=60, abort_if=lambda: True,
+        )
+    except app.ResearchPaused:
+        pass
+    else:
+        raise AssertionError("paused research must stop while waiting for the shared lease")
+    assert connection.calls == []
