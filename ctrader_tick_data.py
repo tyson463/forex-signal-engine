@@ -183,11 +183,13 @@ def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_
     ask_times = sorted(ask_prices)
     if not bid_times or not ask_times:
         return {"overall": {"sample_count": 0, "p50": None, "p90": None, "p95": None, "max": None},
-                "by_utc_hour": {}, "clock": "UTC", "method": "nearest_rank_empirical"}
+                "by_utc_hour": {}, "clock": "UTC", "method": "nearest_rank_empirical",
+                "zero_spread_count": 0}
     event_times = sorted(set(bid_times).union(ask_times))
     bid_index = ask_index = 0
     spreads = []
     hourly = {}
+    zero_spread_count = 0
 
     for timestamp in event_times:
         while bid_index + 1 < len(bid_times) and bid_times[bid_index + 1] <= timestamp:
@@ -207,6 +209,12 @@ def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_
             continue
         spread = (ask - bid) / float(pip_size)
         if not isfinite(spread) or spread < 0:
+            continue
+        # A zero-width quote is not a usable estimate of executable trading
+        # cost. Exclude it from empirical percentiles rather than allowing
+        # synthetic/equal BID-ASK updates to force the p90 cost to zero.
+        if spread == 0:
+            zero_spread_count += 1
             continue
         spreads.append(spread)
         hour = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).hour
@@ -231,7 +239,8 @@ def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_
         "overall": stats(spreads),
         "by_utc_hour": {str(hour): stats(samples) for hour, samples in sorted(hourly.items())},
         "clock": "UTC",
-        "method": "nearest_rank_empirical",
+        "method": "nearest_rank_empirical_positive_spreads",
+        "zero_spread_count": zero_spread_count,
     }
 
 
@@ -242,12 +251,16 @@ def summarize_spread_distribution(paired_ticks):
 
     buckets = {}
     values = []
+    zero_spread_count = 0
     for row in paired_ticks:
         timestamp = row.get("timestamp_ms")
         spread = row.get("spread_pips")
         if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
                 or isinstance(spread, bool) or not isinstance(spread, (int, float))
                 or not isfinite(float(spread)) or spread < 0):
+            continue
+        if float(spread) == 0:
+            zero_spread_count += 1
             continue
         hour = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).hour
         values.append(float(spread))
@@ -272,5 +285,6 @@ def summarize_spread_distribution(paired_ticks):
         "overall": stats(values),
         "by_utc_hour": {str(hour): stats(samples) for hour, samples in sorted(buckets.items())},
         "clock": "UTC",
-        "method": "nearest_rank_empirical",
+        "method": "nearest_rank_empirical_positive_spreads",
+        "zero_spread_count": zero_spread_count,
     }
