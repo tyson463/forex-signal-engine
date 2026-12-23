@@ -49,11 +49,11 @@ def ensure_strategy_lifecycle_schema(conn):
     """)
     conn.execute("""
         CREATE OR REPLACE FUNCTION reject_strategy_lifecycle_event_mutation()
-        RETURNS trigger LANGUAGE plpgsql AS $
+        RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             RAISE EXCEPTION 'strategy lifecycle events are append-only';
         END;
-        $
+        $$
     """)
     conn.execute("""
         DROP TRIGGER IF EXISTS strategy_lifecycle_events_immutable
