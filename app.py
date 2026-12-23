@@ -1684,7 +1684,7 @@ def _claim_next_research_job():
                 FOR UPDATE SKIP LOCKED LIMIT 1
             )
             UPDATE research_tournament_jobs AS job
-            SET status='starting', attempts=attempts+1, market_data_released_at=NULL, updated_at=NOW()
+            SET status='starting', attempts=attempts+1, market_data_released_at=NULL, error_code=NULL, updated_at=NOW()
             FROM next_job
             WHERE job.job_id=next_job.job_id
             RETURNING job.job_id, job.timeframe, job.pages, job.attempts
