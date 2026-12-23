@@ -243,7 +243,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     )
     specialist_validation_report = validate_specialist_assignments(
         specialist_training, specialist_validation,
-        min_trades=24, min_independent_clusters=15,
+        min_trades=48, min_independent_clusters=30,
+        validation_min_trades=24, validation_min_independent_clusters=15,
         min_edge_r=0.0, value_key="net_r", alpha=0.01,
     )
     supervised_rows = supervised_dataset["rows"]
