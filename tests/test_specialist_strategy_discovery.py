@@ -106,3 +106,19 @@ def test_holdout_thresholds_are_independent_of_training_discovery_thresholds():
     )
     assert result["training_candidate_count"] == 1
     assert result["validation_results"][0]["status"] == "VALIDATED_FOR_THIS_CELL"
+
+
+def test_strategy_versions_are_compared_without_overwriting_the_original():
+    rows = []
+    for i in range(40):
+        original = sample("trend-family", "EURUSD", "BUY", "TREND",
+                          "LONDON", "fixed_1_5r", -0.4, f"orig-{i}")
+        evolved = sample("trend-family", "EURUSD", "BUY", "TREND",
+                         "LONDON", "fixed_1_5r", 0.8, f"evolved-{i}")
+        evolved["strategy_version"] = "v2-experimental"
+        rows.extend((original, evolved))
+    result = discover_specialists(rows, min_trades=30, min_independent_clusters=30)
+    assert len(result["candidate_cells"]) == 1
+    assert result["candidate_cells"][0]["strategy"] == "trend-family"
+    assert result["candidate_cells"][0]["strategy_version"] == "v2-experimental"
+    assert {row["strategy_version"] for row in result["strategy_cell_results"]} == {"v1", "v2-experimental"}
