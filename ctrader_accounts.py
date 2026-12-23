@@ -126,12 +126,13 @@ def discover_authorized_accounts(
             if result.done():
                 return
             try:
-                heartbeat = client.send(ProtoHeartbeatEvent())
-                heartbeat.addErrback(
+                connected = client.whenConnected()
+                connected.addCallbacks(
+                    lambda protocol: protocol.heartbeat(),
                     lambda failure: logger.warning(
-                        "cTrader DEMO heartbeat request failed detail=%s",
+                        "cTrader DEMO heartbeat dispatch failed detail=%s",
                         str(getattr(failure, "value", failure))[:180],
-                    )
+                    ),
                 )
             except Exception:
                 logger.exception("cTrader DEMO heartbeat dispatch failed")
