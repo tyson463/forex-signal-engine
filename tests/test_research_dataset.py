@@ -282,3 +282,27 @@ def test_overlapping_market_groups_reject_invalid_intervals():
 
     with pytest.raises(ValueError):
         assign_overlapping_market_groups([{"entry_timestamp": 10, "exit_timestamp": 10}])
+
+
+
+def test_bounded_time_blocks_group_cross_symbol_candidates_without_transitive_chains():
+    from research_dataset import assign_time_block_market_groups
+
+    trades = [
+        {"entry_timestamp": 100, "symbol": "EURUSD"},
+        {"entry_timestamp": 28_700, "symbol": "GBPUSD"},
+        {"entry_timestamp": 28_800, "symbol": "USDJPY"},
+    ]
+    grouped = assign_time_block_market_groups(trades, block_seconds=28_800)
+    assert grouped[0]["independence_group"] == grouped[1]["independence_group"]
+    assert grouped[2]["independence_group"] != grouped[1]["independence_group"]
+    assert [item["symbol"] for item in grouped] == ["EURUSD", "GBPUSD", "USDJPY"]
+
+
+def test_bounded_time_blocks_validate_width_and_timestamps():
+    from research_dataset import assign_time_block_market_groups
+
+    with pytest.raises(ValueError):
+        assign_time_block_market_groups([], block_seconds=0)
+    with pytest.raises(ValueError):
+        assign_time_block_market_groups([{"entry_timestamp": 0}], block_seconds=60)
