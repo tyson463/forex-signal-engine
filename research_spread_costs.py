@@ -34,6 +34,7 @@ def collect_empirical_spread_costs(
     history_result, *, client_id, client_secret, access_token, account_id,
     pip_sizes, authorized_accounts=None, fetch_history=None,
     minimum_paired_quotes=MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE,
+    symbol_checkpoint=None,
 ):
     """Use per-symbol historical spread p90; never fall back to a live snapshot.
 
@@ -57,6 +58,8 @@ def collect_empirical_spread_costs(
         if not isinstance(item, dict):
             errors[symbol] = "invalid_candle_history_record"
             continue
+        if symbol_checkpoint is not None:
+            symbol_checkpoint(symbol)
         candles = item.get("candles")
         symbol_id, digits = item.get("symbol_id"), item.get("digits")
         pip_size = pip_sizes.get(symbol)
