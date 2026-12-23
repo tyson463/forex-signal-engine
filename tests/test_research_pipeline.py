@@ -39,8 +39,9 @@ def test_runner_excludes_candidates_without_full_holding_window(monkeypatch):
     )
     assert result["totals"]["candidates"] == 2
     assert result["totals"]["incomplete_horizon_skipped"] == 1
-    assert result["trade_count"] == 1
-    assert result["totals"]["simulated"] == 1
+    assert result["trade_count"] == 3
+    assert result["totals"]["simulated"] == 3
+    assert {trade["exit_profile"] for trade in result["trades"]} == {"fixed_1r", "fixed_1_5r", "fixed_2r"}
     assert result["orders_submitted"] is False
 
 
@@ -84,8 +85,9 @@ def test_runner_clusters_correlated_pairs_in_the_same_utc_block(monkeypatch):
         history, pip_sizes={"EURUSD": 0.0001, "GBPUSD": 0.0001},
         spreads_pips={"EURUSD": 1.0, "GBPUSD": 1.0},
     )
-    assert result["trade_count"] == 2
+    assert result["trade_count"] == 6
     assert result["trades"][0]["independence_group"] == result["trades"][1]["independence_group"]
+    assert result["trades"][0]["independence_group"] == result["trades"][3]["independence_group"]
 
 
 def test_runner_reports_spread_stress_and_marks_missing_costs(monkeypatch):
