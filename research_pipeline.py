@@ -7,7 +7,7 @@ from candidate_generator import generate_research_candidates
 from ctrader_trendbars import PERIOD_SECONDS
 from research_tournament import (evaluate_directional_tournament, evaluate_tournament,
                                   evaluate_walk_forward, simulate_candidate)
-from research_dataset import (assign_overlapping_market_groups, build_context_supervised_dataset)
+from research_dataset import (assign_overlapping_market_groups, assign_time_block_market_groups, build_context_supervised_dataset)
 from research_model import evaluate_supervised_walk_forward
 
 
@@ -166,13 +166,22 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         }
 
     all_trades = assign_overlapping_market_groups(all_trades)
-    supervised_dataset = build_context_supervised_dataset(all_trades)
-    supervised_rows = supervised_dataset["rows"]
     maximum_period_seconds = max(
         (PERIOD_SECONDS.get(item.get("timeframe"), 0)
          for item in history_result["history"].values() if isinstance(item, dict)),
         default=0,
     )
+    # The interval-component clusters above remain the conservative source for
+    # strategy ranking. For supervised direction research, use bounded UTC blocks
+    # (2x the maximum outcome horizon) to prevent transitive overlap chains from
+    # collapsing days of distinct observations into one model cluster. The model
+    # evaluator still enforces a full-horizon embargo and purges shared groups.
+    supervised_block_seconds = max(1, 2 * max_holding_bars * maximum_period_seconds)
+    supervised_trades = assign_time_block_market_groups(
+        all_trades, block_seconds=supervised_block_seconds,
+    )
+    supervised_dataset = build_context_supervised_dataset(supervised_trades)
+    supervised_rows = supervised_dataset["rows"]
     supervised_model_evaluation = evaluate_supervised_walk_forward(
         supervised_rows,
         folds=3,
@@ -199,6 +208,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "feature_names": supervised_dataset["feature_names"],
         "eligible_label_count": supervised_dataset["label_count"],
         "independent_group_count": supervised_dataset["independent_group_count"],
+        "independence_block_seconds": supervised_block_seconds,
         "label_counts": label_counts,
         "direction_label_counts": direction_counts,
         "strategy_regime_sample_counts": strategy_regime_counts,
