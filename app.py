@@ -140,10 +140,13 @@ MARKET_DATA_RESEARCH_WAIT_SECONDS = 20 * 60
 
 def _acquire_market_data_lease(
     owner_id: str, *, wait_seconds: float = 0, yield_to_research: bool = False,
+    abort_if=None,
 ) -> bool:
-    """Atomically acquire the shared lease; M1 yields to queued or live research."""
+    """Atomically acquire the shared lease; optional abort callback supports runtime pause."""
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
     while True:
+        if abort_if is not None and abort_if():
+            raise ResearchPaused("research_runtime_paused_while_waiting_for_market_data")
         with _connect() as conn:
             if yield_to_research:
                 # Check queue priority in the same SQL statement as lease
@@ -1739,7 +1742,11 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             target=heartbeat, name=f"research-heartbeat-{job_id[:8]}", daemon=True,
         )
         heartbeat_thread.start()
-        if not _acquire_market_data_lease(market_data_lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS):
+        _assert_research_enabled(job_id, "before_market_data_lease")
+        if not _acquire_market_data_lease(
+            market_data_lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            abort_if=lambda: not _research_runs_enabled(),
+        ):
             raise RuntimeError("research_market_data_lock_wait_timeout")
         market_data_lease_thread = threading.Thread(
             target=_market_data_lease_heartbeat,
