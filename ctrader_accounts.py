@@ -145,7 +145,13 @@ def discover_authorized_accounts(
         def on_connected(_client):
             logger.info("cTrader DEMO TCP/TLS connection established; sending application auth request")
             deferred = client.send(build_application_auth_request(client_id, client_secret))
-            deferred.addErrback(on_error)
+            deferred.addCallbacks(
+                lambda response: logger.info(
+                    "cTrader DEMO application-auth request completed response_type=%s",
+                    type(response).__name__,
+                ),
+                on_error,
+            )
 
         def on_disconnected(_client, reason):
             reason_value = getattr(reason, "value", reason)
@@ -183,8 +189,17 @@ def discover_authorized_accounts(
                     finish(error=CTraderAuthError("cTrader rejected the read-only discovery request; inspect service logs for its error code."))
                     return
                 if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
+                    logger.info("cTrader DEMO application authentication accepted")
                     stage["value"] = "account_list"
-                    client.send(build_account_list_request(access_token)).addErrback(on_error)
+                    logger.info("cTrader DEMO account-list request dispatching")
+                    deferred = client.send(build_account_list_request(access_token))
+                    deferred.addCallbacks(
+                        lambda response: logger.info(
+                            "cTrader DEMO account-list request completed response_type=%s",
+                            type(response).__name__,
+                        ),
+                        on_error,
+                    )
                     return
                 if stage["value"] == "account_list" and message.payloadType == ProtoOAGetAccountListByAccessTokenRes().payloadType:
                     response = Protobuf.extract(message)
@@ -202,6 +217,10 @@ def discover_authorized_accounts(
                         "live_trading_enabled": False,
                         "orders_submitted": False,
                     }
+                    logger.info(
+                        "cTrader DEMO account-list response accepted account_count=%s permission_scope=%s",
+                        len(accounts), scope,
+                    )
                     with _ACCOUNT_CACHE_LOCK:
                         _ACCOUNT_CACHE[cache_key] = {
                             "stored_at": time.monotonic(),
