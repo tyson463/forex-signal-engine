@@ -62,18 +62,28 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
     ):
         raise CandidateError("Broker bid or ask quote is stale or timestamp is invalid.")
 
+    # Feature timestamps are cTrader nominal bar-OPEN times. Freshness must
+    # be measured from the bar CLOSE, otherwise every timeframe is treated as
+    # older by one full candle duration (e.g. H1 is penalized by 60 minutes).
     freshness_limits = {"H4": 8 * 3600, "H1": 2 * 3600, "M15": 30 * 60}
+    timeframe_seconds = {"H4": 4 * 3600, "H1": 3600, "M15": 15 * 60}
     for frame, maximum_age in freshness_limits.items():
         stamp = features_by_timeframe.get(frame, {}).get("last_timestamp")
         try:
-            bar_age = now - float(stamp)
+            bar_open_timestamp = float(stamp)
+            bar_close_timestamp = bar_open_timestamp + timeframe_seconds[frame]
+            bar_age = now - bar_close_timestamp
         except (TypeError, ValueError):
             raise CandidateError(f"{frame} candle timestamp is missing or invalid.")
-        if not isfinite(bar_age) or bar_age < -5 or bar_age > maximum_age:
+        if (
+            not isfinite(bar_age)
+            or bar_age < -5
+            or bar_age > maximum_age
+        ):
             raise CandidateError(
                 f"{frame} completed candle data is stale "
                 f"(age_seconds={bar_age:.1f}, max_age_seconds={maximum_age:.1f}, "
-                f"last_timestamp={stamp})."
+                f"last_timestamp={stamp}, close_timestamp={bar_close_timestamp:.1f})."
             )
     if not research_only and conversion_snapshot.get("account_id") != account_state.get("account_id"):
         raise CandidateError("Conversion and account snapshots do not belong to the same DEMO account.")
