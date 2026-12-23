@@ -153,6 +153,9 @@ def build_demo_candle_candidate(
                     "structure": structure, "market_regime": regime,
                     "ema_trend": ema, "short_momentum": momentum,
                     "market_structure": market_structure,
+                    "structure_conflict": structure_conflict,
+                    "preferred_side_conflict": preferred_conflict,
+                    "conflict_detected": True,
                 }
             elif (assessment_is_valid and preferred != side
                   and direction_strength >= 40):
@@ -191,6 +194,12 @@ def build_demo_candle_candidate(
                     "reason": "consensus_not_strong_or_not_aligned",
                     "assessment_score": score, "assessment_strength": direction_strength,
                     "market_regime": regime,
+                    "assessment_preferred_side": preferred,
+                    "assessment_structure": structure,
+                    "assessment_regime": regime,
+                    "structure_conflict": structure_conflict,
+                    "preferred_side_conflict": preferred_conflict,
+                    "conflict_detected": structure_conflict or preferred_conflict,
                 }
         except (TypeError, ValueError, OverflowError):
             direction_selection["reason"] = "invalid_direction_assessment"
