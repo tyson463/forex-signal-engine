@@ -87,3 +87,22 @@ def test_invalid_direction_is_rejected():
             sample("trend", "EURUSD", "LONG", "TREND", "LONDON",
                    "FIXED", 0.5, "block")
         ])
+
+
+
+def test_holdout_thresholds_are_independent_of_training_discovery_thresholds():
+    training = [
+        sample("trend", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+               0.8, f"train-{i}") for i in range(35)
+    ]
+    validation = [
+        sample("trend", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+               0.7, f"test-{i}") for i in range(10)
+    ]
+    result = validate_specialist_assignments(
+        training, validation,
+        min_trades=30, min_independent_clusters=30,
+        validation_min_trades=8, validation_min_independent_clusters=8,
+    )
+    assert result["training_candidate_count"] == 1
+    assert result["validation_results"][0]["status"] == "VALIDATED_FOR_THIS_CELL"
