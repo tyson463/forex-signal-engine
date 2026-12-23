@@ -11,7 +11,7 @@ def fixtures():
             "ema50": 1.11, "ema200": 1.10, "rsi14": 60,
             "atr14": 0.002, "last_close": 1.1120,
             "market_structure": {"direction": "BULLISH", "previous_high": 1.115, "previous_low": 1.085, "recent_high": 1.12, "recent_low": 1.09},
-            "feature_version": "ohlc-features-0.1", "last_timestamp": 300,
+            "feature_version": "ohlc-features-0.1", "last_timestamp": 99_000,
         },
     }
     quote = {
