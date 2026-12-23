@@ -128,8 +128,13 @@ def test_history_pager_continues_after_499_of_500_bars_even_when_has_more_false(
 def test_history_pager_invokes_safe_checkpoint_after_each_successful_page():
     checkpoints = []
 
+    calls = []
+
     def fetcher(**kwargs):
-        return page("EURUSD", [candle(600), candle(660)], has_more=False)
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return page("EURUSD", [candle(600), candle(660)], has_more=False)
+        return page("EURUSD", [], has_more=False)
 
     fetch_demo_research_history(
         client_id="id", client_secret="secret", access_token="token",
@@ -139,4 +144,5 @@ def test_history_pager_invokes_safe_checkpoint_after_each_successful_page():
             (symbol, page_number, cursor)
         ),
     )
+    assert len(calls) == 2
     assert checkpoints == [("EURUSD", 1, 599999)]
