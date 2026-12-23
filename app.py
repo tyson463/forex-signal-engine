@@ -351,6 +351,7 @@ def _init_schema() -> None:
         """)
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0")
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS market_data_released_at TIMESTAMPTZ")
+        conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS interruptions INTEGER NOT NULL DEFAULT 0")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS research_supervised_samples (
                 job_id TEXT NOT NULL REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
@@ -1605,21 +1606,28 @@ def _research_json_safe(value):
 
 
 def _recover_research_queue_jobs() -> None:
-    """Requeue interrupted research workers with a bounded three-attempt policy."""
+    """Recover process/deploy interruptions separately from genuine research failures.
+
+    A Render restart must not consume the job's research-attempt budget. Repeated
+    interruptions are bounded independently so a crashing worker cannot loop forever.
+    """
     with _connect() as conn:
         conn.execute("""
             UPDATE research_tournament_jobs
-            SET status = CASE WHEN attempts < 3 THEN 'queued' ELSE 'failed' END,
+            SET status = CASE WHEN interruptions < 3 THEN 'queued' ELSE 'failed' END,
+                interruptions = interruptions + 1,
                 error_code = 'worker_interrupted', updated_at = NOW()
             WHERE status IN ('starting','running')
               AND updated_at < NOW() - INTERVAL '5 minutes'
         """)
-        # Recover interrupted jobs already marked failed by an older deployment.
+        # Also recover jobs marked interrupted by the previous deployment's
+        # attempt-based policy, including jobs whose attempt count was exhausted.
         conn.execute("""
             UPDATE research_tournament_jobs
-            SET status='queued', error_code='worker_interrupted_retry', updated_at=NOW()
+            SET status='queued', interruptions=interruptions + 1,
+                error_code='worker_interrupted_retry', updated_at=NOW()
             WHERE status='failed' AND error_code='worker_interrupted'
-              AND attempts < 3
+              AND interruptions < 3
               AND updated_at < NOW() - INTERVAL '5 seconds'
               AND created_at >= NOW() - INTERVAL '24 hours'
         """)
