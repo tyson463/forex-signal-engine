@@ -61,3 +61,12 @@ class StrategyLifecycleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_verified_operational_fault_demotes_even_when_performance_sample_is_small():
+    result = evaluate_lifecycle_transition(
+        "ACTIVE_DEMO",
+        evidence(independent_cluster_count=2, operational_safety_fault=True),
+    )
+    assert result["proposed_state"] == "SPECIAL_CASE_LAB"
+    assert result["reason"] == "VERIFIED_OPERATIONAL_SAFETY_FAULT"
