@@ -254,3 +254,24 @@ def test_runner_builds_leakage_controlled_supervised_dataset_summary(monkeypatch
     assert summary["orders_submitted"] is False
     assert summary["cluster_weight_sum_min"] == 1.0
     assert summary["cluster_weight_sum_max"] == 1.0
+
+
+
+def test_supervised_model_uses_two_holding_windows_per_market_block(monkeypatch):
+    import research_pipeline
+
+    captured = {}
+    original = research_pipeline.assign_time_block_market_groups
+
+    def capture(trades, *, block_seconds):
+        captured["block_seconds"] = block_seconds
+        return original(trades, block_seconds=block_seconds)
+
+    monkeypatch.setattr(research_pipeline, "assign_time_block_market_groups", capture)
+    result = run_research_tournament(
+        {"history": {"EURUSD": {"timeframe": "M15", "segments": []}}},
+        pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 1.0},
+    )
+    assert captured["block_seconds"] == 16 * 15 * 60 * 2
+    assert result["supervised_dataset_summary"]["independence_block_seconds"] == 16 * 15 * 60 * 2
+    assert result["orders_submitted"] is False
