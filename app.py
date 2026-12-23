@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code, refresh_access_token
@@ -61,6 +61,9 @@ from research_spread_costs import collect_empirical_spread_costs
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 _M1_BACKGROUND_LOCK = threading.Lock()
+_RESEARCH_QUEUE_STOP = threading.Event()
+_RESEARCH_QUEUE_THREAD = None
+_RESEARCH_QUEUE_THREAD_LOCK = threading.Lock()
 MARKET_DATA_SCAN_LOCK_KEY = 20261220
 _PROFIT_MANAGER_LOCK = threading.Lock()
 app = FastAPI(title="Forex Signal Engine OAuth", docs_url=None, redoc_url=None)
@@ -76,7 +79,16 @@ def initialize_database_schema() -> None:
     with _connect() as conn:
         ensure_order_ledger(conn)
         ensure_strategy_observation_schema(conn)
+    _start_research_queue_worker()
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
+
+
+@app.on_event("shutdown")
+def stop_research_queue_worker() -> None:
+    _RESEARCH_QUEUE_STOP.set()
+    worker = _RESEARCH_QUEUE_THREAD
+    if worker is not None and worker.is_alive():
+        worker.join(timeout=3)
 
 
 def _required(name: str) -> str:
@@ -142,7 +154,7 @@ def _acquire_market_data_lease(
                     SELECT %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
                     WHERE NOT EXISTS (
                         SELECT 1 FROM research_tournament_jobs
-                        WHERE status='queued'
+                        WHERE status IN ('queued','starting')
                            OR (status='running' AND updated_at >= NOW() - INTERVAL '5 minutes')
                     )
                     ON CONFLICT (lock_key) DO UPDATE
@@ -153,7 +165,7 @@ def _acquire_market_data_lease(
                     WHERE market_data_scan_leases.lease_until <= NOW()
                       AND NOT EXISTS (
                           SELECT 1 FROM research_tournament_jobs
-                          WHERE status='queued'
+                          WHERE status IN ('queued','starting')
                              OR (status='running' AND updated_at >= NOW() - INTERVAL '5 minutes')
                       )
                     RETURNING owner_id
@@ -215,7 +227,7 @@ def _research_tournament_is_queued() -> bool:
     """Return whether a read-only research tournament is waiting for market data."""
     with _connect() as conn:
         row = conn.execute(
-            "SELECT EXISTS (SELECT 1 FROM research_tournament_jobs WHERE status='queued')"
+            "SELECT EXISTS (SELECT 1 FROM research_tournament_jobs WHERE status IN ('queued','starting'))"
         ).fetchone()
     return bool(row and row[0])
 
@@ -312,9 +324,11 @@ def _init_schema() -> None:
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 result_json JSONB,
-                error_code TEXT
+                error_code TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0
             )
         """)
+        conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS research_supervised_samples (
                 job_id TEXT NOT NULL REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
@@ -1567,6 +1581,78 @@ def _research_json_safe(value):
     return value
 
 
+
+def _recover_research_queue_jobs() -> None:
+    """Requeue interrupted research workers with a bounded three-attempt policy."""
+    with _connect() as conn:
+        conn.execute("""
+            UPDATE research_tournament_jobs
+            SET status = CASE WHEN attempts < 3 THEN 'queued' ELSE 'failed' END,
+                error_code = 'worker_interrupted', updated_at = NOW()
+            WHERE status IN ('starting','running')
+              AND updated_at < NOW() - INTERVAL '5 minutes'
+        """)
+        # Recover interrupted jobs already marked failed by an older deployment.
+        conn.execute("""
+            UPDATE research_tournament_jobs
+            SET status='queued', error_code='worker_interrupted_retry', updated_at=NOW()
+            WHERE status='failed' AND error_code='worker_interrupted'
+              AND attempts < 3
+              AND updated_at < NOW() - INTERVAL '5 seconds'
+              AND created_at >= NOW() - INTERVAL '24 hours'
+        """)
+
+
+def _claim_next_research_job():
+    """Atomically claim one queued job across all Render instances."""
+    with _connect() as conn:
+        return conn.execute("""
+            WITH next_job AS (
+                SELECT job_id FROM research_tournament_jobs
+                WHERE status='queued'
+                ORDER BY created_at, job_id
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            )
+            UPDATE research_tournament_jobs AS job
+            SET status='starting', attempts=attempts+1, updated_at=NOW()
+            FROM next_job
+            WHERE job.job_id=next_job.job_id
+            RETURNING job.job_id, job.timeframe, job.pages, job.attempts
+        """).fetchone()
+
+
+def _research_queue_worker_loop() -> None:
+    """Durable DB-backed queue consumer; any healthy app instance can resume work."""
+    logger.info("RESEARCH_QUEUE stage=worker_started")
+    while not _RESEARCH_QUEUE_STOP.wait(5):
+        try:
+            _recover_research_queue_jobs()
+            job = _claim_next_research_job()
+            if job:
+                job_id, timeframe, pages, attempts = job
+                logger.info("RESEARCH_QUEUE stage=job_claimed job_id=%s attempt=%s", job_id, attempts)
+                _run_research_tournament_job(str(job_id), str(timeframe), int(pages))
+        except Exception:
+            logger.exception("RESEARCH_QUEUE stage=worker_iteration_failed")
+            _RESEARCH_QUEUE_STOP.wait(5)
+    logger.info("RESEARCH_QUEUE stage=worker_stopped")
+
+
+def _start_research_queue_worker() -> None:
+    """Start one local queue consumer; DB claims coordinate multiple instances."""
+    global _RESEARCH_QUEUE_THREAD
+    with _RESEARCH_QUEUE_THREAD_LOCK:
+        if _RESEARCH_QUEUE_THREAD is not None and _RESEARCH_QUEUE_THREAD.is_alive():
+            return
+        _RESEARCH_QUEUE_STOP.clear()
+        _RESEARCH_QUEUE_THREAD = threading.Thread(
+            target=_research_queue_worker_loop,
+            name="research-job-queue-worker", daemon=True,
+        )
+        _RESEARCH_QUEUE_THREAD.start()
+
+
 def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> None:
     """Background, read-only DEMO history collection and strategy simulation."""
     market_data_lease_owner = uuid4().hex
@@ -1581,7 +1667,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             try:
                 with _connect() as heartbeat_conn:
                     heartbeat_conn.execute(
-                        "UPDATE research_tournament_jobs SET updated_at=NOW() WHERE job_id=%s AND status='running'",
+                        "UPDATE research_tournament_jobs SET updated_at=NOW() WHERE job_id=%s AND status IN ('starting','running')",
                         (job_id,),
                     )
             except Exception:
@@ -1603,6 +1689,10 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         # Use an expiring DB lease rather than a session advisory lock: Neon
         # pooled connections use PgBouncer transaction pooling, which cannot
         # preserve session-level locks across independent statements.
+        heartbeat_thread = threading.Thread(
+            target=heartbeat, name=f"research-heartbeat-{job_id[:8]}", daemon=True,
+        )
+        heartbeat_thread.start()
         if not _acquire_market_data_lease(market_data_lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS):
             raise RuntimeError("research_market_data_lock_wait_timeout")
         market_data_lease_thread = threading.Thread(
@@ -1619,10 +1709,6 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 "UPDATE research_tournament_jobs SET status='running', updated_at=NOW() WHERE job_id=%s",
                 (job_id,),
             )
-            heartbeat_thread = threading.Thread(
-                target=heartbeat, name=f"research-heartbeat-{job_id[:8]}", daemon=True,
-            )
-            heartbeat_thread.start()
             row = conn.execute("""
                 SELECT access_token_enc, refresh_token_enc, expires_at
                 FROM ctrader_credentials WHERE id=1
@@ -1791,7 +1877,6 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
 
 @app.post("/research/tournament", status_code=202)
 def start_research_tournament(
-    background_tasks: BackgroundTasks,
     timeframe: str = Query(default="M15", pattern="^(M15|H1)$"),
     pages: int = Query(default=8, ge=1, le=8),
     x_start_key: str | None = Header(default=None),
@@ -1811,15 +1896,9 @@ def start_research_tournament(
             WHERE created_at < NOW() - INTERVAL '30 days'
               AND status IN ('completed','failed')
         """)
-        conn.execute("""
-            UPDATE research_tournament_jobs
-            SET status='failed', error_code='worker_interrupted', updated_at=NOW()
-            WHERE status IN ('queued','running')
-              AND updated_at < NOW() - INTERVAL '5 minutes'
-        """)
         active = conn.execute("""
             SELECT job_id FROM research_tournament_jobs
-            WHERE status IN ('queued','running')
+            WHERE status IN ('queued','starting','running')
             ORDER BY created_at DESC LIMIT 1
         """).fetchone()
         if active:
@@ -1828,7 +1907,7 @@ def start_research_tournament(
             INSERT INTO research_tournament_jobs (job_id,status,timeframe,pages)
             VALUES (%s,'queued',%s,%s)
         """, (job_id, timeframe, pages))
-    background_tasks.add_task(_run_research_tournament_job, job_id, timeframe, pages)
+    logger.info("RESEARCH_QUEUE stage=job_queued job_id=%s timeframe=%s pages=%s", job_id, timeframe, pages)
     return {
         "job_id": job_id, "status": "queued", "timeframe": timeframe,
         "pages": pages, "symbols": list(MAJOR_PAIRS),
@@ -1844,23 +1923,8 @@ def get_research_tournament_job(
     """Read the persisted summary of a read-only DEMO research run."""
     _require_start_key(x_start_key)
     with _connect() as conn:
-        # A process restart can terminate an in-process background task while
-        # leaving its persisted row marked running forever. Match the admission
-        # endpoint's five-minute heartbeat timeout: stale jobs become terminal
-        # when polled, so callers and the workflow can recover cleanly.
-        interrupted = conn.execute("""
-            UPDATE research_tournament_jobs
-            SET status='failed', error_code='worker_interrupted', updated_at=NOW()
-            WHERE job_id=%s
-              AND status IN ('queued','running')
-              AND updated_at < NOW() - INTERVAL '5 minutes'
-            RETURNING job_id
-        """, (job_id,)).fetchone()
-        if interrupted:
-            logger.error(
-                "Research tournament worker lease expired; job_id=%s",
-                job_id,
-            )
+        # The durable queue worker owns stale-job recovery; polling must not
+        # race recovery by marking a retryable job terminal.
         row = conn.execute("""
             SELECT status,timeframe,pages,created_at,updated_at,result_json,error_code
             FROM research_tournament_jobs WHERE job_id=%s
