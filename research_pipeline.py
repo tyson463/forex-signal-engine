@@ -228,6 +228,15 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             specialist_training.append(trade)
         elif trade["entry_index"] >= split and trade["label_end_index"] < segment_length:
             specialist_validation.append(trade)
+    # Purge any holdout observation sharing a market-event cluster with training.
+    training_cluster_ids = {
+        trade.get("independence_group") for trade in specialist_training
+        if trade.get("independence_group")
+    }
+    specialist_validation = [
+        trade for trade in specialist_validation
+        if trade.get("independence_group") not in training_cluster_ids
+    ]
     specialist_discovery = discover_specialists(
         specialist_training, min_trades=48, min_independent_clusters=30,
         min_edge_r=0.0, value_key="net_r", alpha=0.01,
