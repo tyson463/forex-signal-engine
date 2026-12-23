@@ -172,8 +172,7 @@ def test_expanded_lab_hypotheses_are_explicit_and_research_only():
         '"rsi_divergence_reversal"',
         '"range_reversion"',
         '"atr_extension_snapback"',
-        '"session_opening_range_breakout_london"',
-        '"session_opening_range_breakout_new_york"',
+        '"session_opening_range_breakout_{session_name.lower()}"',
     ):
         assert strategy in source
     result = generate(candles())
@@ -221,8 +220,8 @@ def test_london_opening_range_breakout_is_a_separate_research_hypothesis():
 def test_new_york_opening_range_breakout_is_a_separate_research_hypothesis():
     step = 900
     day_start = 1_800_000_000 - (1_800_000_000 % 86400)
-    start = day_start - 44 * step
-    data = candles(90, step=step, start=start, increment=0.000005)
+    start = day_start + 1 * 3600
+    data = candles(66, step=step, start=start, increment=0.000005)
     range_rows = [row for row in data if day_start + 13 * 3600 <= row["timestamp"] < day_start + 16 * 3600]
     assert len(range_rows) == 12
     opening_low = min(row["low"] for row in range_rows)
