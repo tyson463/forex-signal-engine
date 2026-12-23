@@ -4,6 +4,7 @@ from strategy_lifecycle import evaluate_lifecycle_transition
 from strategy_lifecycle_store import (
     apply_approved_lifecycle_transition,
     record_lifecycle_decision,
+    ensure_strategy_lifecycle_schema,
 )
 
 
@@ -86,3 +87,15 @@ def test_explicit_approval_is_required_before_demo_eligibility_changes():
     assert result["demo_eligible"] is True
     assert any("UPDATE strategy_lifecycle_inventory" in sql for sql, _ in conn.calls)
     assert any("APPROVAL_APPLIED" in sql for sql, _ in conn.calls)
+
+
+def test_schema_migration_uses_valid_postgres_dollar_quoting():
+    conn = FakeConnection()
+    ensure_strategy_lifecycle_schema(conn)
+    function_sql = next(
+        sql for sql, _ in conn.calls
+        if "CREATE OR REPLACE FUNCTION reject_strategy_lifecycle_event_mutation" in sql
+    )
+    assert "LANGUAGE plpgsql AS $$" in function_sql
+    assert "END;\\n        $$" in function_sql
+    assert "LANGUAGE plpgsql AS $\\n" not in function_sql
