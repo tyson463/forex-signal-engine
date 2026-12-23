@@ -163,7 +163,14 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
     }
 
 
-def validate_specialist_assignments(training_trades, validation_trades, *,\n                                    validation_min_trades=None,\n                                    validation_min_independent_clusters=None,\n                                    **discovery_options):
+def validate_specialist_assignments(
+    training_trades,
+    validation_trades,
+    *,
+    validation_min_trades=None,
+    validation_min_independent_clusters=None,
+    **discovery_options,
+):
     """Fit specialists on training data and score only matching later holdout cells.
 
     Validation never changes the training selection. A candidate without enough
