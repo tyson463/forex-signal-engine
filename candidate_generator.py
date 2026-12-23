@@ -347,6 +347,63 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
                     and close < signal_bar["open"] and close_location <= 0.30):
                 hypotheses.append((f"session_opening_range_breakout_{session_name.lower()}", "SELL"))
 
+        # "Satan" lab: deliberately demanding experimental setups, not production signals.
+        # Displacement -> controlled retracement -> continuation confirmation.
+        if len(history) >= 3:
+            impulse, retrace = history[-3], history[-2]
+            impulse_body = impulse["close"] - impulse["open"]
+            impulse_size = abs(impulse_body) / atr
+            impulse_span = max(impulse["high"] - impulse["low"], 1e-12)
+            retrace_depth = (
+                (impulse["close"] - retrace["low"]) / max(abs(impulse_body), 1e-12)
+                if impulse_body > 0 else
+                (retrace["high"] - impulse["close"]) / max(abs(impulse_body), 1e-12)
+            )
+            if (impulse_body > 0 and impulse_size >= 1.35
+                    and impulse_body / impulse_span >= 0.65
+                    and 0.20 <= retrace_depth <= 0.65
+                    and close > retrace["high"] and close > signal_bar["open"]
+                    and ema20 > ema50 and context["directional_efficiency_10bar"] >= 0.45):
+                hypotheses.append(("satan_displacement_retest", "BUY"))
+            if (impulse_body < 0 and impulse_size >= 1.35
+                    and -impulse_body / impulse_span >= 0.65
+                    and 0.20 <= retrace_depth <= 0.65
+                    and close < retrace["low"] and close < signal_bar["open"]
+                    and ema20 < ema50 and context["directional_efficiency_10bar"] >= 0.45):
+                hypotheses.append(("satan_displacement_retest", "SELL"))
+
+        # Strong directional acceleration: aligned EMA slope, efficient path,
+        # expanding ATR and a close at the outer 15% of the signal candle.
+        if (context["atr_fast_to_slow_ratio"] >= 1.10
+                and context["directional_efficiency_10bar"] >= 0.72
+                and context["ema20_slope_5bar_atr"] >= 0.20
+                and ema20 > ema50 and close > ema20
+                and close_location >= 0.85 and 52 <= rsi <= 78):
+            hypotheses.append(("satan_trend_acceleration", "BUY"))
+        if (context["atr_fast_to_slow_ratio"] >= 1.10
+                and context["directional_efficiency_10bar"] >= 0.72
+                and context["ema20_slope_5bar_atr"] <= -0.20
+                and ema20 < ema50 and close < ema20
+                and close_location <= 0.15 and 22 <= rsi <= 48):
+            hypotheses.append(("satan_trend_acceleration", "SELL"))
+
+        # Two-stage failed-break reclaim: previous bar closes beyond the prior
+        # range, current bar rejects it and closes decisively back inside.
+        if len(history) >= 22:
+            trap_range = history[-22:-2]
+            trap_high = max(row["high"] for row in trap_range)
+            trap_low = min(row["low"] for row in trap_range)
+            failed_up = (history[-2]["close"] > trap_high
+                         and close < trap_high and close < signal_bar["open"]
+                         and close_location <= 0.35)
+            failed_down = (history[-2]["close"] < trap_low
+                           and close > trap_low and close > signal_bar["open"]
+                           and close_location >= 0.65)
+            if failed_up:
+                hypotheses.append(("satan_failed_break_reclaim", "SELL"))
+            if failed_down:
+                hypotheses.append(("satan_failed_break_reclaim", "BUY"))
+
         entry = entry_bar["open"]
         for strategy, direction in hypotheses:
             adverse_gap = entry - close if direction == "BUY" else close - entry
