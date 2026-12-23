@@ -135,3 +135,26 @@ def test_spread_costs_reject_fractional_or_boolean_quote_counts():
         )
         assert result["spreads_pips"] == {}
         assert "sample_count_type=" in result["errors"]["EURUSD"]
+
+
+def test_spread_collection_invokes_symbol_checkpoint_before_broker_fetch():
+    events = []
+
+    def fetcher(**kwargs):
+        events.append("fetch")
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {
+                "overall": {"sample_count": 600, "p90": 0.9},
+            },
+        }
+
+    collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+        symbol_checkpoint=lambda symbol: events.append("checkpoint:" + symbol),
+    )
+    assert events == ["checkpoint:EURUSD", "fetch"]
