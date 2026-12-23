@@ -104,6 +104,7 @@ def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
     sql, _params = connection.calls[0]
     assert "FOR UPDATE SKIP LOCKED" in sql
     assert "SET status='starting', attempts=attempts+1" in sql
+    assert "market_data_released_at=NULL" in sql
     assert "RETURNING job.job_id, job.timeframe, job.pages, job.attempts" in sql
 
 
