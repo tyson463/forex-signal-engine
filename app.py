@@ -52,6 +52,7 @@ from profit_exit_manager import (
     PROFIT_EXIT_SAMPLE_RETENTION_MS,
 )
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
+from strategy_lifecycle_store import ensure_strategy_lifecycle_schema, list_strategy_lifecycle_inventory, list_strategy_lifecycle_events
 from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
 from research_history import fetch_demo_research_history
@@ -79,6 +80,7 @@ def initialize_database_schema() -> None:
     with _connect() as conn:
         ensure_order_ledger(conn)
         ensure_strategy_observation_schema(conn)
+        ensure_strategy_lifecycle_schema(conn)
     _start_research_queue_worker()
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
 
@@ -2628,6 +2630,31 @@ def ctrader_strategy_research_summary(
     except (RuntimeError, ValueError) as exc:
         logger.exception("Strategy research summary unavailable; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Strategy research summary is temporarily unavailable.") from exc
+
+
+@app.get("/strategy/lifecycle")
+def strategy_lifecycle_readout(
+    limit: int = Query(default=100, ge=1, le=500),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read-only inventory and immutable lifecycle decision history."""
+    _require_start_key(x_start_key)
+    try:
+        with _connect() as conn:
+            ensure_strategy_lifecycle_schema(conn)
+            inventory = list_strategy_lifecycle_inventory(conn)
+            events = list_strategy_lifecycle_events(conn, limit=limit)
+        return {
+            "mode": "DEMO",
+            "research_only": True,
+            "execution_enabled": False,
+            "orders_submitted": False,
+            "inventory": inventory,
+            "events": events,
+        }
+    except (RuntimeError, ValueError) as exc:
+        logger.exception("Strategy lifecycle readout unavailable; exception_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Strategy lifecycle readout is temporarily unavailable.") from exc
 
 
 @app.get("/ctrader/gold-analysis")
