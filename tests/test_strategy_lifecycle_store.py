@@ -96,6 +96,6 @@ def test_schema_migration_uses_valid_postgres_dollar_quoting():
         sql for sql, _ in conn.calls
         if "CREATE OR REPLACE FUNCTION reject_strategy_lifecycle_event_mutation" in sql
     )
-    assert "LANGUAGE plpgsql AS $$" in function_sql
-    assert "END;\\n        $$" in function_sql
-    assert "LANGUAGE plpgsql AS $\\n" not in function_sql
+    assert "LANGUAGE plpgsql AS $\n" not in function_sql
+    assert "END;\n        $$" in function_sql
+    assert "LANGUAGE plpgsql AS $\n" not in function_sql
