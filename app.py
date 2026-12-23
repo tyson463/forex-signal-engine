@@ -1865,6 +1865,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             {"history": usable_history},
             pip_sizes=pip_sizes, spreads_pips=spreads_pips,
             spreads_pips_by_utc_hour=spread_costs["spreads_pips_by_utc_hour"],
+            checkpoint=lambda stage: _assert_research_enabled(job_id, stage),
         )
         _assert_research_enabled(job_id, "after_simulation")
         progress("strategy_tournament_complete")
