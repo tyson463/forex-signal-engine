@@ -343,3 +343,31 @@ def assign_overlapping_market_groups(trades):
         {**trade, "independence_group": groups[index]}
         for index, trade in enumerate(trades)
     ]
+
+
+
+def assign_time_block_market_groups(trades, *, block_seconds):
+    """Cluster model observations into bounded, shared UTC market blocks.
+
+    Unlike transitive interval components, a chain of overlapping labels cannot
+    merge an entire multi-day segment into one cluster. All symbols and strategies
+    in the same UTC block share one group, and the walk-forward evaluator still
+    applies a label-horizon embargo and purges groups shared with validation.
+    """
+    if isinstance(block_seconds, bool) or not isinstance(block_seconds, int) or block_seconds < 1:
+        raise ValueError("block_seconds must be a positive integer")
+    if not isinstance(trades, (list, tuple)):
+        raise ValueError("trades must be a list or tuple")
+    grouped = []
+    for index, trade in enumerate(trades):
+        if not isinstance(trade, dict):
+            raise ValueError(f"trade {index} must be a mapping")
+        timestamp = trade.get("entry_timestamp")
+        if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
+            raise ValueError("each trade needs a valid positive entry_timestamp")
+        block_start = timestamp - (timestamp % block_seconds)
+        grouped.append({
+            **trade,
+            "independence_group": f"UTC_TIME_BLOCK|{block_seconds}|{block_start}",
+        })
+    return grouped
