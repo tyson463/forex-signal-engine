@@ -143,7 +143,7 @@ def discover_authorized_accounts(
             finish(error=CTraderAuthError("cTrader demo account discovery request failed."))
 
         def on_connected(_client):
-            logger.info("cTrader DEMO TCP/TLS connection established; sending application auth request")
+            logger.warning("cTrader DEMO TCP/TLS connection established; sending application auth request")
             deferred = client.send(build_application_auth_request(client_id, client_secret))
             deferred.addCallbacks(
                 lambda response: logger.info(
@@ -189,9 +189,9 @@ def discover_authorized_accounts(
                     finish(error=CTraderAuthError("cTrader rejected the read-only discovery request; inspect service logs for its error code."))
                     return
                 if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
-                    logger.info("cTrader DEMO application authentication accepted")
+                    logger.warning("cTrader DEMO application authentication accepted")
                     stage["value"] = "account_list"
-                    logger.info("cTrader DEMO account-list request dispatching")
+                    logger.warning("cTrader DEMO account-list request dispatching")
                     deferred = client.send(build_account_list_request(access_token))
                     deferred.addCallbacks(
                         lambda response: logger.info(
@@ -217,7 +217,7 @@ def discover_authorized_accounts(
                         "live_trading_enabled": False,
                         "orders_submitted": False,
                     }
-                    logger.info(
+                    logger.warning(
                         "cTrader DEMO account-list response accepted account_count=%s permission_scope=%s",
                         len(accounts), scope,
                     )
@@ -230,8 +230,12 @@ def discover_authorized_accounts(
                             },
                         }
                     finish(value=value)
-            except Exception:
-                finish(error=CTraderAuthError("cTrader returned an unreadable account-list response."))
+            except Exception as exc:
+                logger.exception(
+                    "cTrader DEMO message handler failed at stage=%s exception_type=%s detail=%s",
+                    stage["value"], type(exc).__name__, str(exc)[:240],
+                )
+                finish(error=CTraderAuthError("cTrader account discovery message handling failed; inspect service logs."))
 
         client.setConnectedCallback(on_connected)
         client.setDisconnectedCallback(on_disconnected)
