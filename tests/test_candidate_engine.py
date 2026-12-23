@@ -67,7 +67,7 @@ def test_candidate_engine_builds_a_sized_demo_candidate_without_orders():
 
 def test_candidate_engine_returns_wait_without_a_confluent_signal():
     features, quote, contract, conversion, account = fixtures()
-    features["H1"] = {"ema50": 1.09, "ema200": 1.10, "last_timestamp": 200}
+    features["H1"] = {"ema50": 1.09, "ema200": 1.10, "last_timestamp": 96_300}
     result = build_demo_candidate(
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
