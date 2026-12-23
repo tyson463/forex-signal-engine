@@ -64,8 +64,25 @@ def evaluate_lifecycle_transition(
     if required == 0:
         raise ValueError("required_cluster_count must be greater than zero")
 
+    # A verified operational safety fault is independent of performance sample
+    # size and must immediately remove DEMO eligibility. This still preserves
+    # the strategy and its full research history.
+    if current_state == "ACTIVE_DEMO" and _bool(evidence, "operational_safety_fault"):
+        return {
+            "current_state": current_state,
+            "proposed_state": "SPECIAL_CASE_LAB",
+            "decision": "DEMOTION_ELIGIBLE",
+            "reason": "VERIFIED_OPERATIONAL_SAFETY_FAULT",
+            "independent_cluster_count": observed,
+            "required_cluster_count": required,
+            "policy_version": policy_version,
+            "research_only": True,
+            "execution_enabled": False,
+            "orders_submitted": False,
+        }
+
     # An incomplete or underpowered sample is never a negative performance
-    # finding and must not trigger demotion or promotion.
+    # finding and must not trigger performance-based demotion or promotion.
     if not complete or observed < required:
         return {
             "current_state": current_state,
@@ -96,13 +113,8 @@ def evaluate_lifecycle_transition(
             reason = "PROMOTION_GATES_NOT_MET"
 
     elif current_state == "ACTIVE_DEMO":
-        safety_fault = _bool(evidence, "operational_safety_fault")
         deterioration = _bool(evidence, "deterioration_confirmed")
-        if safety_fault:
-            proposed, decision, reason = (
-                "SPECIAL_CASE_LAB", "DEMOTION_ELIGIBLE", "VERIFIED_OPERATIONAL_SAFETY_FAULT"
-            )
-        elif deterioration:
+        if deterioration:
             proposed, decision, reason = (
                 "SPECIAL_CASE_LAB", "DEMOTION_ELIGIBLE", "INDEPENDENT_DETERIORATION_CONFIRMED"
             )
