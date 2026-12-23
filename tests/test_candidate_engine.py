@@ -18,7 +18,7 @@ def fixtures():
         "mode": "DEMO", "account_id": 99,
         "prices": [{
             "symbol": "EURUSD", "status": "available",
-            "bid": 1.1119, "ask": 1.1120, "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000,
+            "bid": 1.1119, "ask": 1.1120, "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000, "bid_received_at": 1000, "ask_received_at": 1000,
         }],
     }
     contract = {
@@ -136,6 +136,8 @@ def test_candidate_engine_rejects_stale_timeframe_features():
     quote["prices"][0]["event_timestamp"] = 2_800_000
     quote["prices"][0]["bid_timestamp"] = 2_800_000
     quote["prices"][0]["ask_timestamp"] = 2_800_000
+    quote["prices"][0]["bid_received_at"] = 2800
+    quote["prices"][0]["ask_received_at"] = 2800
     with pytest.raises(CandidateError, match="M15 completed candle data is stale") as exc_info:
         build_demo_candidate(
             symbol="EURUSD", features_by_timeframe=features,
@@ -182,7 +184,7 @@ def test_candidate_engine_rounds_jpy_protection_to_broker_tick():
 
 def test_candidate_engine_rejects_one_stale_side_even_when_other_side_is_fresh():
     features, quote, contract, conversion, account = fixtures()
-    quote["prices"][0]["bid_timestamp"] = 900_000
+    quote["prices"][0]["bid_received_at"] = 900
     with pytest.raises(CandidateError, match="bid or ask quote is stale"):
         build_demo_candidate(
             symbol="EURUSD", features_by_timeframe=features,
@@ -330,3 +332,20 @@ def test_research_only_candidate_bypasses_daily_risk_sizing_and_conversion_requi
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
     assert "volume_protocol_units" not in result
+
+
+def test_candidate_engine_uses_local_receive_time_when_broker_last_update_is_old():
+    features, quote, contract, conversion, account = fixtures()
+    # cTrader's event timestamp can legitimately be old during a quiet market;
+    # a newly received subscribed snapshot is still current market data.
+    quote["prices"][0]["bid_timestamp"] = 100_000
+    quote["prices"][0]["ask_timestamp"] = 100_000
+    result = build_demo_candidate(
+        symbol="EURUSD", features_by_timeframe=features,
+        quote_snapshot=quote, contract_response=contract,
+        conversion_snapshot=conversion, account_state=account,
+        now_timestamp=1000,
+    )
+    assert result["candidate"] is True
+    assert result["quote_age_seconds"] == 0
+    assert result["orders_submitted"] is False
