@@ -113,6 +113,7 @@ def collect_empirical_spread_costs(
                 f"insufficient_paired_historical_quotes_for_cost_estimate:"
                 f"{raw_sample_count}/{minimum_paired_quotes};"
                 f"sample_count_type={type(raw_sample_count).__name__};"
+                f"zero_spread_quotes={distribution.get('zero_spread_count', 0)};"
                 f"bids={result.get('bid_count')};asks={result.get('ask_count')};"
                 f"pages={result.get('page_count')}"
             )
@@ -154,6 +155,7 @@ def collect_empirical_spread_costs(
             "spread_cost_pips_p90": float(p90),
             "spread_cost_pips_p95": overall.get("p95"),
             "paired_quote_count": sample_count,
+            "zero_spread_quote_count": distribution.get("zero_spread_count", 0),
             "bid_count": result.get("bid_count"),
             "ask_count": result.get("ask_count"),
             "page_count": result.get("page_count"),
