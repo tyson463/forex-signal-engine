@@ -71,6 +71,8 @@ def test_holdout_failure_is_limited_to_exact_specialist_cell():
     )
     assert result["validation_results"][0]["status"] == "FAILED_VALIDATION_FOR_THIS_CELL"
     assert result["validation_results"][0]["execution_enabled"] is False
+    assert result["validated_specialist_cells"] == []
+    assert len(result["failed_validation_cells"]) == 1
     assert result["policy"] == "holdout_only; failed_cells_do_not_disable_strategy_elsewhere"
 
 
@@ -106,6 +108,7 @@ def test_holdout_thresholds_are_independent_of_training_discovery_thresholds():
     )
     assert result["training_candidate_count"] == 1
     assert result["validation_results"][0]["status"] == "VALIDATED_FOR_THIS_CELL"
+    assert len(result["validated_specialist_cells"]) == 1
 
 
 def test_strategy_versions_are_compared_without_overwriting_the_original():
@@ -122,3 +125,16 @@ def test_strategy_versions_are_compared_without_overwriting_the_original():
     assert result["candidate_cells"][0]["strategy"] == "trend-family"
     assert result["candidate_cells"][0]["strategy_version"] == "v2-experimental"
     assert {row["strategy_version"] for row in result["strategy_cell_results"]} == {"v1", "v2-experimental"}
+
+
+def test_candidate_without_holdout_data_is_unverified_not_selected():
+    training = [
+        sample("trend", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+               0.8, f"train-{i}") for i in range(40)
+    ]
+    result = validate_specialist_assignments(
+        training, [], min_trades=30, min_independent_clusters=30
+    )
+    assert result["unseen_candidate_cells"] == 1
+    assert len(result["unverified_candidate_cells"]) == 1
+    assert result["validated_specialist_cells"] == []
