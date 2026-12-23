@@ -8,7 +8,7 @@ from __future__ import annotations
 from math import isfinite
 
 
-VERSION = "candidate-generator-0.3-multi-edge"
+VERSION = "candidate-generator-0.4-expanded-lab"
 MIN_HISTORY = 60
 MAX_SPREAD_TO_ATR = 0.20
 STOP_ATR = 1.5
@@ -311,6 +311,41 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
             hypotheses.append(("range_reversion", "BUY"))
         if range_width_atr <= 8.0 and rsi >= 70 and close >= range_high - 0.20 * atr:
             hypotheses.append(("range_reversion", "SELL"))
+
+        # ATR-extension snapback: large displacement from causal EMA20 followed by
+        # a close back toward the mean. A separate lab family from RSI/range-edge reversion.
+        ema_extension_atr = (close - ema20) / atr
+        previous_close = history[-2]["close"]
+        if (ema_extension_atr <= -1.8 and close > signal_bar["open"]
+                and close > previous_close and close_location >= 0.55):
+            hypotheses.append(("atr_extension_snapback", "BUY"))
+        if (ema_extension_atr >= 1.8 and close < signal_bar["open"]
+                and close < previous_close and close_location <= 0.45):
+            hypotheses.append(("atr_extension_snapback", "SELL"))
+
+        # Session opening-range breakout: full completed London/NY range required;
+        # only the first close through a boundary in the next four hours qualifies.
+        from datetime import datetime, timezone
+        signal_dt = datetime.fromtimestamp(int(signal_bar["timestamp"]), tz=timezone.utc)
+        day_start = int(signal_dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        previous_close = history[-2]["close"]
+        for session_name, start_hour, end_hour in (("LONDON", 7, 10), ("NEW_YORK", 13, 16)):
+            range_start = day_start + start_hour * 3600
+            range_end = day_start + end_hour * 3600
+            expected_bars = (end_hour - start_hour) * 3600 // timeframe_seconds
+            session_bars = [row for row in history if range_start <= int(row["timestamp"]) < range_end]
+            if (len(session_bars) != expected_bars
+                    or int(session_bars[-1]["timestamp"]) + timeframe_seconds != range_end
+                    or not (range_end <= int(signal_bar["timestamp"]) < range_end + 4 * 3600)):
+                continue
+            opening_high = max(row["high"] for row in session_bars)
+            opening_low = min(row["low"] for row in session_bars)
+            if (close > opening_high + 0.05 * atr and previous_close <= opening_high
+                    and close > signal_bar["open"] and close_location >= 0.70):
+                hypotheses.append((f"session_opening_range_breakout_{session_name.lower()}", "BUY"))
+            if (close < opening_low - 0.05 * atr and previous_close >= opening_low
+                    and close < signal_bar["open"] and close_location <= 0.30):
+                hypotheses.append((f"session_opening_range_breakout_{session_name.lower()}", "SELL"))
 
         entry = entry_bar["open"]
         for strategy, direction in hypotheses:
