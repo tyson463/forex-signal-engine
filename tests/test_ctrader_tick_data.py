@@ -188,3 +188,46 @@ def test_tick_decoder_keeps_newest_tick_when_timestamps_share_a_millisecond():
         {"timestamp_ms": 1_800_000_000_100, "price": 1.1},
         {"timestamp_ms": 1_800_000_000_200, "price": 1.1002},
     ]
+
+
+
+def test_historical_cost_percentiles_exclude_zero_width_quotes():
+    from ctrader_tick_data import summarize_bid_ask_tick_maps
+
+    result = summarize_bid_ask_tick_maps(
+        {1000: 1.1000, 2000: 1.1000, 3000: 1.1000, 4000: 1.1000},
+        {1000: 1.1000, 2000: 1.1000, 3000: 1.1001, 4000: 1.1002},
+        pip_size=0.0001,
+        max_quote_age_ms=1000,
+    )
+    assert result["zero_spread_count"] == 2
+    assert result["overall"]["sample_count"] == 2
+    assert result["overall"]["p90"] == pytest.approx(2.0)
+    assert result["method"] == "nearest_rank_empirical_positive_spreads"
+
+
+def test_all_zero_width_quotes_do_not_become_a_zero_cost_estimate():
+    from ctrader_tick_data import summarize_bid_ask_tick_maps
+
+    result = summarize_bid_ask_tick_maps(
+        {1000: 1.1000, 2000: 1.1000},
+        {1000: 1.1000, 2000: 1.1000},
+        pip_size=0.0001,
+    )
+    assert result["zero_spread_count"] == 2
+    assert result["overall"]["sample_count"] == 0
+    assert result["overall"]["p90"] is None
+
+
+def test_materialized_spread_summary_also_excludes_zero_width_quotes():
+    from ctrader_tick_data import summarize_spread_distribution
+
+    result = summarize_spread_distribution([
+        {"timestamp_ms": 1000, "spread_pips": 0.0},
+        {"timestamp_ms": 2000, "spread_pips": 1.0},
+        {"timestamp_ms": 3000, "spread_pips": 0.0},
+        {"timestamp_ms": 4000, "spread_pips": 2.0},
+    ])
+    assert result["zero_spread_count"] == 2
+    assert result["overall"]["sample_count"] == 2
+    assert result["overall"]["p90"] == pytest.approx(2.0)
