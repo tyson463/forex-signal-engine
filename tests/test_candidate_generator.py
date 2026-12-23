@@ -164,6 +164,9 @@ def test_expanded_lab_hypotheses_are_explicit_and_research_only():
     assert VERSION == "candidate-generator-0.4-expanded-lab"
     source = inspect.getsource(generate_research_candidates)
     for strategy in (
+        '"satan_displacement_retest"',
+        '"satan_trend_acceleration"',
+        '"satan_failed_break_reclaim"',
         '"liquidity_sweep_reversal"',
         '"impulse_continuation"',
         '"inside_bar_breakout"',
@@ -255,3 +258,26 @@ def test_new_hypothesis_version_does_not_enable_execution():
     assert result["research_only"] is True
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
+
+
+def test_satan_lab_families_are_versioned_separately_and_never_executable():
+    from candidate_generator import VERSION
+    import inspect
+
+    source = inspect.getsource(generate_research_candidates)
+    for family in (
+        "satan_displacement_retest",
+        "satan_trend_acceleration",
+        "satan_failed_break_reclaim",
+    ):
+        assert f'"{family}"' in source
+    result = generate(candles())
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+    # Existing candidate identities remain on the original baseline version.
+    assert all(
+        item["strategy_version"] == VERSION
+        for item in result["candidates"]
+        if not item["strategy"].startswith("satan_")
+    )
