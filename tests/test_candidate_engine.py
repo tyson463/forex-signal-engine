@@ -5,8 +5,8 @@ from candidate_engine import CandidateError, build_demo_candidate
 
 def fixtures():
     features = {
-        "H4": {"ema50": 1.11, "ema200": 1.10, "last_timestamp": 100},
-        "H1": {"ema50": 1.11, "ema200": 1.10, "last_timestamp": 200},
+        "H4": {"ema50": 1.11, "ema200": 1.10, "last_timestamp": 85_500},
+        "H1": {"ema50": 1.11, "ema200": 1.10, "last_timestamp": 96_300},
         "M15": {
             "ema50": 1.11, "ema200": 1.10, "rsi14": 60,
             "atr14": 0.002, "last_close": 1.1120,
@@ -18,7 +18,7 @@ def fixtures():
         "mode": "DEMO", "account_id": 99,
         "prices": [{
             "symbol": "EURUSD", "status": "available",
-            "bid": 1.1119, "ask": 1.1120, "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000, "bid_received_at": 1000, "ask_received_at": 1000,
+            "bid": 1.1119, "ask": 1.1120, "event_timestamp": 1_000_000, "bid_timestamp": 1_000_000, "ask_timestamp": 1_000_000, "bid_received_at": 100_000, "ask_received_at": 100_000,
         }],
     }
     contract = {
@@ -52,7 +52,7 @@ def test_candidate_engine_builds_a_sized_demo_candidate_without_orders():
         symbol="EURUSD", features_by_timeframe=features,
         quote_snapshot=quote, contract_response=contract,
         conversion_snapshot=conversion, account_state=account,
-        now_timestamp=1000,
+        now_timestamp=100_000,
     )
     assert result["candidate"] is True
     assert result["signal"] == "BUY"
@@ -105,7 +105,7 @@ def test_candidate_engine_rejects_stale_quote_and_wrong_account():
             symbol="EURUSD", features_by_timeframe=features,
             quote_snapshot=quote, contract_response=contract,
             conversion_snapshot=conversion, account_state=account,
-            now_timestamp=1100,
+            now_timestamp=100_100,
         )
     features, quote, contract, conversion, account = fixtures()
     quote["account_id"] = 100
@@ -136,16 +136,16 @@ def test_candidate_engine_rejects_stale_timeframe_features():
     quote["prices"][0]["event_timestamp"] = 2_800_000
     quote["prices"][0]["bid_timestamp"] = 2_800_000
     quote["prices"][0]["ask_timestamp"] = 2_800_000
-    quote["prices"][0]["bid_received_at"] = 2800
-    quote["prices"][0]["ask_received_at"] = 2800
+    quote["prices"][0]["bid_received_at"] = 100_000
+    quote["prices"][0]["ask_received_at"] = 100_000
     with pytest.raises(CandidateError, match="M15 completed candle data is stale") as exc_info:
         build_demo_candidate(
             symbol="EURUSD", features_by_timeframe=features,
             quote_snapshot=quote, contract_response=contract,
             conversion_snapshot=conversion, account_state=account,
-            now_timestamp=2800,
+            now_timestamp=100_000,
         )
-    assert "age_seconds=2799.0" in str(exc_info.value)
+    assert "age_seconds=99099.0" in str(exc_info.value)
     assert "max_age_seconds=1800.0" in str(exc_info.value)
 
 
@@ -349,3 +349,32 @@ def test_candidate_engine_uses_local_receive_time_when_broker_last_update_is_old
     assert result["candidate"] is True
     assert result["quote_age_seconds"] == 0
     assert result["orders_submitted"] is False
+
+
+@pytest.mark.parametrize(
+    ("h1_close_age", "should_reject"),
+    [(7200.0, False), (7204.6, True)],
+)
+def test_h1_freshness_is_measured_from_completed_bar_close(h1_close_age, should_reject):
+    features, quote, contract, conversion, account = fixtures()
+    now = 100_000.0
+    # cTrader last_timestamp is the bar OPEN; H1 close is one hour later.
+    features["H1"]["last_timestamp"] = now - 3600 - h1_close_age
+
+    if should_reject:
+        with pytest.raises(CandidateError, match="H1 completed candle data is stale") as exc_info:
+            build_demo_candidate(
+                symbol="EURUSD", features_by_timeframe=features,
+                quote_snapshot=quote, contract_response=contract,
+                conversion_snapshot=conversion, account_state=account,
+                now_timestamp=now,
+            )
+        assert "age_seconds=7204.6" in str(exc_info.value)
+    else:
+        result = build_demo_candidate(
+            symbol="EURUSD", features_by_timeframe=features,
+            quote_snapshot=quote, contract_response=contract,
+            conversion_snapshot=conversion, account_state=account,
+            now_timestamp=now,
+        )
+        assert result["candidate"] is True
