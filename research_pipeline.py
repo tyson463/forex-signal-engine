@@ -12,7 +12,8 @@ from research_model import evaluate_supervised_walk_forward
 
 
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
-                            max_holding_bars=16, spreads_pips_by_utc_hour=None):
+                            max_holding_bars=16, spreads_pips_by_utc_hour=None,
+                            checkpoint=None):
     """Simulate candidates only inside complete contiguous candle segments.
 
     Candidates without their full maximum holding window are excluded rather
@@ -29,11 +30,16 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             or max_holding_bars < 1):
         raise ValueError("max_holding_bars must be a positive integer")
 
+    def check(stage):
+        if checkpoint is not None:
+            checkpoint(stage)
+
     all_trades = []
     symbol_reports = {}
     totals = {"segments_seen": 0, "segments_used": 0, "candidates": 0,
               "simulated": 0, "incomplete_horizon_skipped": 0}
     for symbol, item in sorted(history_result["history"].items()):
+        check("before_symbol")
         if not isinstance(item, dict):
             continue
         period = item.get("timeframe")
@@ -51,6 +57,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         symbol_trades = []
         walk_forward_segments = []
         for segment_number, candles in enumerate(segments):
+            check("before_segment")
             totals["segments_seen"] += 1
             if not isinstance(candles, list) or len(candles) < 62:
                 continue
@@ -66,6 +73,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             totals["candidates"] += generated["candidate_count"]
             segment_trades = []
             for candidate in generated["candidates"]:
+                check("before_candidate_simulation")
                 if candidate["entry_index"] + max_holding_bars > len(candles):
                     totals["incomplete_horizon_skipped"] += 1
                     continue
@@ -118,6 +126,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             # Each contiguous segment is validated independently. Local candle
             # indices never leak across real market gaps or weekend boundaries.
             if len(candles) >= 200:
+                check("before_segment_walk_forward")
                 train_bars = max(120, int(len(candles) * 0.50))
                 validation_bars = max(60, int(len(candles) * 0.20))
                 embargo_bars = max_holding_bars
@@ -149,6 +158,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                     ),
                     "research_only": True, "orders_submitted": False,
                 })
+                check("after_segment_walk_forward")
             else:
                 walk_forward_segments.append({
                     "segment_number": segment_number,
@@ -165,6 +175,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             "research_only": True, "orders_submitted": False,
         }
 
+    check("before_global_validation")
     all_trades = assign_overlapping_market_groups(all_trades)
     maximum_period_seconds = max(
         (PERIOD_SECONDS.get(item.get("timeframe"), 0)
@@ -182,6 +193,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     )
     supervised_dataset = build_context_supervised_dataset(supervised_trades)
     supervised_rows = supervised_dataset["rows"]
+    check("before_supervised_model_evaluation")
     supervised_model_evaluation = evaluate_supervised_walk_forward(
         supervised_rows,
         folds=3,
@@ -193,6 +205,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     label_counts = {"positive": 0, "negative": 0}
     direction_counts = {}
     strategy_regime_counts = {}
+    check("before_supervised_dataset_summary")
     for sample in supervised_rows:
         label = "positive" if sample["target"] == 1 else "negative"
         label_counts[label] += 1

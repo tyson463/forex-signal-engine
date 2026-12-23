@@ -152,3 +152,122 @@ def test_research_sample_inspection_is_authorized_and_paginated(monkeypatch):
     assert result["orders_submitted"] is False
     assert calls[-1][1] == ("job-123", 1, 1)
 
+
+
+
+def test_research_runtime_control_reports_off_when_enabled(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    authorized = []
+
+    class Result:
+        def fetchone(self):
+            from datetime import datetime, timezone
+            return (True, datetime(2026, 12, 23, tzinfo=timezone.utc), "api")
+
+    class Connection:
+        def execute(self, query, params=None):
+            assert "research_runtime_control" in query
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: authorized.append(key))
+    result = app_module.get_research_control(x_start_key="valid")
+
+    assert authorized == ["valid"]
+    assert result["enabled"] is True
+    assert result["switch"] == "OFF"
+    assert result["research_only"] is True
+    assert result["orders_submitted"] is False
+
+
+def test_research_runtime_control_can_be_paused_without_deploy(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    calls = []
+    class Result:
+        def fetchone(self):
+            from datetime import datetime, timezone
+            return (False, datetime(2026, 12, 23, tzinfo=timezone.utc), "api")
+
+    class Connection:
+        def execute(self, query, params=None):
+            calls.append((query, params))
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    result = app_module.set_research_control(enabled=False, x_start_key="valid")
+
+    assert result["enabled"] is False
+    assert result["switch"] == "ON"
+    assert result["active_jobs_pause_at_safe_checkpoint"] is True
+    assert calls[0][1] == (False,)
+
+
+def test_research_runtime_switch_is_read_from_database(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    class Result:
+        def fetchone(self):
+            return (False,)
+
+    class Connection:
+        def execute(self, query, params=None):
+            assert "research_runtime_control" in query
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    assert app_module._research_runs_enabled() is False
+    assert app_module._research_runs_paused() is True
+
+
+def test_research_pause_raises_cooperative_checkpoint(monkeypatch):
+    import app as app_module
+
+    monkeypatch.setattr(app_module, "_research_runs_enabled", lambda: False)
+    try:
+        app_module._assert_research_enabled("job-1", "test_checkpoint")
+    except app_module.ResearchPaused:
+        pass
+    else:
+        raise AssertionError("a paused research run must stop at its next checkpoint")
+
+
+def test_research_queue_claim_is_guarded_by_runtime_switch(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    captured = []
+    class Result:
+        def fetchone(self):
+            return None
+
+    class Connection:
+        def execute(self, query, params=None):
+            captured.append(query)
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    assert app_module._claim_next_research_job() is None
+    assert "research_runtime_control" in captured[0]
+    assert "control.enabled=TRUE" in captured[0]

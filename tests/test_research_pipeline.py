@@ -275,3 +275,42 @@ def test_supervised_model_uses_two_holding_windows_per_market_block(monkeypatch)
     assert captured["block_seconds"] == 16 * 15 * 60 * 2
     assert result["supervised_dataset_summary"]["independence_block_seconds"] == 16 * 15 * 60 * 2
     assert result["orders_submitted"] is False
+
+
+
+def test_runtime_pause_checkpoint_interrupts_active_candidate_loop(monkeypatch):
+    import pytest
+    import research_pipeline
+
+    calls = []
+    def checkpoint(stage):
+        calls.append(stage)
+        if stage == "before_candidate_simulation":
+            raise RuntimeError("paused-at-safe-checkpoint")
+
+    candles = [
+        {"timestamp": 60 * i, "open": 1.1, "high": 1.101,
+         "low": 1.099, "close": 1.1, "complete": True}
+        for i in range(70)
+    ]
+    monkeypatch.setattr(
+        research_pipeline, "generate_research_candidates",
+        lambda *args, **kwargs: {
+            "candidate_count": 1,
+            "candidates": [{
+                "strategy": "test", "regime": "TREND", "direction": "BUY",
+                "entry_index": 50, "entry_bar_index": 50,
+                "entry_price": 1.1, "stop_price": 1.09,
+                "target_price": 1.12, "max_holding_bars": 16,
+                "costs_pips": 1.0, "entry_timestamp": 3000,
+                "signal_timestamp": 2940, "strategy_version": "test-1",
+            }],
+        },
+    )
+    with pytest.raises(RuntimeError, match="paused-at-safe-checkpoint"):
+        run_research_tournament(
+            {"history": {"EURUSD": {"timeframe": "M1", "segments": [candles]}}},
+            pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 1.0},
+            checkpoint=checkpoint,
+        )
+    assert "before_candidate_simulation" in calls

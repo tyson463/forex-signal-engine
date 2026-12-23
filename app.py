@@ -140,10 +140,13 @@ MARKET_DATA_RESEARCH_WAIT_SECONDS = 20 * 60
 
 def _acquire_market_data_lease(
     owner_id: str, *, wait_seconds: float = 0, yield_to_research: bool = False,
+    abort_if=None,
 ) -> bool:
-    """Atomically acquire the shared lease; M1 yields to queued or live research."""
+    """Atomically acquire the shared lease; optional abort callback supports runtime pause."""
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
     while True:
+        if abort_if is not None and abort_if():
+            raise ResearchPaused("research_runtime_paused_while_waiting_for_market_data")
         with _connect() as conn:
             if yield_to_research:
                 # Check queue priority in the same SQL statement as lease
@@ -332,6 +335,19 @@ def _init_schema() -> None:
                 error_code TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0
             )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_runtime_control (
+                id SMALLINT PRIMARY KEY CHECK (id = 1),
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_by TEXT NOT NULL DEFAULT 'system'
+            )
+        """)
+        conn.execute("""
+            INSERT INTO research_runtime_control (id, enabled, updated_by)
+            VALUES (1, TRUE, 'migration_default')
+            ON CONFLICT (id) DO NOTHING
         """)
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0")
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS market_data_released_at TIMESTAMPTZ")
@@ -1609,24 +1625,43 @@ def _recover_research_queue_jobs() -> None:
         """)
 
 
+class ResearchPaused(Exception):
+    """Raised at a safe checkpoint when the runtime research switch is ON."""
+
+
+def _research_runs_enabled() -> bool:
+    """Read the durable runtime switch; no deployment or process restart required."""
+    try:
+        with _connect() as conn:
+            row = conn.execute("SELECT enabled FROM research_runtime_control WHERE id=1").fetchone()
+        return bool(row and row[0])
+    except Exception:
+        logger.exception("RESEARCH_CONTROL stage=read_failed; failing closed")
+        return False
+
+
+def _assert_research_enabled(job_id: str, stage: str) -> None:
+    if not _research_runs_enabled():
+        logger.info("RESEARCH_JOB stage=paused job_id=%s checkpoint=%s", job_id, stage)
+        raise ResearchPaused("research_runtime_paused")
+
+
 def _research_runs_paused() -> bool:
-    """Deployment hold: allow active research to finish, but start no new runs."""
-    return os.getenv("PAUSE_NEW_RESEARCH_RUNS", "false").strip().lower() in {"1", "true", "yes", "on"}
+    """Compatibility helper: true only when the runtime switch is ON."""
+    return not _research_runs_enabled()
 
 
 def _claim_next_research_job():
-    """Atomically claim one queued job across all Render instances."""
-    if _research_runs_paused():
-        logger.info("RESEARCH_QUEUE stage=claim_skipped reason=deployment_pause")
-        return None
+    """Atomically claim one queued job only while the runtime switch is OFF."""
     with _connect() as conn:
         return conn.execute("""
             WITH next_job AS (
-                SELECT job_id FROM research_tournament_jobs
-                WHERE status='queued'
-                ORDER BY created_at, job_id
-                FOR UPDATE SKIP LOCKED
-                LIMIT 1
+                SELECT job.job_id FROM research_tournament_jobs AS job
+                WHERE job.status='queued'
+                  AND EXISTS (SELECT 1 FROM research_runtime_control AS control
+                              WHERE control.id=1 AND control.enabled=TRUE)
+                ORDER BY job.created_at, job.job_id
+                FOR UPDATE SKIP LOCKED LIMIT 1
             )
             UPDATE research_tournament_jobs AS job
             SET status='starting', attempts=attempts+1, market_data_released_at=NULL, updated_at=NOW()
@@ -1707,7 +1742,11 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             target=heartbeat, name=f"research-heartbeat-{job_id[:8]}", daemon=True,
         )
         heartbeat_thread.start()
-        if not _acquire_market_data_lease(market_data_lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS):
+        _assert_research_enabled(job_id, "before_market_data_lease")
+        if not _acquire_market_data_lease(
+            market_data_lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            abort_if=lambda: not _research_runs_enabled(),
+        ):
             raise RuntimeError("research_market_data_lock_wait_timeout")
         market_data_lease_thread = threading.Thread(
             target=_market_data_lease_heartbeat,
@@ -1729,6 +1768,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             """).fetchone()
         if not row:
             raise RuntimeError("ctrader_credentials_missing")
+        _assert_research_enabled(job_id, "credentials_loaded")
         access_enc, refresh_enc, expires_at = row
         cipher = _cipher()
         access_token = cipher.decrypt(access_enc.encode("ascii")).decode("utf-8")
@@ -1767,6 +1807,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             raise RuntimeError("exactly_one_classified_demo_account_required")
         account_id = int(demo_accounts[0]["ctidTraderAccountId"])
         _assert_market_data_lease(market_data_lease_lost, "research")
+        _assert_research_enabled(job_id, "before_historical_collection")
         progress("historical_candle_collection_start")
         history = fetch_demo_research_history(
             client_id=client_id, client_secret=client_secret,
@@ -1776,6 +1817,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             authorized_accounts=accounts,
         )
         _assert_market_data_lease(market_data_lease_lost, "research")
+        _assert_research_enabled(job_id, "after_historical_collection")
         progress("historical_candle_collection_complete")
         pip_sizes = {
             symbol: (0.01 if symbol.endswith("JPY") else 0.0001)
@@ -1789,6 +1831,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             minimum_paired_quotes=500,
         )
         _assert_market_data_lease(market_data_lease_lost, "research")
+        _assert_research_enabled(job_id, "after_spread_collection")
         progress("historical_spread_collection_complete")
         spreads_pips = spread_costs["spreads_pips"]
         usable_history = {
@@ -1816,12 +1859,15 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 (job_id,),
             )
         logger.info("RESEARCH_JOB stage=market_data_released job_id=%s", job_id)
+        _assert_research_enabled(job_id, "before_simulation")
         progress("strategy_tournament_start")
         tournament = run_research_tournament(
             {"history": usable_history},
             pip_sizes=pip_sizes, spreads_pips=spreads_pips,
             spreads_pips_by_utc_hour=spread_costs["spreads_pips_by_utc_hour"],
+            checkpoint=lambda stage: _assert_research_enabled(job_id, stage),
         )
+        _assert_research_enabled(job_id, "after_simulation")
         progress("strategy_tournament_complete")
         coverage = {
             symbol: {
@@ -1869,6 +1915,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         # before serializing/persisting to keep peak RSS below the service limit.
         del tournament, history, usable_history, spread_costs, pip_sizes, spreads_pips
         gc.collect()
+        _assert_research_enabled(job_id, "before_persisting_results")
         progress("persisting_research_results")
         with _connect() as conn:
             conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
@@ -1879,6 +1926,18 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 SET status='completed', result_json=%s::jsonb, error_code=NULL, updated_at=NOW()
                 WHERE job_id=%s
             """, (json.dumps(summary, allow_nan=False), job_id))
+    except ResearchPaused:
+        # Pausing is not a failed attempt: retain the same durable job for resume.
+        try:
+            with _connect() as conn:
+                conn.execute("""
+                    UPDATE research_tournament_jobs
+                    SET status='queued', attempts=GREATEST(attempts-1, 0),
+                        market_data_released_at=NULL, error_code='research_paused', updated_at=NOW()
+                    WHERE job_id=%s AND status IN ('starting','running')
+                """, (job_id,))
+        except Exception:
+            logger.exception("Could not requeue paused research job; job_id=%s", job_id)
     except Exception as exc:
         logger.exception("Research tournament job failed; job_id=%s", job_id)
         error_code = type(exc).__name__[:80]
@@ -1905,6 +1964,41 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 logger.exception("Could not release research market-data lease; job_id=%s", job_id)
 
 
+@app.get("/research/control")
+def get_research_control(x_start_key: str | None = Header(default=None)):
+    """Read the live research switch. OFF=enabled; ON=paused."""
+    _require_start_key(x_start_key)
+    with _connect() as conn:
+        row = conn.execute("SELECT enabled, updated_at, updated_by FROM research_runtime_control WHERE id=1").fetchone()
+    if not row:
+        raise HTTPException(status_code=503, detail="Research control state is not initialized.")
+    return {"enabled": bool(row[0]), "switch": "OFF" if row[0] else "ON",
+            "updated_at": row[1].isoformat(), "updated_by": row[2],
+            "research_only": True, "execution_enabled": False, "orders_submitted": False}
+
+
+@app.put("/research/control")
+def set_research_control(
+    enabled: bool = Query(..., description="true=OFF/resume research; false=ON/pause research"),
+    x_start_key: str | None = Header(default=None),
+):
+    """Change the research switch immediately, without a Render deployment."""
+    _require_start_key(x_start_key)
+    with _connect() as conn:
+        row = conn.execute("""
+            INSERT INTO research_runtime_control (id, enabled, updated_by)
+            VALUES (1, %s, 'api')
+            ON CONFLICT (id) DO UPDATE
+            SET enabled=EXCLUDED.enabled, updated_at=NOW(), updated_by='api'
+            RETURNING enabled, updated_at, updated_by
+        """, (enabled,)).fetchone()
+    logger.warning("RESEARCH_CONTROL stage=updated enabled=%s", bool(row[0]))
+    return {"enabled": bool(row[0]), "switch": "OFF" if row[0] else "ON",
+            "updated_at": row[1].isoformat(), "updated_by": row[2],
+            "active_jobs_pause_at_safe_checkpoint": not bool(row[0]),
+            "research_only": True, "execution_enabled": False, "orders_submitted": False}
+
+
 @app.post("/research/tournament", status_code=202)
 def start_research_tournament(
     timeframe: str = Query(default="M15", pattern="^(M15|H1)$"),
@@ -1914,7 +2008,7 @@ def start_research_tournament(
     """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
     _require_start_key(x_start_key)
     if _research_runs_paused():
-        raise HTTPException(status_code=423, detail="New research runs are paused for deployment. Existing runs are allowed to finish.")
+        raise HTTPException(status_code=423, detail="Research is paused by the runtime switch. Turn the switch OFF to resume.")
     if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
             or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
         raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
