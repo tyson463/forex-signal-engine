@@ -9,6 +9,22 @@ from research_tournament import (evaluate_directional_tournament, evaluate_tourn
                                   evaluate_walk_forward, simulate_candidate)
 from research_dataset import (assign_overlapping_market_groups, assign_time_block_market_groups, build_context_supervised_dataset)
 from research_model import evaluate_supervised_walk_forward
+from specialist_strategy_discovery import (discover_specialists, validate_specialist_assignments)
+
+
+def _utc_session(timestamp):
+    """Stable UTC session buckets, not DST-aware local sessions."""
+    from datetime import datetime, timezone
+    hour = datetime.fromtimestamp(int(timestamp), tz=timezone.utc).hour
+    if hour < 7:
+        return "ASIA_UTC"
+    if hour < 12:
+        return "LONDON_UTC"
+    if hour < 16:
+        return "LONDON_NY_OVERLAP_UTC"
+    if hour < 21:
+        return "NEW_YORK_UTC"
+    return "ROLLOVER_UTC"
 
 
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
@@ -35,6 +51,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             checkpoint(stage)
 
     all_trades = []
+    segment_lengths = {}
     symbol_reports = {}
     totals = {"segments_seen": 0, "segments_used": 0, "candidates": 0,
               "simulated": 0, "incomplete_horizon_skipped": 0}
@@ -62,6 +79,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             if not isinstance(candles, list) or len(candles) < 62:
                 continue
             totals["segments_used"] += 1
+            segment_lengths[(symbol, segment_number)] = len(candles)
             generated = generate_research_candidates(
                 candles, symbol=symbol,
                 timeframe_seconds=PERIOD_SECONDS[period],
@@ -77,45 +95,62 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                 if candidate["entry_index"] + max_holding_bars > len(candles):
                     totals["incomplete_horizon_skipped"] += 1
                     continue
-                trade = simulate_candidate(
-                    candidate, candles, pip_size=pip_sizes[symbol],
-                    costs_pips=candidate["costs_pips"],
-                )
-                if trade is None:
-                    continue
-                entry_ts = int(candidate["entry_timestamp"])
-                exit_ts = int(candles[trade["exit_index"]]["timestamp"]) + PERIOD_SECONDS[period]
-                spread_cost = float(candidate["costs_pips"])
-                trade["stress_net_pips_1_5x_spread"] = round(
-                    float(trade["gross_pips"]) - 1.5 * spread_cost, 6)
-                trade["stress_net_pips_2x_spread"] = round(
-                    float(trade["gross_pips"]) - 2.0 * spread_cost, 6)
-                risk_pips = float(trade["risk_pips"])
-                trade["stress_net_r_1_5x_spread"] = round(
-                    trade["stress_net_pips_1_5x_spread"] / risk_pips, 8)
-                trade["stress_net_r_2x_spread"] = round(
-                    trade["stress_net_pips_2x_spread"] / risk_pips, 8)
-                trade["cost_model"] = "per_trade_spread_only_proxy"
-                trade.update({
-                    "symbol": symbol, "timeframe": period,
-                    "strategy": candidate["strategy"],
-                    "regime": candidate["regime"],
-                    "direction": candidate["direction"],
-                    "market_context": candidate.get("market_context"),
-                    "strategy_version": candidate["strategy_version"],
-                    "signal_timestamp": int(candidate["signal_timestamp"]),
-                    "entry_timestamp": entry_ts, "exit_timestamp": exit_ts,
-                    "segment_number": segment_number,
-                    "label_end_index": trade["exit_index"],
-                    # Reassigned below using actual overlapping label intervals;
-                    # fixed clock buckets can split correlated trades at boundaries.
-                    "independence_group": f"PENDING_OVERLAP_CLUSTER|{entry_ts}",
-                    "research_only": True, "orders_submitted": False,
-                })
-                symbol_trades.append(trade)
-                segment_trades.append(trade)
-                all_trades.append(trade)
-                totals["simulated"] += 1
+                # Compare alternative fixed-R exits on the same entry signal.
+                # All variants share the same event cluster so they cannot inflate
+                # independent evidence against one another.
+                entry = float(candidate["entry_price"])
+                stop = float(candidate["stop_price"])
+                risk_distance = abs(entry - stop)
+                for exit_profile, target_r in (
+                    ("fixed_1r", 1.0),
+                    ("fixed_1_5r", 1.5),
+                    ("fixed_2r", 2.0),
+                ):
+                    profile_candidate = dict(candidate)
+                    profile_candidate["target_price"] = (
+                        entry + risk_distance * target_r
+                        if candidate["direction"] == "BUY"
+                        else entry - risk_distance * target_r
+                    )
+                    trade = simulate_candidate(
+                        profile_candidate, candles, pip_size=pip_sizes[symbol],
+                        costs_pips=candidate["costs_pips"],
+                    )
+                    if trade is None:
+                        continue
+                    entry_ts = int(candidate["entry_timestamp"])
+                    exit_ts = int(candles[trade["exit_index"]]["timestamp"]) + PERIOD_SECONDS[period]
+                    spread_cost = float(candidate["costs_pips"])
+                    trade["stress_net_pips_1_5x_spread"] = round(
+                        float(trade["gross_pips"]) - 1.5 * spread_cost, 6)
+                    trade["stress_net_pips_2x_spread"] = round(
+                        float(trade["gross_pips"]) - 2.0 * spread_cost, 6)
+                    risk_pips = float(trade["risk_pips"])
+                    trade["stress_net_r_1_5x_spread"] = round(
+                        trade["stress_net_pips_1_5x_spread"] / risk_pips, 8)
+                    trade["stress_net_r_2x_spread"] = round(
+                        trade["stress_net_pips_2x_spread"] / risk_pips, 8)
+                    trade["cost_model"] = "per_trade_spread_only_proxy"
+                    trade.update({
+                        "symbol": symbol, "timeframe": period,
+                        "strategy": candidate["strategy"],
+                        "regime": candidate["regime"],
+                        "direction": candidate["direction"],
+                        "market_context": candidate.get("market_context"),
+                        "strategy_version": candidate["strategy_version"],
+                        "signal_timestamp": int(candidate["signal_timestamp"]),
+                        "entry_timestamp": entry_ts, "exit_timestamp": exit_ts,
+                        "segment_number": segment_number,
+                        "session": _utc_session(entry_ts),
+                        "exit_profile": exit_profile,
+                        "label_end_index": trade["exit_index"],
+                        "independence_group": f"PENDING_OVERLAP_CLUSTER|{entry_ts}",
+                        "research_only": True, "orders_submitted": False,
+                    })
+                    symbol_trades.append(trade)
+                    segment_trades.append(trade)
+                    all_trades.append(trade)
+                    totals["simulated"] += 1
 
             # Cluster overlapping outcome intervals before per-segment walk-forward
             # fitting. Otherwise repeated signals on the same market move can be
@@ -192,6 +227,41 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         all_trades, block_seconds=supervised_block_seconds,
     )
     supervised_dataset = build_context_supervised_dataset(supervised_trades)
+
+    # Fit on the first 70% of each contiguous segment; score only the untouched
+    # final 30%. Training labels must finish before the split; holdout labels
+    # must start and finish within the holdout. Gaps never join segments.
+    specialist_training = []
+    specialist_validation = []
+    for trade in all_trades:
+        segment_key = (trade["symbol"], trade["segment_number"])
+        segment_length = segment_lengths.get(segment_key)
+        if not segment_length:
+            continue
+        split = int(segment_length * 0.70)
+        if trade["label_end_index"] < split:
+            specialist_training.append(trade)
+        elif trade["entry_index"] >= split and trade["label_end_index"] < segment_length:
+            specialist_validation.append(trade)
+    # Purge any holdout observation sharing a market-event cluster with training.
+    training_cluster_ids = {
+        trade.get("independence_group") for trade in specialist_training
+        if trade.get("independence_group")
+    }
+    specialist_validation = [
+        trade for trade in specialist_validation
+        if trade.get("independence_group") not in training_cluster_ids
+    ]
+    specialist_discovery = discover_specialists(
+        specialist_training, min_trades=48, min_independent_clusters=30,
+        min_edge_r=0.0, value_key="net_r", alpha=0.01,
+    )
+    specialist_validation_report = validate_specialist_assignments(
+        specialist_training, specialist_validation,
+        min_trades=48, min_independent_clusters=30,
+        validation_min_trades=24, validation_min_independent_clusters=15,
+        min_edge_r=0.0, value_key="net_r", alpha=0.01,
+    )
     supervised_rows = supervised_dataset["rows"]
     check("before_supervised_model_evaluation")
     supervised_model_evaluation = evaluate_supervised_walk_forward(
@@ -239,6 +309,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "symbols": symbol_reports, "trade_count": len(all_trades),
         "trades": all_trades, "tournament": evaluate_tournament(all_trades),
         "directional_tournament": evaluate_directional_tournament(all_trades),
+        "specialist_discovery": specialist_discovery,
+        "specialist_validation": specialist_validation_report,
         "cost_sensitivity": {
             "baseline": evaluate_tournament(all_trades),
             "spread_1_5x": evaluate_tournament(all_trades, value_key="stress_net_pips_1_5x_spread"),
