@@ -64,6 +64,8 @@ def test_rolling_oos_purges_horizon_crossers_and_shared_groups():
                                 min_train_groups=2, min_validation_samples=2,
                                 min_validation_groups=2)
     assert report["fold_count"] >= 2
+    # Empty cells stay visible in every fold, not silently dropped.
+    assert all(len(f["out_of_sample_rankings"]) == 2 * 16 for f in report["folds"])
     assert all(f["purged_shared_group_count"] >= 0 for f in report["folds"])
     assert all(f["research_only"] and not f["orders_submitted"] for f in report["folds"])
 
