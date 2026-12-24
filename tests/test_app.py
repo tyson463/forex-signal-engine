@@ -371,6 +371,47 @@ def test_research_tournament_summary_fails_closed_on_missing_decision_reports():
 
 
 
+def test_start_research_tournament_resumes_budget_paused_job(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    statements = []
+    class Result:
+        def __init__(self, row): self.row = row
+        def fetchone(self): return self.row
+
+    class Connection:
+        def execute(self, query, params=None):
+            normalized = " ".join(query.split())
+            statements.append((normalized, params))
+            if "SELECT job_id,status,timeframe,pages FROM research_tournament_jobs" in normalized:
+                return Result(("paused-job-789", "paused", "M15", 8))
+            return Result(None)
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    monkeypatch.setattr(app_module, "_research_runs_paused", lambda: False)
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+
+    result = app_module.start_research_tournament(
+        timeframe="M15", pages=8, x_start_key="valid",
+    )
+
+    assert result["job_id"] == "paused-job-789"
+    assert result["status"] == "queued"
+    assert result["reused_existing_job"] is True
+    assert any(
+        "SET status='queued'" in query and params == ("paused-job-789",)
+        for query, params in statements
+    )
+    assert not any("INSERT INTO research_tournament_jobs" in query for query, _ in statements)
+
+
 def test_start_research_tournament_reuses_existing_active_job(monkeypatch):
     from contextlib import contextmanager
     import app as app_module
