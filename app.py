@@ -324,6 +324,26 @@ def _init_schema() -> None:
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS m1_scan_requests (
+                id BIGSERIAL PRIMARY KEY,
+                status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed')),
+                requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                started_at TIMESTAMPTZ,
+                completed_at TIMESTAMPTZ,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                result_json JSONB,
+                error_code TEXT
+            )
+        """)
+        conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS m1_scan_one_queued_request_idx
+            ON m1_scan_requests ((status)) WHERE status='queued'
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS m1_scan_requests_recovery_idx
+            ON m1_scan_requests (status, requested_at)
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS research_tournament_jobs (
                 job_id TEXT PRIMARY KEY,
                 status TEXT NOT NULL,
@@ -1043,6 +1063,24 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
     # Dispatch a daemon worker explicitly so a short-lived proxy/request cannot
     # interrupt broker I/O after the 202 acknowledgement. The worker's own
     # locks still serialize profit protection and the full M1 scan independently.
+    with _connect() as request_conn:
+        request_row = request_conn.execute("""
+            INSERT INTO m1_scan_requests (status)
+            VALUES ('queued')
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        """).fetchone()
+        if request_row:
+            request_id = int(request_row[0])
+            coalesced = False
+        else:
+            queued_row = request_conn.execute(
+                "SELECT id FROM m1_scan_requests WHERE status='queued' ORDER BY requested_at LIMIT 1"
+            ).fetchone()
+            if not queued_row:
+                raise HTTPException(status_code=503, detail="M1 scan queue could not accept the request.")
+            request_id = int(queued_row[0])
+            coalesced = True
     worker = threading.Thread(
         target=_run_m1_shadow_scan_background,
         args=(x_start_key,),
@@ -1053,10 +1091,11 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
         worker.start()
     except RuntimeError as exc:
         logger.exception("M1_WORKER_SCAN stage=thread_start_failed")
-        raise HTTPException(status_code=503, detail="M1 scan worker could not be started.") from exc
-    logger.info("M1_WORKER_SCAN stage=thread_dispatched")
+        raise HTTPException(status_code=503, detail="M1 scan worker could not be started; request remains queued.") from exc
+    logger.info("M1_WORKER_SCAN stage=thread_dispatched request_id=%s coalesced=%s", request_id, coalesced)
     return {
         "mode": "DEMO", "status": "M1_SCAN_ACCEPTED", "accepted": True,
+        "request_id": request_id, "coalesced": coalesced,
         "profit_manager_scheduled": True, "live_trading_enabled": False,
     }
 
