@@ -1103,48 +1103,56 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
 def _claim_m1_scan_request():
     """Claim one durable M1 request; recover only after its market-data lease expires."""
     with _connect() as conn:
+        conn.execute("""
+            UPDATE m1_scan_requests SET status='failed',
+                error_code='retry_budget_exhausted', completed_at=NOW()
+            WHERE status='queued' AND attempts >= 5
+        """)
+        stale = conn.execute("""
+            SELECT id FROM m1_scan_requests AS stale
+            WHERE stale.status='running'
+              AND stale.started_at < NOW() - INTERVAL '5 minutes'
+              AND NOT EXISTS (
+                  SELECT 1 FROM market_data_scan_leases
+                  WHERE lease_until > NOW()
+              )
+            ORDER BY stale.started_at, stale.id
+            FOR UPDATE SKIP LOCKED LIMIT 1
+        """).fetchone()
+        if stale:
+            pending = conn.execute(
+                "SELECT id FROM m1_scan_requests WHERE status='queued' LIMIT 1"
+            ).fetchone()
+            if pending:
+                conn.execute("""
+                    UPDATE m1_scan_requests
+                    SET status='completed', completed_at=NOW(),
+                        started_at=NULL, error_code='worker_interrupted_coalesced'
+                    WHERE id=%s AND status='running'
+                """, (stale[0],))
+            else:
+                conn.execute("""
+                    UPDATE m1_scan_requests
+                    SET status='queued', completed_at=NULL,
+                        started_at=NULL, error_code='worker_interrupted',
+                        requested_at=NOW()
+                    WHERE id=%s AND status='running'
+                """, (stale[0],))
+        queued = conn.execute("""
+            SELECT id, attempts FROM m1_scan_requests
+            WHERE status='queued' AND attempts < 5
+            ORDER BY requested_at, id
+            FOR UPDATE SKIP LOCKED LIMIT 1
+        """).fetchone()
+        if not queued:
+            return None
         return conn.execute("""
-            WITH exhausted AS (
-                UPDATE m1_scan_requests SET status='failed',
-                    error_code='retry_budget_exhausted', completed_at=NOW()
-                WHERE status='queued' AND attempts >= 5
-                RETURNING id
-            ), recovered AS (
-                UPDATE m1_scan_requests
-                SET status=CASE WHEN EXISTS (
-                        SELECT 1 FROM m1_scan_requests queued
-                        WHERE queued.status='queued'
-                    ) THEN 'completed' ELSE 'queued' END,
-                    started_at=NULL, completed_at=CASE WHEN EXISTS (
-                        SELECT 1 FROM m1_scan_requests queued
-                        WHERE queued.status='queued'
-                    ) THEN NOW() ELSE completed_at END,
-                    error_code='worker_interrupted', requested_at=NOW()
-                WHERE id = (
-                    SELECT stale.id FROM m1_scan_requests AS stale
-                    WHERE stale.status='running'
-                      AND stale.started_at < NOW() - INTERVAL '5 minutes'
-                      AND NOT EXISTS (
-                          SELECT 1 FROM market_data_scan_leases
-                          WHERE lease_until > NOW()
-                      )
-                    ORDER BY stale.started_at, stale.id
-                    FOR UPDATE SKIP LOCKED LIMIT 1
-                )
-                RETURNING id
-            ), next_request AS (
-                SELECT id FROM m1_scan_requests
-                WHERE status='queued' AND attempts < 5
-                ORDER BY requested_at, id
-                FOR UPDATE SKIP LOCKED LIMIT 1
-            )
-            UPDATE m1_scan_requests AS request
+            UPDATE m1_scan_requests
             SET status='running', attempts=attempts+1,
                 started_at=NOW(), error_code=NULL
-            FROM next_request
-            WHERE request.id=next_request.id
-            RETURNING request.id, request.attempts
-        """).fetchone()
+            WHERE id=%s AND status='queued'
+            RETURNING id, attempts
+        """, (queued[0],)).fetchone()
 
 
 def _finish_m1_scan_request(request_id, *, result=None, error_code=None, retry=False):
