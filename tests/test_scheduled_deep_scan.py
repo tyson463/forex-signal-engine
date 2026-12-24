@@ -55,6 +55,7 @@ def test_m1_trigger_acknowledges_before_background_scan(monkeypatch):
     import app as app_module
 
     monkeypatch.setattr(app_module, "_require_start_key", lambda value: None)
+    executed_sql = []
     class Cursor:
         def fetchone(self):
             return (73,)
@@ -64,7 +65,7 @@ def test_m1_trigger_acknowledges_before_background_scan(monkeypatch):
         def __exit__(self, *_args):
             return False
         def execute(self, sql, params=None):
-            assert "INSERT INTO m1_scan_requests" in sql
+            executed_sql.append(sql)
             return Cursor()
     monkeypatch.setattr(app_module, "_connect", lambda: Connection())
     captured = {}
@@ -83,6 +84,8 @@ def test_m1_trigger_acknowledges_before_background_scan(monkeypatch):
     assert response["accepted"] is True
     assert response["request_id"] == 73
     assert response["coalesced"] is False
+    assert "pg_advisory_xact_lock" in executed_sql[0]
+    assert "INSERT INTO m1_scan_requests" in executed_sql[1]
     assert captured == {
         "target": app_module._run_m1_shadow_scan_background,
         "args": ("test-key",),
