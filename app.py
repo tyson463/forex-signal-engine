@@ -1778,6 +1778,21 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
             )
 
+    def persist_spread_symbol(symbol, checkpoint):
+        """Persist each completed empirical spread result for restart-safe reuse."""
+        with _connect() as checkpoint_conn:
+            checkpoint_conn.execute(
+                """
+                UPDATE research_tournament_jobs
+                SET spread_checkpoint_json = jsonb_set(
+                    COALESCE(spread_checkpoint_json, '{}'::jsonb),
+                    ARRAY[%s], %s::jsonb, TRUE
+                ), updated_at=NOW()
+                WHERE job_id=%s AND status IN ('starting','running')
+                """,
+                (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
+            )
+
     def yield_market_data_at_checkpoint(stage):
         """Yield between broker requests so M1 can run, then resume this job."""
         nonlocal market_data_lease_thread, market_data_lease_stop, market_data_lease_lost
@@ -1927,11 +1942,19 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             for symbol in MAJOR_PAIRS
         }
         progress("historical_spread_collection_start")
+        with _connect() as checkpoint_conn:
+            spread_checkpoint_row = checkpoint_conn.execute(
+                "SELECT spread_checkpoint_json FROM research_tournament_jobs WHERE job_id=%s",
+                (job_id,),
+            ).fetchone()
+        spread_resume_state = spread_checkpoint_row[0] if spread_checkpoint_row and spread_checkpoint_row[0] else {}
         spread_costs = collect_empirical_spread_costs(
             history, client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
             pip_sizes=pip_sizes, authorized_accounts=accounts,
             minimum_paired_quotes=500,
+            resume_state=spread_resume_state,
+            symbol_result_checkpoint=persist_spread_symbol,
             symbol_checkpoint=lambda symbol: yield_market_data_at_checkpoint(
                 f"spread_symbol:{symbol}"
             ),
