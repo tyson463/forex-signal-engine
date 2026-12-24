@@ -54,6 +54,21 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return {"action": "HOLD", "reason": "pnl_snapshot_incomplete"}
+    if combined >= PROFIT_FLOOR and count == 1:
+        try:
+            target = positions[0]
+            position_id = int(target["position_id"])
+            target_pnl = float(target["net_unrealized_pnl"])
+            if not isfinite(target_pnl) or abs(target_pnl - combined) > 0.02:
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return {"action": "HOLD", "reason": "single_position_profit_snapshot_invalid"}
+        return {
+            "action": "CLOSE_WEAKER", "position_id": position_id,
+            "keep_position_id": None, "combined_pnl": combined,
+            "target_pnl": target_pnl,
+            "exit_trigger": "COMBINED_PROFIT_TARGET",
+        }
     if combined <= MAX_COMBINED_UNREALIZED_LOSS:
         try:
             loss_rows = [
@@ -172,15 +187,6 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
                     if target["peak_pnl"] > 0 else None
                 ),
                 "min_forward_progress":min_forward_progress}
-    if len(scored) == 1 and combined >= PROFIT_FLOOR:
-        target = scored[0]
-        return {
-            "action": "CLOSE_WEAKER", "position_id": target["position_id"],
-            "keep_position_id": None, "combined_pnl": combined,
-            "target_pnl": target["pnl"],
-            "exit_trigger": "COMBINED_PROFIT_TARGET",
-            "min_forward_progress": min_forward_progress,
-        }
     if len(scored) != 2 or combined < PROFIT_FLOOR:
         return {"action":"HOLD","reason":"no_risk_exit_and_profit_below_target","combined_pnl":combined}
     a,b=scored
