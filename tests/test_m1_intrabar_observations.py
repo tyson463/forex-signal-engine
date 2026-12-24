@@ -162,8 +162,11 @@ def test_completed_candle_rejects_partial_or_invalid_ohlc():
         "ask_open": 1.1001, "ask_high": 1.2001, "ask_low": 1.0001,
         "ask_close": 1.1501, "complete": True,
     }
+    assert record_intrabar_candle(
+        FakeConnection(), account_id=49889986,
+        candle={**base, "complete": False},
+    ) is False
     for changes in (
-        {"complete": False},
         {"high": 0.9},
         {"ask_open": None},
         {"timestamp": True},
