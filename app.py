@@ -1977,6 +1977,16 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 (str(stage)[:120], job_id),
             )
 
+    def check_research_checkpoint(stage):
+        _assert_research_enabled(job_id, stage)
+        elapsed_seconds = time.monotonic() - attempt_started_monotonic
+        if elapsed_seconds >= RESEARCH_RUN_BUDGET_SECONDS:
+            logger.info(
+                "RESEARCH_JOB stage=run_budget_reached job_id=%s elapsed_seconds=%.1f budget_seconds=%s checkpoint=%s",
+                job_id, elapsed_seconds, RESEARCH_RUN_BUDGET_SECONDS, stage,
+            )
+            raise ResearchPaused("research_run_budget_reached")
+
     def persist_history_page(symbol, page_number, cursor, candles, metadata, *, complete=False):
         """Persist cumulative de-duplicated candles before yielding or process restart."""
         checkpoint = {
@@ -2033,14 +2043,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
     def yield_market_data_at_checkpoint(stage):
         """Yield between broker requests so M1 can run, then resume this job."""
         nonlocal market_data_lease_thread, market_data_lease_stop, market_data_lease_lost
-        _assert_research_enabled(job_id, f"before_yield:{stage}")
-        elapsed_seconds = time.monotonic() - attempt_started_monotonic
-        if elapsed_seconds >= RESEARCH_RUN_BUDGET_SECONDS:
-            logger.info(
-                "RESEARCH_JOB stage=run_budget_reached job_id=%s elapsed_seconds=%.1f budget_seconds=%s checkpoint=%s",
-                job_id, elapsed_seconds, RESEARCH_RUN_BUDGET_SECONDS, stage,
-            )
-            raise ResearchPaused("research_run_budget_reached")
+        check_research_checkpoint(f"before_yield:{stage}")
         logger.info("RESEARCH_JOB stage=market_data_yield job_id=%s checkpoint=%s", job_id, stage)
         market_data_lease_stop.set()
         if market_data_lease_thread is not None:
@@ -2244,7 +2247,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             {"history": usable_history},
             pip_sizes=pip_sizes, spreads_pips=spreads_pips,
             spreads_pips_by_utc_hour=spread_costs["spreads_pips_by_utc_hour"],
-            checkpoint=lambda stage: _assert_research_enabled(job_id, stage),
+            checkpoint=check_research_checkpoint,
         )
         _assert_research_enabled(job_id, "after_simulation")
         progress("strategy_tournament_complete")
