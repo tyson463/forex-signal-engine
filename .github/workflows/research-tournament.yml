@@ -2,8 +2,18 @@ name: DEMO Research Tournament (read-only)
 
 on:
   schedule:
-    # Short monitor windows; the persisted API job continues between sessions.
-    - cron: '0 */4 * * *'
+    # Ten one-hour research sessions across a 14-hour operating window.
+    # GitHub cron uses UTC; these start at 05:00–19:00 East Africa Time (UTC+3).
+    - cron: '0 2 * * *'
+    - cron: '33 3 * * *'
+    - cron: '7 5 * * *'
+    - cron: '40 6 * * *'
+    - cron: '13 8 * * *'
+    - cron: '47 9 * * *'
+    - cron: '20 11 * * *'
+    - cron: '53 12 * * *'
+    - cron: '27 14 * * *'
+    - cron: '0 16 * * *'
   workflow_dispatch:
 
 permissions:
@@ -78,7 +88,7 @@ jobs:
           job_id="$(jq -er '.job_id' "${response}")"
           jq '{job_id,status,timeframe,pages,symbols,research_only,execution_enabled,orders_submitted}' "${response}"
           echo "Monitoring persisted research job ${job_id} for at most 10 minutes."
-          echo "The API enforces a one-hour maximum work slice and preserves checkpoints between sessions."
+          echo "Session quota: 10 per day. The API enforces a one-hour maximum work slice; checkpoints persist between sessions."
 
           for attempt in $(seq 1 20); do
             sleep 30
@@ -126,7 +136,7 @@ jobs:
             fi
           done
 
-          echo "Monitor window complete: research remains persisted and will be checked in the next four-hour session."
+          echo "Monitor window complete: research remains persisted and will resume in the next scheduled daily session."
           jq '{job_id,status,progress,updated_at,error_code,research_only,execution_enabled,orders_submitted}' "${status_file}"
           # This is a successful monitoring handoff, not a claim that research completed.
           exit 0
