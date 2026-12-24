@@ -2378,12 +2378,23 @@ def start_research_tournament(
               AND status IN ('completed','failed')
         """)
         active = conn.execute("""
-            SELECT job_id FROM research_tournament_jobs
+            SELECT job_id,status,timeframe,pages FROM research_tournament_jobs
             WHERE status IN ('queued','starting','running')
             ORDER BY created_at DESC LIMIT 1
         """).fetchone()
         if active:
-            raise HTTPException(status_code=409, detail="A research tournament is already running.")
+            active_job_id, active_status, active_timeframe, active_pages = active
+            logger.info(
+                "RESEARCH_QUEUE stage=existing_active_job_reused job_id=%s status=%s",
+                active_job_id, active_status,
+            )
+            return {
+                "job_id": str(active_job_id), "status": str(active_status),
+                "timeframe": str(active_timeframe), "pages": int(active_pages),
+                "symbols": list(MAJOR_PAIRS), "reused_existing_job": True,
+                "research_only": True, "execution_enabled": False,
+                "orders_submitted": False,
+            }
         conn.execute("""
             INSERT INTO research_tournament_jobs (job_id,status,timeframe,pages)
             VALUES (%s,'queued',%s,%s)
