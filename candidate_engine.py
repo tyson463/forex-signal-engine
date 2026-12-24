@@ -17,6 +17,26 @@ class CandidateError(ValueError):
     """Raised when a trade candidate cannot be verified."""
 
 
+TIMEFRAME_SECONDS = {"H4": 4 * 3600, "H1": 3600, "M15": 15 * 60}
+TIMEFRAME_FRESHNESS_LIMITS = {"H4": 8 * 3600, "H1": 2 * 3600, "M15": 30 * 60}
+
+
+def completed_candle_age_seconds(features, timeframe, now_timestamp):
+    """Measure completed-bar age from close time, not the broker's bar-open timestamp."""
+    if timeframe not in TIMEFRAME_SECONDS or not isinstance(features, dict):
+        raise CandidateError(f"{timeframe} candle timestamp is missing or invalid.")
+    try:
+        bar_open_timestamp = float(features.get("last_timestamp"))
+        now = float(now_timestamp)
+        bar_close_timestamp = bar_open_timestamp + TIMEFRAME_SECONDS[timeframe]
+        bar_age = now - bar_close_timestamp
+    except (TypeError, ValueError):
+        raise CandidateError(f"{timeframe} candle timestamp is missing or invalid.")
+    if not isfinite(bar_open_timestamp) or not isfinite(now) or not isfinite(bar_age):
+        raise CandidateError(f"{timeframe} candle timestamp is missing or invalid.")
+    return bar_age
+
+
 def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
                           contract_response, conversion_snapshot, account_state,
                           now_timestamp=None, risk_pct=0.5, research_only=False):
@@ -65,21 +85,13 @@ def build_demo_candidate(*, symbol, features_by_timeframe, quote_snapshot,
     # Feature timestamps are cTrader nominal bar-OPEN times. Freshness must
     # be measured from the bar CLOSE, otherwise every timeframe is treated as
     # older by one full candle duration (e.g. H1 is penalized by 60 minutes).
-    freshness_limits = {"H4": 8 * 3600, "H1": 2 * 3600, "M15": 30 * 60}
-    timeframe_seconds = {"H4": 4 * 3600, "H1": 3600, "M15": 15 * 60}
-    for frame, maximum_age in freshness_limits.items():
+    for frame, maximum_age in TIMEFRAME_FRESHNESS_LIMITS.items():
         stamp = features_by_timeframe.get(frame, {}).get("last_timestamp")
-        try:
-            bar_open_timestamp = float(stamp)
-            bar_close_timestamp = bar_open_timestamp + timeframe_seconds[frame]
-            bar_age = now - bar_close_timestamp
-        except (TypeError, ValueError):
-            raise CandidateError(f"{frame} candle timestamp is missing or invalid.")
-        if (
-            not isfinite(bar_age)
-            or bar_age < -5
-            or bar_age > maximum_age
-        ):
+        bar_age = completed_candle_age_seconds(
+            features_by_timeframe.get(frame, {}), frame, now,
+        )
+        bar_close_timestamp = float(stamp) + TIMEFRAME_SECONDS[frame]
+        if bar_age < -5 or bar_age > maximum_age:
             raise CandidateError(
                 f"{frame} completed candle data is stale "
                 f"(age_seconds={bar_age:.1f}, max_age_seconds={maximum_age:.1f}, "
