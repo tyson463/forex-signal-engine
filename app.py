@@ -30,7 +30,10 @@ from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss, n
 from ctrader_contract_data import fetch_demo_symbol_contract
 from market_features import calculate_features
 from multi_timeframe import score_multi_timeframe_setup
-from candidate_engine import CandidateError, build_demo_candidate
+from candidate_engine import (
+    CandidateError, build_demo_candidate, completed_candle_age_seconds,
+    TIMEFRAME_FRESHNESS_LIMITS, TIMEFRAME_SECONDS,
+)
 from ctrader_historical_data import fetch_demo_historical_candles, fetch_demo_historical_candles_batch
 from oauth_security import generate_oauth_state, validate_redirect_uri
 from demo_execution import DemoExecutionError, DemoExecutionNotSentError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
@@ -3053,6 +3056,52 @@ def ctrader_demo_candidate(
                 **common, symbol=symbol, period=timeframe, count=250,
             )
             feature_sets[timeframe] = calculate_features(history_response["candles"])
+
+        # A stale M15 bar can be a transient broker-history response or a closed/
+        # stalled feed. Refresh it once, but never relax the 30-minute freshness
+        # gate or reuse the stale candle to produce a candidate.
+        m15_now = datetime.now(timezone.utc).timestamp()
+        m15_age = completed_candle_age_seconds(feature_sets["M15"], "M15", m15_now)
+        if m15_age > TIMEFRAME_FRESHNESS_LIMITS["M15"]:
+            logger.warning(
+                "DEMO candidate M15 history is stale for %s; refreshing once age_seconds=%.1f",
+                symbol, m15_age,
+            )
+            refreshed_m15 = fetch_demo_historical_candles(
+                **common, symbol=symbol, period="M15", count=250,
+            )
+            feature_sets["M15"] = calculate_features(refreshed_m15["candles"])
+            m15_now = datetime.now(timezone.utc).timestamp()
+            m15_age = completed_candle_age_seconds(feature_sets["M15"], "M15", m15_now)
+            if m15_age > TIMEFRAME_FRESHNESS_LIMITS["M15"]:
+                stamp = feature_sets["M15"]["last_timestamp"]
+                close_timestamp = float(stamp) + TIMEFRAME_SECONDS["M15"]
+                return {
+                    "mode": "DEMO",
+                    "status": "WAIT_M15_STALE",
+                    "candidate": False,
+                    "signal": "WAIT",
+                    "score": 0,
+                    "classification": "DATA_STALE",
+                    "reason": (
+                        "M15 completed candle remains stale after one broker refresh; "
+                        "the market may be closed or the broker history feed may be stalled. "
+                        "No candidate or order is permitted until a fresh completed M15 bar arrives."
+                    ),
+                    "data_quality": {
+                        "timeframe": "M15",
+                        "age_seconds": round(m15_age, 1),
+                        "max_age_seconds": TIMEFRAME_FRESHNESS_LIMITS["M15"],
+                        "last_timestamp": stamp,
+                        "close_timestamp": close_timestamp,
+                        "market_state": "CLOSED_OR_FEED_STALLED",
+                        "refresh_attempts": 1,
+                    },
+                    "research_only": bool(research_only),
+                    "execution_enabled": False,
+                    "orders_submitted": False,
+                }
+
         # Fetch executable and conversion quotes only after the slower candle
         # requests. If either quote chain is stale, retry the read-only market
         # data once; never relax the timestamp limits or reuse stale prices.
