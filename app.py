@@ -1214,8 +1214,14 @@ def _run_m1_shadow_scan_background(x_start_key: str) -> None:
                 manager_result=manager_result,
                 reconciliation_result=reconciliation_result,
             )
-            _finish_m1_scan_request(request_id, result=result)
-            logger.info("M1_WORKER_SCAN stage=request_completed request_id=%s", request_id)
+            if isinstance(result, dict) and result.get("status") == "M1_SCAN_SKIPPED_ALREADY_RUNNING":
+                _finish_m1_scan_request(
+                    request_id, error_code="market_data_lease_unavailable", retry=True,
+                )
+                logger.info("M1_WORKER_SCAN stage=request_requeued request_id=%s", request_id)
+            else:
+                _finish_m1_scan_request(request_id, result=result)
+                logger.info("M1_WORKER_SCAN stage=request_completed request_id=%s", request_id)
         except RuntimeError as exc:
             if str(exc) == "m1_scanner_market_data_lease_lost":
                 logger.info(
