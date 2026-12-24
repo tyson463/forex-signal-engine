@@ -125,8 +125,8 @@ def rank_strategy_cells(rows, *, strategies=DEFAULT_STRATEGIES,
         lower = metrics["uncertainty"]["familywise_lower_r"]
         status = ("INSUFFICIENT_EVIDENCE" if not enough else
                   "EVIDENCE_QUALIFIED" if lower is not None and lower > 0
-                  and metrics["profit_factor"] not in (None, "INF")
-                  and metrics["profit_factor"] > 1 else "NOT_QUALIFIED")
+                  and metrics["profit_factor"] is not None
+                  and (metrics["profit_factor"] == "INF" or metrics["profit_factor"] > 1) else "NOT_QUALIFIED")
         report.append({
             "symbol": symbol, "direction": direction, "regime": regime,
             "strategy": strategy, **metrics, "status": status,
