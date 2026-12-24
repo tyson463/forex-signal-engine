@@ -80,7 +80,7 @@ def test_promotion_gate_never_selects_more_than_two_and_never_enables_execution(
         oos = [{
             **{k: v for k, v in r.items() if k != "status"},
             "status": "EVIDENCE_QUALIFIED",
-            "uncertainty": {"familywise_lower_r": 0.1},
+            "uncertainty": {"familywise_lower_r": 0.1}, "profit_factor": 1.2,
         } for r in training]
         report["folds"].append({"training_rankings": training,
                                 "out_of_sample_rankings": oos})
@@ -96,3 +96,23 @@ def test_invalid_label_interval_is_rejected():
         rank_strategy_cells([
             row("x", "EURUSD", "BUY", "TREND", 100, 100, "g", 0.1)
         ])
+
+def test_promotion_requires_training_and_oos_to_pass_in_same_fold():
+    folds = []
+    for i in range(3):
+        training_status = "EVIDENCE_QUALIFIED" if i == 0 else "NOT_QUALIFIED"
+        folds.append({
+            "training_rankings": [{
+                "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                "strategy": "atr_extension_snapback", "status": training_status,
+            }],
+            "out_of_sample_rankings": [{
+                "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                "strategy": "atr_extension_snapback", "status": "EVIDENCE_QUALIFIED",
+                "profit_factor": 1.4,
+                "uncertainty": {"familywise_lower_r": 0.1},
+                "expectancy_r": 0.2,
+            }],
+        })
+    result = promotion_gate({"folds": folds})
+    assert result["promotion_candidates"] == []
