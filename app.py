@@ -353,6 +353,8 @@ def _init_schema() -> None:
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0")
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS market_data_released_at TIMESTAMPTZ")
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS interruptions INTEGER NOT NULL DEFAULT 0")
+        conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS history_checkpoint_json JSONB NOT NULL DEFAULT '{}'::jsonb")
+        conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS spread_checkpoint_json JSONB NOT NULL DEFAULT '{}'::jsonb")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS research_supervised_samples (
                 job_id TEXT NOT NULL REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
@@ -1754,6 +1756,28 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 (job_id,),
             )
 
+    def persist_history_page(symbol, page_number, cursor, candles, metadata, *, complete=False):
+        """Persist cumulative de-duplicated candles before yielding or process restart."""
+        checkpoint = {
+            "pages_fetched": int(page_number),
+            "cursor": int(cursor),
+            "candles": candles,
+            "metadata": metadata,
+            "complete": bool(complete),
+        }
+        with _connect() as checkpoint_conn:
+            checkpoint_conn.execute(
+                """
+                UPDATE research_tournament_jobs
+                SET history_checkpoint_json = jsonb_set(
+                    COALESCE(history_checkpoint_json, '{}'::jsonb),
+                    ARRAY[%s], %s::jsonb, TRUE
+                ), updated_at=NOW()
+                WHERE job_id=%s AND status IN ('starting','running')
+                """,
+                (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
+            )
+
     def yield_market_data_at_checkpoint(stage):
         """Yield between broker requests so M1 can run, then resume this job."""
         nonlocal market_data_lease_thread, market_data_lease_stop, market_data_lease_lost
@@ -1877,12 +1901,20 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "before_historical_collection")
         progress("historical_candle_collection_start")
+        with _connect() as checkpoint_conn:
+            checkpoint_row = checkpoint_conn.execute(
+                "SELECT history_checkpoint_json FROM research_tournament_jobs WHERE job_id=%s",
+                (job_id,),
+            ).fetchone()
+        history_resume_state = checkpoint_row[0] if checkpoint_row and checkpoint_row[0] else {}
         history = fetch_demo_research_history(
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
             symbols=list(MAJOR_PAIRS), period=timeframe,
             count=500, pages=pages, timeout=25,
             authorized_accounts=accounts,
+            resume_state=history_resume_state,
+            page_persist=persist_history_page,
             page_checkpoint=lambda symbol, page, cursor: yield_market_data_at_checkpoint(
                 f"candle_page:{symbol}:{page}"
             ),
