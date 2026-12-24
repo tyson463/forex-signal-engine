@@ -600,8 +600,6 @@ def fetch_demo_historical_quote_history(
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
     max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
     max_quote_age_ms: int = 1000,
-    reference_price_min: float | None = None,
-    reference_price_max: float | None = None,
     window_size_ms: int = MAX_TICK_WINDOW_MS,
 ):
     """Fetch bounded historical BID+ASK pages over one authenticated DEMO connection.
@@ -632,21 +630,6 @@ def fetch_demo_historical_quote_history(
             or to_timestamp_ms > MAX_TO_TIMESTAMP_MS
             or to_timestamp_ms - from_timestamp_ms > 31 * 24 * 60 * 60 * 1000):
         raise CTraderAuthError("Historical tick range must be valid and no longer than 31 days.")
-    if (reference_price_min is None) != (reference_price_max is None):
-        raise CTraderAuthError("Both historical reference price bounds must be supplied together.")
-    if reference_price_min is not None:
-        if (isinstance(reference_price_min, bool) or not isinstance(reference_price_min, (int, float))
-                or isinstance(reference_price_max, bool) or not isinstance(reference_price_max, (int, float))
-                or not isfinite(float(reference_price_min)) or not isfinite(float(reference_price_max))
-                or reference_price_min <= 0 or reference_price_max <= reference_price_min):
-            raise CTraderAuthError("Historical reference price bounds are invalid.")
-        # Use a deliberately broad envelope around the full candle-history range:
-        # BID/ASK may sit just outside candle extremes, but impossible 0.00001
-        # placeholders must never become executable spread observations.
-        price_guard_low = float(reference_price_min) * 0.5
-        price_guard_high = float(reference_price_max) * 1.5
-    else:
-        price_guard_low = price_guard_high = None
     if (isinstance(max_pages_per_quote_window, bool)
             or not isinstance(max_pages_per_quote_window, int)
             or not 1 <= max_pages_per_quote_window <= 32):
@@ -849,6 +832,8 @@ def fetch_demo_historical_quote_history_resumable(
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
     max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
     max_quote_age_ms: int = 1000,
+    reference_price_min: float | None = None,
+    reference_price_max: float | None = None,
     window_size_ms: int = MAX_TICK_WINDOW_MS,
     page_checkpoint=None, resume_state=None,
 ):
@@ -877,6 +862,21 @@ def fetch_demo_historical_quote_history_resumable(
             or to_timestamp_ms > MAX_TO_TIMESTAMP_MS
             or to_timestamp_ms - from_timestamp_ms > 31 * 24 * 60 * 60 * 1000):
         raise CTraderAuthError("Historical tick range must be valid and no longer than 31 days.")
+    if (reference_price_min is None) != (reference_price_max is None):
+        raise CTraderAuthError("Both historical reference price bounds must be supplied together.")
+    if reference_price_min is not None:
+        if (isinstance(reference_price_min, bool) or not isinstance(reference_price_min, (int, float))
+                or isinstance(reference_price_max, bool) or not isinstance(reference_price_max, (int, float))
+                or not isfinite(float(reference_price_min)) or not isfinite(float(reference_price_max))
+                or reference_price_min <= 0 or reference_price_max <= reference_price_min):
+            raise CTraderAuthError("Historical reference price bounds are invalid.")
+        # Use a deliberately broad envelope around the full candle-history range:
+        # BID/ASK may sit just outside candle extremes, but impossible 0.00001
+        # placeholders must never become executable spread observations.
+        price_guard_low = float(reference_price_min) * 0.5
+        price_guard_high = float(reference_price_max) * 1.5
+    else:
+        price_guard_low = price_guard_high = None
     if (isinstance(max_quote_age_ms, bool) or not isinstance(max_quote_age_ms, int)
             or not 0 <= max_quote_age_ms <= 60000):
         raise CTraderAuthError("Quote alignment age must be an integer between zero and 60000 milliseconds.")
