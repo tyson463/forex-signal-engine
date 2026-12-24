@@ -79,7 +79,7 @@ def test_promotion_gate_never_selects_more_than_two_and_never_enables_execution(
         } for i in range(4)]
         oos = [{
             **{k: v for k, v in r.items() if k != "status"},
-            "status": "EVIDENCE_QUALIFIED",
+            "status": "EVIDENCE_QUALIFIED", "expectancy_r": 0.2,
             "uncertainty": {"familywise_lower_r": 0.1}, "profit_factor": 1.2,
         } for r in training]
         report["folds"].append({"training_rankings": training,
