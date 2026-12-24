@@ -54,6 +54,27 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return {"action": "HOLD", "reason": "pnl_snapshot_incomplete"}
+    if combined <= MAX_COMBINED_UNREALIZED_LOSS:
+        try:
+            loss_rows = [
+                {"position_id": int(row["position_id"]), "pnl": float(row["net_unrealized_pnl"])}
+                for row in positions
+            ]
+            if any(not isfinite(row["pnl"]) for row in loss_rows):
+                raise ValueError
+            target = min(loss_rows, key=lambda row: row["pnl"])
+            keeper = next((row for row in loss_rows if row["position_id"] != target["position_id"]), None)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return {"action": "HOLD", "reason": "hard_loss_position_snapshot_invalid"}
+        if len({row["position_id"] for row in loss_rows}) != len(loss_rows):
+            return {"action": "HOLD", "reason": "duplicate_position_id"}
+        return {
+            "action": "CLOSE_WEAKER", "position_id": target["position_id"],
+            "keep_position_id": keeper["position_id"] if keeper else None,
+            "combined_pnl": combined, "target_pnl": target["pnl"],
+            "exit_trigger": "HARD_COMBINED_LOSS_LIMIT",
+            "max_combined_loss": MAX_COMBINED_UNREALIZED_LOSS,
+        }
     peak_pnl = peak_pnl or {}
     # PnL progress is expressed in the account deposit currency. Scale the
     # recovery threshold with account size so a small account is not judged
@@ -107,19 +128,6 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
             return {"action":"HOLD","reason":"insufficient_or_invalid_position_history"}
     if len({x["position_id"] for x in scored}) != len(scored):
         return {"action":"HOLD","reason":"duplicate_position_id"}
-    # Absolute loss protection does not depend on historical samples.
-    if combined <= MAX_COMBINED_UNREALIZED_LOSS:
-        target = min(scored, key=lambda x: x["pnl"])
-        keeper = next((x for x in scored if x["position_id"] != target["position_id"]), None)
-        return {
-            "action": "CLOSE_WEAKER", "position_id": target["position_id"],
-            "keep_position_id": keeper["position_id"] if keeper else None,
-            "combined_pnl": combined, "target_pnl": target["pnl"],
-            "exit_trigger": "HARD_COMBINED_LOSS_LIMIT",
-            "max_combined_loss": MAX_COMBINED_UNREALIZED_LOSS,
-            "min_forward_progress": min_forward_progress,
-        }
-
     protected = [
         x for x in scored
         if x["peak_pnl"] > 0
