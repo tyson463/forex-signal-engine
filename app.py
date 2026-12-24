@@ -2078,12 +2078,26 @@ def get_research_tournament_job(
     if not row:
         raise HTTPException(status_code=404, detail="Research job was not found.")
     status,timeframe,pages,created_at,updated_at,result_json,error_code = row
+    if status == "completed":
+        # Surface persisted safety claims verbatim. Never replace missing or
+        # unsafe result flags with endpoint defaults: CI must fail closed.
+        persisted_flags = result_json if isinstance(result_json, dict) else {}
+        research_only = persisted_flags.get("research_only")
+        execution_enabled = persisted_flags.get("execution_enabled")
+        orders_submitted = persisted_flags.get("orders_submitted")
+    else:
+        # Queued/running/failed jobs are served by this read-only endpoint.
+        research_only = True
+        execution_enabled = False
+        orders_submitted = False
     return {
         "job_id": job_id, "status": status, "timeframe": timeframe,
         "pages": pages, "created_at": created_at.isoformat(),
         "updated_at": updated_at.isoformat(),
         "result": result_json, "error_code": error_code,
-        "research_only": True, "orders_submitted": False,
+        "research_only": research_only,
+        "execution_enabled": execution_enabled,
+        "orders_submitted": orders_submitted,
     }
 
 
