@@ -141,7 +141,9 @@ def test_streaming_spread_summary_matches_materialized_pairing_exactly():
     actual = summarize_bid_ask_tick_maps(
         bids, asks, pip_size=0.0001, max_quote_age_ms=1000,
     )
-    assert actual == expected
+    assert {key: actual[key] for key in expected} == expected
+    assert actual["data_quality"]["quote_event_count"] == 10
+    assert actual["data_quality"]["positive_spread_quote_count"] == actual["overall"]["sample_count"]
 
 
 def test_streaming_spread_summary_handles_missing_opposite_side_and_crossed_quotes():
@@ -231,3 +233,22 @@ def test_materialized_spread_summary_also_excludes_zero_width_quotes():
     assert result["zero_spread_count"] == 2
     assert result["overall"]["sample_count"] == 2
     assert result["overall"]["p90"] == pytest.approx(2.0)
+
+
+
+def test_streaming_spread_summary_counts_stale_crossed_zero_and_valid_quotes():
+    from ctrader_tick_data import summarize_bid_ask_tick_maps
+
+    result = summarize_bid_ask_tick_maps(
+        {1000: 1.1003, 2000: 1.1000, 5000: 1.1000, 6000: 1.1000},
+        {1000: 1.1002, 2000: 1.1000, 5000: 1.1002},
+        pip_size=0.0001,
+        max_quote_age_ms=100,
+    )
+    quality = result["data_quality"]
+    assert quality["quote_event_count"] == 4
+    assert quality["aligned_quote_event_count"] == 3
+    assert quality["crossed_quote_event_count"] == 1
+    assert quality["stale_or_unmatched_event_count"] == 1
+    assert quality["positive_spread_quote_count"] == 1
+    assert result["zero_spread_count"] == 1
