@@ -165,9 +165,15 @@ def _acquire_market_data_lease(
                     SELECT %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
                     WHERE NOT EXISTS (
                         SELECT 1 FROM research_tournament_jobs
-                        WHERE status IN ('queued','starting')
-                           OR (status='running' AND market_data_released_at IS NULL
-                               AND updated_at >= NOW() - INTERVAL '5 minutes')
+                        WHERE EXISTS (
+                            SELECT 1 FROM research_runtime_control
+                            WHERE id=1 AND enabled=TRUE
+                        )
+                          AND (
+                              status IN ('queued','starting')
+                              OR (status='running' AND market_data_released_at IS NULL
+                                  AND updated_at >= NOW() - INTERVAL '5 minutes')
+                          )
                     )
                     ON CONFLICT (lock_key) DO UPDATE
                     SET owner_id=EXCLUDED.owner_id,
@@ -177,9 +183,15 @@ def _acquire_market_data_lease(
                     WHERE market_data_scan_leases.lease_until <= NOW()
                       AND NOT EXISTS (
                           SELECT 1 FROM research_tournament_jobs
-                          WHERE status IN ('queued','starting')
-                             OR (status='running' AND market_data_released_at IS NULL
-                                 AND updated_at >= NOW() - INTERVAL '5 minutes')
+                          WHERE EXISTS (
+                              SELECT 1 FROM research_runtime_control
+                              WHERE id=1 AND enabled=TRUE
+                          )
+                            AND (
+                                status IN ('queued','starting')
+                                OR (status='running' AND market_data_released_at IS NULL
+                                    AND updated_at >= NOW() - INTERVAL '5 minutes')
+                            )
                       )
                     RETURNING owner_id
                 """, (
@@ -239,9 +251,16 @@ def _release_market_data_lease(owner_id: str) -> None:
 def _research_tournament_is_queued() -> bool:
     """Return whether a read-only research tournament is waiting for market data."""
     with _connect() as conn:
-        row = conn.execute(
-            "SELECT EXISTS (SELECT 1 FROM research_tournament_jobs WHERE status IN ('queued','starting'))"
-        ).fetchone()
+        row = conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM research_tournament_jobs
+                WHERE status IN ('queued','starting')
+                  AND EXISTS (
+                      SELECT 1 FROM research_runtime_control
+                      WHERE id=1 AND enabled=TRUE
+                  )
+            )
+        """).fetchone()
     return bool(row and row[0])
 
 
