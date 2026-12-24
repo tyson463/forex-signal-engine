@@ -3374,7 +3374,19 @@ def ctrader_execute_demo_candidate(
         evaluated = ctrader_demo_candidate(
             account_id=account_id, symbol=symbol, x_start_key=x_start_key,
         )
-        candidate = evaluated["candidate"]
+        candidate = evaluated.get("candidate")
+        # Stale-feed and other fail-closed responses may intentionally return
+        # candidate=False rather than a candidate detail object. Normalize that
+        # API shape here so the MTF fallback records WAIT/NO_TRADE instead of
+        # raising AttributeError and losing the actual data-quality reason.
+        if not isinstance(candidate, dict):
+            candidate = {
+                "candidate": False,
+                "signal": evaluated.get("signal") or "WAIT",
+                "score": evaluated.get("score", 0),
+                "classification": evaluated.get("classification") or "NOT_ELIGIBLE",
+                "reason": evaluated.get("reason") or evaluated.get("status") or "candidate_payload_not_available",
+            }
         if not candidate.get("candidate"):
             candidate_decision = candidate.get("decision")
             candidate_reason = (
@@ -3384,7 +3396,7 @@ def ctrader_execute_demo_candidate(
             if not candidate_reason and isinstance(candidate.get("reasons"), list):
                 candidate_reason = "; ".join(str(item) for item in candidate["reasons"][:4])
             return {
-                "mode": "DEMO", "status": "NO_TRADE", "symbol": symbol,
+                "mode": "DEMO", "status": ("WAIT_M15_STALE" if evaluated.get("status") == "WAIT_M15_STALE" else "NO_TRADE"), "symbol": symbol,
                 "reason": str(candidate_reason or "MTF candidate checks did not produce an eligible setup.")[:240],
                 "orders_submitted": False, "candidate": candidate,
             }

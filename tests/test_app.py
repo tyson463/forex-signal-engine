@@ -453,3 +453,27 @@ def test_start_research_tournament_reuses_existing_active_job(monkeypatch):
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
     assert not any("INSERT INTO research_tournament_jobs" in query for query in statements)
+
+
+def test_mtf_execution_fallback_preserves_stale_m15_wait_status(monkeypatch):
+    import app as app_module
+
+    monkeypatch.setattr(app_module, "_require_start_key", lambda value: None)
+    monkeypatch.setenv("CANDLE_ENGINE_PRIMARY", "true")
+    monkeypatch.setenv("ENABLE_MTF_DEMO_FALLBACK", "true")
+    monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
+    monkeypatch.setattr(
+        app_module, "ctrader_demo_candidate",
+        lambda **kwargs: {
+            "mode": "DEMO", "status": "WAIT_M15_STALE", "candidate": False,
+            "signal": "WAIT", "score": 0, "classification": "DATA_STALE",
+            "reason": "M15 completed candle remains stale after one broker refresh.",
+            "orders_submitted": False,
+        },
+    )
+    result = app_module.ctrader_execute_demo_candidate(
+        account_id=123, symbol="GBPUSD", x_start_key="test-key",
+    )
+    assert result["status"] == "WAIT_M15_STALE"
+    assert result["reason"].startswith("M15 completed candle remains stale")
+    assert result["orders_submitted"] is False
