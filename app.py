@@ -1896,6 +1896,17 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 "segment_lengths": item["segment_lengths"],
                 "gap_count": item["gap_count"],
                 "contiguous": item["contiguous"],
+                "expected_bar_count": item.get("expected_bar_count", 0),
+                "observed_bar_count": item.get("observed_bar_count", item["candle_count"]),
+                "missing_bar_count": item.get("missing_bar_count", 0),
+                "coverage_ratio": item.get("coverage_ratio", 0.0),
+                "data_quality": item.get("data_quality", {}),
+                "first_candle_timestamp": (
+                    item["candles"][0]["timestamp"] if item.get("candles") else None
+                ),
+                "last_candle_timestamp": (
+                    item["candles"][-1]["timestamp"] if item.get("candles") else None
+                ),
                 "errors": item["errors"],
                 "historical_spread_cost": spread_costs["reports"].get(symbol),
                 "historical_spread_error": spread_costs["errors"].get(symbol),
@@ -1911,6 +1922,13 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             )
         }
         summary = _research_json_safe({
+            "result_schema_version": 1,
+            "job_id": job_id,
+            "code_revision": (
+                os.getenv("RENDER_GIT_COMMIT")
+                or os.getenv("GIT_COMMIT_SHA")
+                or os.getenv("GITHUB_SHA")
+            ),
             "timeframe": timeframe, "pages_requested": pages,
             "history_coverage": coverage,
             "historical_spread_costs": spread_costs["reports"],
