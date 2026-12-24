@@ -1100,8 +1100,63 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
     }
 
 
+def _claim_m1_scan_request():
+    """Claim one durable M1 request; recover only after its market-data lease expires."""
+    with _connect() as conn:
+        return conn.execute("""
+            WITH recovered AS (
+                UPDATE m1_scan_requests
+                SET status='queued', started_at=NULL,
+                    error_code='worker_interrupted', requested_at=NOW()
+                WHERE status='running'
+                  AND started_at < NOW() - INTERVAL '5 minutes'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM market_data_scan_leases
+                      WHERE lease_until > NOW()
+                  )
+                RETURNING id
+            ), next_request AS (
+                SELECT id FROM m1_scan_requests
+                WHERE status='queued' AND attempts < 5
+                ORDER BY requested_at, id
+                FOR UPDATE SKIP LOCKED LIMIT 1
+            )
+            UPDATE m1_scan_requests AS request
+            SET status='running', attempts=attempts+1,
+                started_at=NOW(), error_code=NULL
+            FROM next_request
+            WHERE request.id=next_request.id
+            RETURNING request.id, request.attempts
+        """).fetchone()
+
+
+def _finish_m1_scan_request(request_id, *, result=None, error_code=None, retry=False):
+    """Persist outcome; transient failures remain queued for the next trigger."""
+    if retry:
+        with _connect() as conn:
+            conn.execute("""
+                UPDATE m1_scan_requests
+                SET status=CASE WHEN attempts < 5 THEN 'queued' ELSE 'failed' END,
+                    requested_at=NOW(), started_at=NULL,
+                    error_code=%s
+                WHERE id=%s AND status='running'
+            """, (str(error_code or "worker_retry")[:100], request_id))
+        return
+    with _connect() as conn:
+        conn.execute("""
+            UPDATE m1_scan_requests
+            SET status='completed', completed_at=NOW(),
+                result_json=%s::jsonb, error_code=%s
+            WHERE id=%s AND status='running'
+        """, (
+            json.dumps(_research_json_safe(result or {}), allow_nan=False),
+            str(error_code)[:100] if error_code else None,
+            request_id,
+        ))
+
+
 def _run_m1_shadow_scan_background(x_start_key: str) -> None:
-    """Run profit protection independently; serialize only the market scan."""
+    """Run protection first, then consume a durable, coalesced M1 scan request."""
     if not _PROFIT_MANAGER_LOCK.acquire(blocking=False):
         logger.info("M1_WORKER_SCAN stage=profit_manager_skipped reason=already_running")
         return
@@ -1110,39 +1165,50 @@ def _run_m1_shadow_scan_background(x_start_key: str) -> None:
         manager_result = _run_profit_manager_tick(x_start_key)
         reconciliation_result = _reconcile_before_profit_manager_gate(manager_result)
     except Exception:
-        logger.exception("M1_WORKER_SCAN stage=profit_manager_failed; market scan skipped")
+        logger.exception("M1_WORKER_SCAN stage=profit_manager_failed; queued scan retained")
         return
     finally:
         _PROFIT_MANAGER_LOCK.release()
 
-    # A slow seven-symbol scan must never prevent the next scheduled profit
-    # check. If one is already active, this tick has still completed protection.
+    # Do not claim a pending request until the single-scan lock is available.
     if not _M1_BACKGROUND_LOCK.acquire(blocking=False):
-        logger.info(
-            "M1_WORKER_SCAN stage=scan_skipped reason=already_running "
-            "profit_manager_completed=true"
-        )
+        logger.info("M1_WORKER_SCAN stage=scan_waiting reason=already_running")
         return
+    request = None
     try:
-        _run_m1_shadow_scan_job(
-            x_start_key,
-            manager_result=manager_result,
-            reconciliation_result=reconciliation_result,
-        )
-    except RuntimeError as exc:
-        if str(exc) == "m1_scanner_market_data_lease_lost":
-            # A queued research tournament can request the shared market-data
-            # lease at the scanner's safe checkpoint. The M1 scan has already
-            # persisted its result; yielding here is expected coordination,
-            # not a failed background scan.
-            logger.info(
-                "M1_WORKER_SCAN stage=yielded_to_research "
-                "reason=market_data_lease_handoff"
+        request = _claim_m1_scan_request()
+        if not request:
+            logger.info("M1_WORKER_SCAN stage=no_pending_request")
+            return
+        request_id, attempt = int(request[0]), int(request[1])
+        logger.info("M1_WORKER_SCAN stage=request_claimed request_id=%s attempt=%s", request_id, attempt)
+        try:
+            result = _run_m1_shadow_scan_job(
+                x_start_key,
+                manager_result=manager_result,
+                reconciliation_result=reconciliation_result,
             )
-        else:
-            logger.exception("M1_WORKER_SCAN stage=background_failed")
-    except Exception:
-        logger.exception("M1_WORKER_SCAN stage=background_failed")
+            _finish_m1_scan_request(request_id, result=result)
+            logger.info("M1_WORKER_SCAN stage=request_completed request_id=%s", request_id)
+        except RuntimeError as exc:
+            if str(exc) == "m1_scanner_market_data_lease_lost":
+                logger.info(
+                    "M1_WORKER_SCAN stage=yielded_to_research request_id=%s",
+                    request_id,
+                )
+                _finish_m1_scan_request(
+                    request_id, error_code="yielded_to_research", retry=True,
+                )
+            else:
+                logger.exception("M1_WORKER_SCAN stage=background_failed request_id=%s", request_id)
+                _finish_m1_scan_request(
+                    request_id, error_code=type(exc).__name__, retry=True,
+                )
+        except Exception as exc:
+            logger.exception("M1_WORKER_SCAN stage=background_failed request_id=%s", request_id)
+            _finish_m1_scan_request(
+                request_id, error_code=type(exc).__name__, retry=True,
+            )
     finally:
         _M1_BACKGROUND_LOCK.release()
 
