@@ -34,7 +34,7 @@ def collect_empirical_spread_costs(
     history_result, *, client_id, client_secret, access_token, account_id,
     pip_sizes, authorized_accounts=None, fetch_history=None,
     minimum_paired_quotes=MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE,
-    symbol_checkpoint=None,
+    symbol_checkpoint=None, symbol_result_checkpoint=None, resume_state=None,
 ):
     """Use per-symbol historical spread p90; never fall back to a live snapshot.
 
@@ -54,7 +54,25 @@ def collect_empirical_spread_costs(
 
     fetcher = fetch_history or fetch_demo_historical_quote_history
     costs, costs_by_hour, reports, errors = {}, {}, {}, {}
+    if resume_state is not None:
+        if not isinstance(resume_state, dict):
+            raise ValueError("spread resume_state must be a mapping")
+        for symbol, saved in resume_state.items():
+            if not isinstance(saved, dict) or saved.get("complete") is not True:
+                continue
+            cost = saved.get("cost")
+            hourly = saved.get("hourly", {})
+            report = saved.get("report")
+            if (not isinstance(cost, (int, float)) or isinstance(cost, bool)
+                    or not isfinite(float(cost)) or cost <= 0
+                    or not isinstance(hourly, dict) or not isinstance(report, dict)):
+                raise ValueError(f"invalid durable spread checkpoint for {symbol}")
+            costs[str(symbol)] = float(cost)
+            costs_by_hour[str(symbol)] = hourly
+            reports[str(symbol)] = report
     for symbol, item in sorted(history_result["history"].items()):
+        if symbol in costs:
+            continue
         if not isinstance(item, dict):
             errors[symbol] = "invalid_candle_history_record"
             continue
@@ -168,6 +186,11 @@ def collect_empirical_spread_costs(
             "source": "historical_demo_bid_ask_ticks",
             "cost_method": "per_symbol_empirical_p90_spread_proxy",
         }
+        if symbol_result_checkpoint is not None:
+            symbol_result_checkpoint(symbol, {
+                "complete": True, "cost": costs[symbol],
+                "hourly": costs_by_hour[symbol], "report": reports[symbol],
+            })
     return {
         "spreads_pips": costs,
         "spreads_pips_by_utc_hour": costs_by_hour,
