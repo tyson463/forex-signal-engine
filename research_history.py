@@ -47,6 +47,7 @@ def fetch_demo_research_history(
     *, client_id, client_secret, access_token, account_id, symbols,
     period="M1", count=500, pages=8, timeout=25.0,
     authorized_accounts=None, end_timestamp_ms=None, fetch_page=None,
+    page_checkpoint=None, page_persist=None, resume_state=None,
 ):
     """Fetch bounded historical pages for each symbol on the verified DEMO API.
 
@@ -77,8 +78,41 @@ def fetch_demo_research_history(
     page_counts = {symbol: 0 for symbol in normalized}
     errors = {symbol: [] for symbol in normalized}
     symbol_metadata = {symbol: {} for symbol in normalized}
+    if resume_state is not None:
+        if not isinstance(resume_state, dict):
+            raise ValueError("resume_state must be a mapping")
+        for symbol in normalized:
+            saved = resume_state.get(symbol)
+            if not isinstance(saved, dict):
+                continue
+            saved_candles = saved.get("candles", [])
+            if not isinstance(saved_candles, list):
+                raise ValueError(f"invalid durable candle checkpoint for {symbol}")
+            for candle in saved_candles:
+                if not isinstance(candle, dict):
+                    raise ValueError(f"invalid durable candle row for {symbol}")
+                timestamp = candle.get("timestamp")
+                if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
+                    raise ValueError(f"invalid durable candle timestamp for {symbol}")
+                by_timestamp[symbol][timestamp] = candle
+            saved_cursor = saved.get("cursor")
+            if saved_cursor is not None:
+                if isinstance(saved_cursor, bool) or not isinstance(saved_cursor, int) or saved_cursor <= 0:
+                    raise ValueError(f"invalid durable cursor for {symbol}")
+                cursors[symbol] = min(end_timestamp_ms, saved_cursor)
+            saved_pages = saved.get("pages_fetched", 0)
+            if isinstance(saved_pages, bool) or not isinstance(saved_pages, int) or saved_pages < 0:
+                raise ValueError(f"invalid durable page count for {symbol}")
+            page_counts[symbol] = saved_pages
+            metadata = saved.get("metadata", {})
+            if not isinstance(metadata, dict):
+                raise ValueError(f"invalid durable symbol metadata for {symbol}")
+            symbol_metadata[symbol].update(metadata)
+            if saved.get("complete") is True:
+                active.discard(symbol)
 
-    for _ in range(pages):
+    while active:
+        active = {symbol for symbol in active if page_counts[symbol] < pages}
         if not active:
             break
         page_cursors = {symbol: cursors[symbol] for symbol in active}
@@ -110,6 +144,12 @@ def fetch_demo_research_history(
             candles = item.get("candles")
             if not isinstance(candles, list) or not candles:
                 active.remove(symbol)
+                if page_persist is not None:
+                    page_persist(
+                        symbol, page_counts[symbol], cursors[symbol],
+                        [by_timestamp[symbol][key] for key in sorted(by_timestamp[symbol])],
+                        dict(symbol_metadata[symbol]), complete=True,
+                    )
                 continue
 
             page_counts[symbol] += 1
@@ -133,6 +173,14 @@ def fetch_demo_research_history(
             if next_cursor >= cursors[symbol]:
                 raise ValueError(f"historical cursor failed to move backwards for {symbol}")
             cursors[symbol] = next_cursor
+            if page_persist is not None:
+                page_persist(
+                    symbol, page_counts[symbol], cursors[symbol],
+                    [by_timestamp[symbol][key] for key in sorted(by_timestamp[symbol])],
+                    dict(symbol_metadata[symbol]), complete=False,
+                )
+            if page_checkpoint is not None:
+                page_checkpoint(symbol, page_counts[symbol], cursors[symbol])
             # cTrader hasMore only describes the requested time window; it can
             # be false even when an earlier cursor can retrieve older bars. Continue
             # backwards until an empty page, the page budget, or the cursor guard.

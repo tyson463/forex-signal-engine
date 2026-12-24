@@ -135,6 +135,8 @@ def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: lis
 
 MARKET_DATA_LEASE_SECONDS = 300
 MARKET_DATA_LEASE_HEARTBEAT_SECONDS = 30
+MARKET_DATA_M1_PRIORITY_GRACE_SECONDS = 20
+M1_SCAN_QUEUE_ADVISORY_LOCK_KEY = 728104311
 MARKET_DATA_RESEARCH_WAIT_SECONDS = 20 * 60
 
 
@@ -323,6 +325,26 @@ def _init_schema() -> None:
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS m1_scan_requests (
+                id BIGSERIAL PRIMARY KEY,
+                status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed')),
+                requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                started_at TIMESTAMPTZ,
+                completed_at TIMESTAMPTZ,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                result_json JSONB,
+                error_code TEXT
+            )
+        """)
+        conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS m1_scan_one_queued_request_idx
+            ON m1_scan_requests ((status)) WHERE status='queued'
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS m1_scan_requests_recovery_idx
+            ON m1_scan_requests (status, requested_at)
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS research_tournament_jobs (
                 job_id TEXT PRIMARY KEY,
                 status TEXT NOT NULL,
@@ -352,6 +374,8 @@ def _init_schema() -> None:
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0")
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS market_data_released_at TIMESTAMPTZ")
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS interruptions INTEGER NOT NULL DEFAULT 0")
+        conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS history_checkpoint_json JSONB NOT NULL DEFAULT '{}'::jsonb")
+        conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS spread_checkpoint_json JSONB NOT NULL DEFAULT '{}'::jsonb")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS research_supervised_samples (
                 job_id TEXT NOT NULL REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
@@ -1040,6 +1064,25 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
     # Dispatch a daemon worker explicitly so a short-lived proxy/request cannot
     # interrupt broker I/O after the 202 acknowledgement. The worker's own
     # locks still serialize profit protection and the full M1 scan independently.
+    with _connect() as request_conn:
+        request_conn.execute("SELECT pg_advisory_xact_lock(%s)", (M1_SCAN_QUEUE_ADVISORY_LOCK_KEY,))
+        request_row = request_conn.execute("""
+            INSERT INTO m1_scan_requests (status)
+            VALUES ('queued')
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        """).fetchone()
+        if request_row:
+            request_id = int(request_row[0])
+            coalesced = False
+        else:
+            queued_row = request_conn.execute(
+                "SELECT id FROM m1_scan_requests WHERE status='queued' ORDER BY requested_at LIMIT 1"
+            ).fetchone()
+            if not queued_row:
+                raise HTTPException(status_code=503, detail="M1 scan queue could not accept the request.")
+            request_id = int(queued_row[0])
+            coalesced = True
     worker = threading.Thread(
         target=_run_m1_shadow_scan_background,
         args=(x_start_key,),
@@ -1050,16 +1093,113 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
         worker.start()
     except RuntimeError as exc:
         logger.exception("M1_WORKER_SCAN stage=thread_start_failed")
-        raise HTTPException(status_code=503, detail="M1 scan worker could not be started.") from exc
-    logger.info("M1_WORKER_SCAN stage=thread_dispatched")
+        raise HTTPException(status_code=503, detail="M1 scan worker could not be started; request remains queued.") from exc
+    logger.info("M1_WORKER_SCAN stage=thread_dispatched request_id=%s coalesced=%s", request_id, coalesced)
     return {
         "mode": "DEMO", "status": "M1_SCAN_ACCEPTED", "accepted": True,
+        "request_id": request_id, "coalesced": coalesced,
         "profit_manager_scheduled": True, "live_trading_enabled": False,
     }
 
 
+def _claim_m1_scan_request():
+    """Claim one durable M1 request; recover only after its market-data lease expires."""
+    with _connect() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (M1_SCAN_QUEUE_ADVISORY_LOCK_KEY,))
+        conn.execute("""
+            UPDATE m1_scan_requests SET status='failed',
+                error_code='retry_budget_exhausted', completed_at=NOW()
+            WHERE status='queued' AND attempts >= 5
+        """)
+        stale = conn.execute("""
+            SELECT id FROM m1_scan_requests AS stale
+            WHERE stale.status='running'
+              AND stale.started_at < NOW() - INTERVAL '5 minutes'
+              AND NOT EXISTS (
+                  SELECT 1 FROM market_data_scan_leases
+                  WHERE lease_until > NOW()
+              )
+            ORDER BY stale.started_at, stale.id
+            FOR UPDATE SKIP LOCKED LIMIT 1
+        """).fetchone()
+        if stale:
+            pending = conn.execute(
+                "SELECT id FROM m1_scan_requests WHERE status='queued' LIMIT 1"
+            ).fetchone()
+            if pending:
+                conn.execute("""
+                    UPDATE m1_scan_requests
+                    SET status='completed', completed_at=NOW(),
+                        started_at=NULL, error_code='worker_interrupted_coalesced'
+                    WHERE id=%s AND status='running'
+                """, (stale[0],))
+            else:
+                conn.execute("""
+                    UPDATE m1_scan_requests
+                    SET status='queued', completed_at=NULL,
+                        started_at=NULL, error_code='worker_interrupted',
+                        requested_at=NOW()
+                    WHERE id=%s AND status='running'
+                """, (stale[0],))
+        queued = conn.execute("""
+            SELECT id, attempts FROM m1_scan_requests
+            WHERE status='queued' AND attempts < 5
+            ORDER BY requested_at, id
+            FOR UPDATE SKIP LOCKED LIMIT 1
+        """).fetchone()
+        if not queued:
+            return None
+        return conn.execute("""
+            UPDATE m1_scan_requests
+            SET status='running', attempts=attempts+1,
+                started_at=NOW(), error_code=NULL
+            WHERE id=%s AND status='queued'
+            RETURNING id, attempts
+        """, (queued[0],)).fetchone()
+
+
+def _finish_m1_scan_request(request_id, *, result=None, error_code=None, retry=False):
+    """Persist outcome; transient failures remain queued for the next trigger."""
+    if retry:
+        with _connect() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (M1_SCAN_QUEUE_ADVISORY_LOCK_KEY,))
+            conn.execute("""
+                UPDATE m1_scan_requests AS request
+                SET status=CASE
+                    WHEN EXISTS (
+                        SELECT 1 FROM m1_scan_requests queued
+                        WHERE queued.status='queued' AND queued.id <> request.id
+                    ) THEN 'completed'
+                    WHEN attempts < 5 THEN 'queued'
+                    ELSE 'failed'
+                END,
+                    completed_at=CASE WHEN attempts >= 5 OR EXISTS (
+                        SELECT 1 FROM m1_scan_requests queued
+                        WHERE queued.status='queued' AND queued.id <> request.id
+                    ) THEN NOW() ELSE completed_at END,
+                    requested_at=NOW(), started_at=NULL,
+                    error_code=CASE WHEN EXISTS (
+                        SELECT 1 FROM m1_scan_requests queued
+                        WHERE queued.status='queued' AND queued.id <> request.id
+                    ) THEN 'retry_coalesced_into_pending_request' ELSE %s END
+                WHERE id=%s AND status='running'
+            """, (str(error_code or "worker_retry")[:100], request_id))
+        return
+    with _connect() as conn:
+        conn.execute("""
+            UPDATE m1_scan_requests
+            SET status='completed', completed_at=NOW(),
+                result_json=%s::jsonb, error_code=%s
+            WHERE id=%s AND status='running'
+        """, (
+            json.dumps(_research_json_safe(result or {}), allow_nan=False),
+            str(error_code)[:100] if error_code else None,
+            request_id,
+        ))
+
+
 def _run_m1_shadow_scan_background(x_start_key: str) -> None:
-    """Run profit protection independently; serialize only the market scan."""
+    """Run protection first, then consume a durable, coalesced M1 scan request."""
     if not _PROFIT_MANAGER_LOCK.acquire(blocking=False):
         logger.info("M1_WORKER_SCAN stage=profit_manager_skipped reason=already_running")
         return
@@ -1068,39 +1208,56 @@ def _run_m1_shadow_scan_background(x_start_key: str) -> None:
         manager_result = _run_profit_manager_tick(x_start_key)
         reconciliation_result = _reconcile_before_profit_manager_gate(manager_result)
     except Exception:
-        logger.exception("M1_WORKER_SCAN stage=profit_manager_failed; market scan skipped")
+        logger.exception("M1_WORKER_SCAN stage=profit_manager_failed; queued scan retained")
         return
     finally:
         _PROFIT_MANAGER_LOCK.release()
 
-    # A slow seven-symbol scan must never prevent the next scheduled profit
-    # check. If one is already active, this tick has still completed protection.
+    # Do not claim a pending request until the single-scan lock is available.
     if not _M1_BACKGROUND_LOCK.acquire(blocking=False):
-        logger.info(
-            "M1_WORKER_SCAN stage=scan_skipped reason=already_running "
-            "profit_manager_completed=true"
-        )
+        logger.info("M1_WORKER_SCAN stage=scan_waiting reason=already_running")
         return
+    request = None
     try:
-        _run_m1_shadow_scan_job(
-            x_start_key,
-            manager_result=manager_result,
-            reconciliation_result=reconciliation_result,
-        )
-    except RuntimeError as exc:
-        if str(exc) == "m1_scanner_market_data_lease_lost":
-            # A queued research tournament can request the shared market-data
-            # lease at the scanner's safe checkpoint. The M1 scan has already
-            # persisted its result; yielding here is expected coordination,
-            # not a failed background scan.
-            logger.info(
-                "M1_WORKER_SCAN stage=yielded_to_research "
-                "reason=market_data_lease_handoff"
+        request = _claim_m1_scan_request()
+        if not request:
+            logger.info("M1_WORKER_SCAN stage=no_pending_request")
+            return
+        request_id, attempt = int(request[0]), int(request[1])
+        logger.info("M1_WORKER_SCAN stage=request_claimed request_id=%s attempt=%s", request_id, attempt)
+        try:
+            result = _run_m1_shadow_scan_job(
+                x_start_key,
+                manager_result=manager_result,
+                reconciliation_result=reconciliation_result,
             )
-        else:
-            logger.exception("M1_WORKER_SCAN stage=background_failed")
-    except Exception:
-        logger.exception("M1_WORKER_SCAN stage=background_failed")
+            if isinstance(result, dict) and result.get("status") == "M1_SCAN_SKIPPED_ALREADY_RUNNING":
+                _finish_m1_scan_request(
+                    request_id, error_code="market_data_lease_unavailable", retry=True,
+                )
+                logger.info("M1_WORKER_SCAN stage=request_requeued request_id=%s", request_id)
+            else:
+                _finish_m1_scan_request(request_id, result=result)
+                logger.info("M1_WORKER_SCAN stage=request_completed request_id=%s", request_id)
+        except RuntimeError as exc:
+            if str(exc) == "m1_scanner_market_data_lease_lost":
+                logger.info(
+                    "M1_WORKER_SCAN stage=yielded_to_research request_id=%s",
+                    request_id,
+                )
+                _finish_m1_scan_request(
+                    request_id, error_code="yielded_to_research", retry=True,
+                )
+            else:
+                logger.exception("M1_WORKER_SCAN stage=background_failed request_id=%s", request_id)
+                _finish_m1_scan_request(
+                    request_id, error_code=type(exc).__name__, retry=True,
+                )
+        except Exception as exc:
+            logger.exception("M1_WORKER_SCAN stage=background_failed request_id=%s", request_id)
+            _finish_m1_scan_request(
+                request_id, error_code=type(exc).__name__, retry=True,
+            )
     finally:
         _M1_BACKGROUND_LOCK.release()
 
@@ -1133,7 +1290,10 @@ def _run_m1_shadow_scan_job(
     with _connect() as scan_lock_conn:
         scan_lock_conn.autocommit = True
         lease_owner = uuid4().hex
-        if not _acquire_market_data_lease(lease_owner, wait_seconds=0, yield_to_research=True):
+        if not _acquire_market_data_lease(
+            lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            yield_to_research=True,
+        ):
             return {
                 "mode": "DEMO", "status": "M1_SCAN_SKIPPED_ALREADY_RUNNING",
                 "profit_manager": manager_result,
@@ -1684,7 +1844,7 @@ def _claim_next_research_job():
                 FOR UPDATE SKIP LOCKED LIMIT 1
             )
             UPDATE research_tournament_jobs AS job
-            SET status='starting', attempts=attempts+1, market_data_released_at=NULL, updated_at=NOW()
+            SET status='starting', attempts=attempts+1, market_data_released_at=NULL, error_code=NULL, updated_at=NOW()
             FROM next_job
             WHERE job.job_id=next_job.job_id
             RETURNING job.job_id, job.timeframe, job.pages, job.attempts
@@ -1749,6 +1909,103 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 "UPDATE research_tournament_jobs SET updated_at=NOW() WHERE job_id=%s",
                 (job_id,),
             )
+
+    def persist_history_page(symbol, page_number, cursor, candles, metadata, *, complete=False):
+        """Persist cumulative de-duplicated candles before yielding or process restart."""
+        checkpoint = {
+            "pages_fetched": int(page_number),
+            "cursor": int(cursor),
+            "candles": candles,
+            "metadata": metadata,
+            "complete": bool(complete),
+        }
+        with _connect() as checkpoint_conn:
+            checkpoint_conn.execute(
+                """
+                UPDATE research_tournament_jobs
+                SET history_checkpoint_json = jsonb_set(
+                    COALESCE(history_checkpoint_json, '{}'::jsonb),
+                    ARRAY[%s], %s::jsonb, TRUE
+                ), updated_at=NOW()
+                WHERE job_id=%s AND status IN ('starting','running')
+                """,
+                (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
+            )
+
+    def persist_spread_page(symbol, quote_state):
+        """Persist the exact BID/ASK page cursor and cumulative ticks before yielding."""
+        checkpoint = {"complete": False, "quote_state": quote_state}
+        with _connect() as checkpoint_conn:
+            checkpoint_conn.execute(
+                """
+                UPDATE research_tournament_jobs
+                SET spread_checkpoint_json = jsonb_set(
+                    COALESCE(spread_checkpoint_json, '{}'::jsonb),
+                    ARRAY[%s], %s::jsonb, TRUE
+                ), updated_at=NOW()
+                WHERE job_id=%s AND status IN ('starting','running')
+                """,
+                (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
+            )
+
+    def persist_spread_symbol(symbol, checkpoint):
+        """Persist each completed empirical spread result for restart-safe reuse."""
+        with _connect() as checkpoint_conn:
+            checkpoint_conn.execute(
+                """
+                UPDATE research_tournament_jobs
+                SET spread_checkpoint_json = jsonb_set(
+                    COALESCE(spread_checkpoint_json, '{}'::jsonb),
+                    ARRAY[%s], %s::jsonb, TRUE
+                ), updated_at=NOW()
+                WHERE job_id=%s AND status IN ('starting','running')
+                """,
+                (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
+            )
+
+    def yield_market_data_at_checkpoint(stage):
+        """Yield between broker requests so M1 can run, then resume this job."""
+        nonlocal market_data_lease_thread, market_data_lease_stop, market_data_lease_lost
+        _assert_research_enabled(job_id, f"before_yield:{stage}")
+        logger.info("RESEARCH_JOB stage=market_data_yield job_id=%s checkpoint=%s", job_id, stage)
+        market_data_lease_stop.set()
+        if market_data_lease_thread is not None:
+            market_data_lease_thread.join(timeout=2)
+            market_data_lease_thread = None
+        _release_market_data_lease(market_data_lease_owner)
+        with _connect() as release_conn:
+            release_conn.execute(
+                "UPDATE research_tournament_jobs SET market_data_released_at=NOW(), updated_at=NOW() WHERE job_id=%s AND status='running'",
+                (job_id,),
+            )
+        _assert_research_enabled(job_id, f"after_yield_release:{stage}")
+        # M1 performs profit protection/reconciliation before requesting this lease.
+        # Keep the lease free briefly so an already-dispatched M1 worker can acquire it.
+        time.sleep(MARKET_DATA_M1_PRIORITY_GRACE_SECONDS)
+        _assert_research_enabled(job_id, f"after_m1_priority_window:{stage}")
+        if not _acquire_market_data_lease(
+            market_data_lease_owner,
+            wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            abort_if=lambda: not _research_runs_enabled(),
+        ):
+            raise RuntimeError("research_market_data_lock_wait_timeout")
+        with _connect() as reacquire_conn:
+            reacquire_conn.execute(
+                "UPDATE research_tournament_jobs SET market_data_released_at=NULL, updated_at=NOW() WHERE job_id=%s AND status='running'",
+                (job_id,),
+            )
+        market_data_lease_stop = threading.Event()
+        market_data_lease_lost = threading.Event()
+        market_data_lease_thread = threading.Thread(
+            target=_market_data_lease_heartbeat,
+            args=(market_data_lease_owner, market_data_lease_stop, market_data_lease_lost, "research"),
+            name=f"research-lease-resume-{job_id[:8]}",
+            daemon=True,
+        )
+        market_data_lease_thread.start()
+        _assert_market_data_lease(market_data_lease_lost, "research")
+        _assert_research_enabled(job_id, f"after_yield_reacquire:{stage}")
+        logger.info("RESEARCH_JOB stage=market_data_resumed job_id=%s checkpoint=%s", job_id, stage)
 
     try:
         if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
@@ -1829,12 +2086,23 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "before_historical_collection")
         progress("historical_candle_collection_start")
+        with _connect() as checkpoint_conn:
+            checkpoint_row = checkpoint_conn.execute(
+                "SELECT history_checkpoint_json FROM research_tournament_jobs WHERE job_id=%s",
+                (job_id,),
+            ).fetchone()
+        history_resume_state = checkpoint_row[0] if checkpoint_row and checkpoint_row[0] else {}
         history = fetch_demo_research_history(
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
             symbols=list(MAJOR_PAIRS), period=timeframe,
             count=500, pages=pages, timeout=25,
             authorized_accounts=accounts,
+            resume_state=history_resume_state,
+            page_persist=persist_history_page,
+            page_checkpoint=lambda symbol, page, cursor: yield_market_data_at_checkpoint(
+                f"candle_page:{symbol}:{page}"
+            ),
         )
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "after_historical_collection")
@@ -1844,11 +2112,28 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             for symbol in MAJOR_PAIRS
         }
         progress("historical_spread_collection_start")
+        with _connect() as checkpoint_conn:
+            spread_checkpoint_row = checkpoint_conn.execute(
+                "SELECT spread_checkpoint_json FROM research_tournament_jobs WHERE job_id=%s",
+                (job_id,),
+            ).fetchone()
+        spread_resume_state = spread_checkpoint_row[0] if spread_checkpoint_row and spread_checkpoint_row[0] else {}
         spread_costs = collect_empirical_spread_costs(
             history, client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
             pip_sizes=pip_sizes, authorized_accounts=accounts,
             minimum_paired_quotes=500,
+            resume_state=spread_resume_state,
+            symbol_result_checkpoint=persist_spread_symbol,
+            page_checkpoint=lambda symbol, checkpoint: (
+                persist_spread_page(symbol, checkpoint),
+                yield_market_data_at_checkpoint(
+                    f"spread_quote_page:{symbol}:{checkpoint.get('total_pages', 0)}"
+                ),
+            ),
+            symbol_checkpoint=lambda symbol: yield_market_data_at_checkpoint(
+                f"spread_symbol:{symbol}"
+            ),
         )
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "after_spread_collection")

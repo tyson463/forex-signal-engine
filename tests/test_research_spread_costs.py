@@ -135,3 +135,78 @@ def test_spread_costs_reject_fractional_or_boolean_quote_counts():
         )
         assert result["spreads_pips"] == {}
         assert "sample_count_type=" in result["errors"]["EURUSD"]
+
+
+def test_spread_collection_invokes_symbol_checkpoint_before_broker_fetch():
+    events = []
+
+    def fetcher(**kwargs):
+        events.append("fetch")
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {
+                "overall": {"sample_count": 600, "p90": 0.9},
+            },
+        }
+
+    collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+        symbol_checkpoint=lambda symbol: events.append("checkpoint:" + symbol),
+    )
+    assert events == ["checkpoint:EURUSD", "fetch"]
+
+
+def test_spread_collection_restores_completed_symbol_without_broker_refetch():
+    def forbidden_fetch(**kwargs):
+        raise AssertionError("completed spread symbol must be restored from its durable checkpoint")
+
+    saved_report = {
+        "spread_cost_pips_by_utc_hour_p90": {"7": 0.7},
+        "spread_cost_pips_p50": 0.6,
+        "spread_cost_pips_p90": 0.9,
+        "spread_cost_pips_p95": 1.1,
+        "paired_quote_count": 600,
+        "zero_spread_quote_count": 0,
+        "bid_count": 610, "ask_count": 612, "page_count": 4,
+        "by_utc_hour": {"7": {"sample_count": 80, "p90": 0.7}},
+        "sample_window_days": 3, "quote_window_hours": 24,
+        "source": "historical_demo_bid_ask_ticks",
+        "cost_method": "per_symbol_empirical_p90_spread_proxy",
+    }
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=forbidden_fetch,
+        resume_state={"EURUSD": {
+            "complete": True, "cost": 0.9,
+            "hourly": {"7": 0.7}, "report": saved_report,
+        }},
+    )
+    assert result["spreads_pips"] == {"EURUSD": 0.9}
+    assert result["spreads_pips_by_utc_hour"] == {"EURUSD": {"7": 0.7}}
+    assert result["reports"]["EURUSD"] == saved_report
+
+
+def test_spread_collection_persists_each_completed_symbol_result():
+    persisted = []
+    def fetcher(**kwargs):
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {"overall": {"sample_count": 600, "p90": 0.9}},
+        }
+    collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+        symbol_result_checkpoint=lambda symbol, checkpoint: persisted.append((symbol, checkpoint)),
+    )
+    assert persisted[0][0] == "EURUSD"
+    assert persisted[0][1]["complete"] is True
+    assert persisted[0][1]["cost"] == 0.9

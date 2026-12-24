@@ -123,3 +123,55 @@ def test_history_pager_continues_after_499_of_500_bars_even_when_has_more_false(
     assert item["pages_fetched"] == 2
     assert item["candle_count"] == 998
     assert result["orders_submitted"] is False
+
+
+def test_history_pager_invokes_safe_checkpoint_after_each_successful_page():
+    checkpoints = []
+
+    calls = []
+
+    def fetcher(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return page("EURUSD", [candle(600), candle(660)], has_more=False)
+        return page("EURUSD", [], has_more=False)
+
+    fetch_demo_research_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD"], period="M1",
+        count=200, pages=2, end_timestamp_ms=9999999, fetch_page=fetcher,
+        page_checkpoint=lambda symbol, page_number, cursor: checkpoints.append(
+            (symbol, page_number, cursor)
+        ),
+    )
+    assert len(calls) == 2
+    assert checkpoints == [("EURUSD", 1, 599999)]
+
+
+def test_history_resume_uses_durable_cursor_and_deduplicated_candles():
+    calls = []
+    def fetcher(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return page("EURUSD", [candle(480), candle(540), candle(600)], has_more=False)
+        return page("EURUSD", [], has_more=False)
+
+    persisted = []
+    result = fetch_demo_research_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD"], period="M1", count=200,
+        pages=4, end_timestamp_ms=9999999, fetch_page=fetcher,
+        resume_state={"EURUSD": {
+            "pages_fetched": 1, "cursor": 599999,
+            "candles": [candle(600), candle(660), candle(720)],
+            "metadata": {}, "complete": False,
+        }},
+        page_persist=lambda *args, **kwargs: persisted.append((args, kwargs)),
+    )
+    assert calls[0]["to_timestamp_ms"]["EURUSD"] == 599999
+    assert [x["timestamp"] for x in result["history"]["EURUSD"]["candles"]] == [
+        480, 540, 600, 660, 720,
+    ]
+    assert result["history"]["EURUSD"]["pages_fetched"] == 2
+    assert len(persisted) == 2
+    assert persisted[-1][1]["complete"] is True
