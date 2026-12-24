@@ -136,6 +136,7 @@ def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: lis
 MARKET_DATA_LEASE_SECONDS = 300
 MARKET_DATA_LEASE_HEARTBEAT_SECONDS = 30
 MARKET_DATA_M1_PRIORITY_GRACE_SECONDS = 20
+M1_SCAN_QUEUE_ADVISORY_LOCK_KEY = 728104311
 MARKET_DATA_RESEARCH_WAIT_SECONDS = 20 * 60
 
 
@@ -1064,6 +1065,7 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
     # interrupt broker I/O after the 202 acknowledgement. The worker's own
     # locks still serialize profit protection and the full M1 scan independently.
     with _connect() as request_conn:
+        request_conn.execute("SELECT pg_advisory_xact_lock(%s)", (M1_SCAN_QUEUE_ADVISORY_LOCK_KEY,))
         request_row = request_conn.execute("""
             INSERT INTO m1_scan_requests (status)
             VALUES ('queued')
@@ -1103,6 +1105,7 @@ def ctrader_m1_shadow_scan(x_start_key: str | None = Header(default=None)):
 def _claim_m1_scan_request():
     """Claim one durable M1 request; recover only after its market-data lease expires."""
     with _connect() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (M1_SCAN_QUEUE_ADVISORY_LOCK_KEY,))
         conn.execute("""
             UPDATE m1_scan_requests SET status='failed',
                 error_code='retry_budget_exhausted', completed_at=NOW()
@@ -1159,6 +1162,7 @@ def _finish_m1_scan_request(request_id, *, result=None, error_code=None, retry=F
     """Persist outcome; transient failures remain queued for the next trigger."""
     if retry:
         with _connect() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (M1_SCAN_QUEUE_ADVISORY_LOCK_KEY,))
             conn.execute("""
                 UPDATE m1_scan_requests AS request
                 SET status=CASE
