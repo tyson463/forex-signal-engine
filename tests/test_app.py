@@ -283,7 +283,13 @@ def test_completed_research_job_exposes_persisted_safety_flags(monkeypatch):
     payload = {"research_only": True, "execution_enabled": False, "orders_submitted": False}
     class Result:
         def fetchone(self):
-            return ("completed", "M15", 8, now, now, payload, None)
+            return (
+                "completed", "M15", 8, now, now, payload, None,
+                "completed", None,
+                {"EURUSD": {"pages_fetched": 8, "candles": [{"timestamp": 1}], "complete": True, "metadata": {}}},
+                {"EURUSD": {"complete": True, "quote_state": {"total_pages": 2}}},
+                None, 1, 0,
+            )
     class Connection:
         def execute(self, query, params=None):
             assert "FROM research_tournament_jobs" in query
@@ -298,6 +304,11 @@ def test_completed_research_job_exposes_persisted_safety_flags(monkeypatch):
     assert result["research_only"] is True
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
+    assert result["progress"]["stage"] == "completed"
+    assert result["progress"]["history_symbols_completed"] == 1
+    assert result["progress"]["history_pages_fetched"] == 8
+    assert result["progress"]["history_candles_saved"] == 1
+    assert result["progress"]["spread_symbols_completed"] == 1
     payload["execution_enabled"] = True
     payload["orders_submitted"] = True
     unsafe = app_module.get_research_tournament_job("job-123", x_start_key="valid")
