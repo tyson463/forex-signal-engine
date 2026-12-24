@@ -71,7 +71,7 @@ jobs:
             --output "${response}" --write-out "%{http_code}" \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
-            "${base}/research/tournament?timeframe=M15&pages=8")"
+            "${base}/research/tournament?timeframe=M15&pages=12")"
           if [ "${code}" != "202" ]; then
             echo "::error::Research job was not accepted or resumed (HTTP ${code})."
             cat "${response}"
