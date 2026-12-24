@@ -7,6 +7,7 @@ remain explicit. No synthetic candles or broker orders are created.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from math import isfinite
 
 from ctrader_auth import CTraderAuthError
 from ctrader_historical_data import fetch_demo_historical_candles_batch
@@ -128,6 +129,7 @@ def fetch_demo_research_history(
                     if prior is not None and prior != value:
                         raise ValueError(f"broker {key} changed between pages for {symbol}")
                     symbol_metadata[symbol][key] = value
+            valid_page_timestamps = []
             for candle in candles:
                 quality[symbol]["received_candle_observations"] += 1
                 if not isinstance(candle, dict):
@@ -142,10 +144,9 @@ def fetch_demo_research_history(
                     continue
                 if timestamp % PERIOD_SECONDS[period] != 0:
                     quality[symbol]["timestamp_alignment_violation_count"] += 1
-                    continue
                 prices = [candle.get(key) for key in ("open", "high", "low", "close")]
                 if any(isinstance(value, bool) or not isinstance(value, (int, float))
-                       or not __import__("math").isfinite(value) or value <= 0
+                       or not isfinite(value) or value <= 0
                        for value in prices):
                     quality[symbol]["invalid_ohlc_count"] += 1
                     continue
@@ -153,11 +154,16 @@ def fetch_demo_research_history(
                 if high < max(open_price, close, low) or low > min(open_price, close, high):
                     quality[symbol]["invalid_ohlc_count"] += 1
                     continue
+                valid_page_timestamps.append(timestamp)
                 if timestamp in by_timestamp[symbol]:
                     quality[symbol]["duplicate_timestamp_observations"] += 1
                 by_timestamp[symbol][timestamp] = candle
 
-            earliest = min(int(candle["timestamp"]) for candle in candles)
+            if not valid_page_timestamps:
+                errors[symbol].append("page contained no valid complete OHLC candles")
+                active.remove(symbol)
+                continue
+            earliest = min(valid_page_timestamps)
             next_cursor = earliest * 1000 - 1
             if next_cursor >= cursors[symbol]:
                 raise ValueError(f"historical cursor failed to move backwards for {symbol}")
