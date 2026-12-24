@@ -271,3 +271,58 @@ def test_research_queue_claim_is_guarded_by_runtime_switch(monkeypatch):
     assert app_module._claim_next_research_job() is None
     assert "research_runtime_control" in captured[0]
     assert "control.enabled=TRUE" in captured[0]
+
+
+
+def test_completed_research_job_exposes_persisted_safety_flags(monkeypatch):
+    from contextlib import contextmanager
+    from datetime import datetime, timezone
+    import app as app_module
+
+    now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+    payload = {"research_only": True, "execution_enabled": False, "orders_submitted": False}
+    class Result:
+        def fetchone(self):
+            return ("completed", "M15", 8, now, now, payload, None)
+    class Connection:
+        def execute(self, query, params=None):
+            assert "FROM research_tournament_jobs" in query
+            assert params == ("job-123",)
+            return Result()
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    result = app_module.get_research_tournament_job("job-123", x_start_key="valid")
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+    payload["execution_enabled"] = True
+    payload["orders_submitted"] = True
+    unsafe = app_module.get_research_tournament_job("job-123", x_start_key="valid")
+    assert unsafe["execution_enabled"] is True
+    assert unsafe["orders_submitted"] is True
+    payload.pop("execution_enabled")
+    incomplete = app_module.get_research_tournament_job("job-123", x_start_key="valid")
+    assert incomplete["execution_enabled"] is None
+
+
+def test_research_history_coverage_persists_data_quality_and_time_window():
+    from app import _research_history_coverage
+    history = {"history": {"EURUSD": {
+        "candle_count": 3, "candles": [{"timestamp": 60}, {"timestamp": 120}, {"timestamp": 240}],
+        "pages_fetched": 2, "segment_lengths": [2, 1], "gap_count": 1, "contiguous": False,
+        "expected_bar_count": 4, "observed_bar_count": 3, "missing_bar_count": 1,
+        "coverage_ratio": 0.75, "data_quality": {"duplicate_timestamp_observations": 1, "invalid_ohlc_count": 2}, "errors": [],
+    }}}
+    costs = {"reports": {"EURUSD": {"spread_cost_pips_p95": 1.2}}, "errors": {}}
+    result = _research_history_coverage(history, costs)["EURUSD"]
+    assert result["expected_bar_count"] == 4
+    assert result["observed_bar_count"] == 3
+    assert result["missing_bar_count"] == 1
+    assert result["coverage_ratio"] == 0.75
+    assert result["data_quality"]["invalid_ohlc_count"] == 2
+    assert result["first_candle_timestamp"] == 60
+    assert result["last_candle_timestamp"] == 240
+    assert result["historical_spread_cost"]["spread_cost_pips_p95"] == 1.2
