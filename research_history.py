@@ -111,7 +111,8 @@ def fetch_demo_research_history(
             if saved.get("complete") is True:
                 active.discard(symbol)
 
-    for _ in range(pages):
+    while active:
+        active = {symbol for symbol in active if page_counts[symbol] < pages}
         if not active:
             break
         page_cursors = {symbol: cursors[symbol] for symbol in active}
