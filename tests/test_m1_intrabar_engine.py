@@ -85,6 +85,9 @@ def test_one_entry_claim_is_unique_per_account_symbol_and_candle():
     decision = {
         "signal": "BUY", "symbol": "EURUSD", "candle_timestamp": 1200,
         "strategy_version": STRATEGY_VERSION,
+        "mode": "DEMO", "research_only": True,
+        "execution_enabled": False, "orders_submitted": False,
+        "live_trading_enabled": False,
     }
     assert reserve_one_entry_for_candle(conn, account_id=123, decision=decision) is True
     assert reserve_one_entry_for_candle(conn, account_id=123, decision=decision) is False
