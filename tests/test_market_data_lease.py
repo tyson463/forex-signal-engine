@@ -156,3 +156,28 @@ def test_research_market_data_lease_wait_can_abort_when_runtime_paused(monkeypat
     else:
         raise AssertionError("paused research must stop while waiting for the shared lease")
     assert connection.calls == []
+
+
+def test_m1_request_claim_recovers_only_after_market_data_lease_expires(monkeypatch):
+    connection = _Connection(responses=[(17, 2)])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    assert app._claim_m1_scan_request() == (17, 2)
+    sql, _params = connection.calls[0]
+    assert "m1_scan_requests" in sql
+    assert "FOR UPDATE SKIP LOCKED" in sql
+    assert "started_at < NOW() - INTERVAL '5 minutes'" in sql
+    assert "NOT EXISTS" in sql
+    assert "market_data_scan_leases" in sql
+    assert "attempts < 5" in sql
+
+
+def test_m1_request_retry_is_coalesced_when_another_request_is_pending(monkeypatch):
+    connection = _Connection(responses=[None])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    app._finish_m1_scan_request(17, error_code="yielded_to_research", retry=True)
+    sql, params = connection.calls[0]
+    assert "retry_coalesced_into_pending_request" in sql
+    assert "queued.id <> request.id" in sql
+    assert params == ("yielded_to_research", 17)
