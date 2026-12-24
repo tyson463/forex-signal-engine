@@ -428,8 +428,7 @@ def test_single_position_closes_at_verified_profit_floor():
             {"position_id": 91, "net_unrealized_pnl": 7.25, "open_timestamp_ms": 1_000},
         ],
     }
-    samples = {91: [(100_000, 7.10), (220_000, 7.25)]}
-    result = choose_weaker_position(data, samples, 230_000)
+    result = choose_weaker_position(data, {}, 230_000)
     assert result["action"] == "CLOSE_WEAKER"
     assert result["position_id"] == 91
     assert result["keep_position_id"] is None
