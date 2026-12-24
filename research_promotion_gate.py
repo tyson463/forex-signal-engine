@@ -95,7 +95,7 @@ def _metrics(rows, *, comparisons, alpha):
     }
 
 
-def rank_strategy_cells(rows, *, strategies=DEFAULT_STRATEGIES,
+def rank_strategy_cells(rows, *, strategies=DEFAULT_STRATEGIES, symbols=None, regimes=None,
                         min_samples=48, min_independent_groups=30, alpha=0.01):
     """Return the complete symbol × direction × regime × strategy matrix.
 
@@ -110,8 +110,8 @@ def rank_strategy_cells(rows, *, strategies=DEFAULT_STRATEGIES,
     strategy_names = tuple(dict.fromkeys(str(s) for s in strategies))
     if not strategy_names:
         raise ValueError("strategies cannot be empty")
-    symbols = sorted({r["symbol"] for r in clean})
-    regimes = sorted({r["regime"] for r in clean})
+    symbols = sorted(set(symbols) if symbols is not None else {r["symbol"] for r in clean})
+    regimes = sorted(set(regimes) if regimes is not None else {r["regime"] for r in clean})
     directions = ("BUY", "SELL")
     cells = list(product(symbols, directions, regimes, strategy_names))
     comparisons = max(1, len(cells))
@@ -183,6 +183,8 @@ def rolling_purged_oos(rows, *, strategies=DEFAULT_STRATEGIES, folds=4,
     if folds < 2:
         raise ValueError("folds must be >= 2")
     boundaries = _rolling_boundaries(clean, folds)
+    all_symbols = sorted({r["symbol"] for r in clean})
+    all_regimes = sorted({r["regime"] for r in clean})
     fold_reports = []
     for fold_index, (start, end) in enumerate(boundaries, 1):
         train = [r for r in clean if r["label_end_timestamp"] < start]
@@ -195,12 +197,12 @@ def rolling_purged_oos(rows, *, strategies=DEFAULT_STRATEGIES, folds=4,
         train = [r for r in train if r["independence_group"] not in overlap]
         validation = [r for r in validation if r["independence_group"] not in overlap]
         train_report = rank_strategy_cells(
-            train, strategies=strategies, min_samples=min_train_samples,
-            min_independent_groups=min_train_groups, alpha=alpha,
+            train, strategies=strategies, symbols=all_symbols, regimes=all_regimes,
+            min_samples=min_train_samples, min_independent_groups=min_train_groups, alpha=alpha,
         )
         validation_report = rank_strategy_cells(
-            validation, strategies=strategies, min_samples=min_validation_samples,
-            min_independent_groups=min_validation_groups, alpha=alpha,
+            validation, strategies=strategies, symbols=all_symbols, regimes=all_regimes,
+            min_samples=min_validation_samples, min_independent_groups=min_validation_groups, alpha=alpha,
         )
         fold_reports.append({
             "fold": fold_index, "validation_start": start, "validation_end": end,
