@@ -7,6 +7,7 @@ remain explicit. No synthetic candles or broker orders are created.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from math import isfinite
 
 from ctrader_auth import CTraderAuthError
 from ctrader_historical_data import fetch_demo_historical_candles_batch
@@ -78,6 +79,14 @@ def fetch_demo_research_history(
     page_counts = {symbol: 0 for symbol in normalized}
     errors = {symbol: [] for symbol in normalized}
     symbol_metadata = {symbol: {} for symbol in normalized}
+    quality = {symbol: {
+        "received_candle_observations": 0,
+        "duplicate_timestamp_observations": 0,
+        "invalid_timestamp_count": 0,
+        "incomplete_candle_count": 0,
+        "invalid_ohlc_count": 0,
+        "timestamp_alignment_violation_count": 0,
+    } for symbol in normalized}
     if resume_state is not None:
         if not isinstance(resume_state, dict):
             raise ValueError("resume_state must be a mapping")
@@ -107,6 +116,7 @@ def fetch_demo_research_history(
             metadata = saved.get("metadata", {})
             if not isinstance(metadata, dict):
                 raise ValueError(f"invalid durable symbol metadata for {symbol}")
+            quality[symbol].update(metadata.pop("_data_quality", {}))
             symbol_metadata[symbol].update(metadata)
             if saved.get("complete") is True:
                 active.discard(symbol)
@@ -148,7 +158,7 @@ def fetch_demo_research_history(
                     page_persist(
                         symbol, page_counts[symbol], cursors[symbol],
                         [by_timestamp[symbol][key] for key in sorted(by_timestamp[symbol])],
-                        dict(symbol_metadata[symbol]), complete=True,
+                        {**symbol_metadata[symbol], "_data_quality": dict(quality[symbol])}, complete=True,
                     )
                 continue
 
@@ -160,15 +170,47 @@ def fetch_demo_research_history(
                     if prior is not None and prior != value:
                         raise ValueError(f"broker {key} changed between pages for {symbol}")
                     symbol_metadata[symbol][key] = value
+            valid_page_timestamps = []
             for candle in candles:
+                quality[symbol]["received_candle_observations"] += 1
+                if not isinstance(candle, dict):
+                    quality[symbol]["invalid_timestamp_count"] += 1
+                    continue
                 timestamp = candle.get("timestamp")
                 if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
-                    raise ValueError("broker candle has an invalid timestamp")
+                    quality[symbol]["invalid_timestamp_count"] += 1
+                    continue
                 if candle.get("complete") is not True:
-                    raise ValueError("broker returned an incomplete candle")
+                    quality[symbol]["incomplete_candle_count"] += 1
+                    continue
+                if timestamp % PERIOD_SECONDS[period] != 0:
+                    quality[symbol]["timestamp_alignment_violation_count"] += 1
+                    continue
+                prices = [candle.get(key) for key in ("open", "high", "low", "close")]
+                if any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       or not isfinite(value) or value <= 0 for value in prices):
+                    quality[symbol]["invalid_ohlc_count"] += 1
+                    continue
+                open_price, high, low, close = prices
+                if high < max(open_price, close, low) or low > min(open_price, close, high):
+                    quality[symbol]["invalid_ohlc_count"] += 1
+                    continue
+                valid_page_timestamps.append(timestamp)
+                if timestamp in by_timestamp[symbol]:
+                    quality[symbol]["duplicate_timestamp_observations"] += 1
                 by_timestamp[symbol][timestamp] = candle
 
-            earliest = min(int(candle["timestamp"]) for candle in candles)
+            if not valid_page_timestamps:
+                errors[symbol].append("page contained no valid complete OHLC candles")
+                active.remove(symbol)
+                if page_persist is not None:
+                    page_persist(
+                        symbol, page_counts[symbol], cursors[symbol],
+                        [by_timestamp[symbol][key] for key in sorted(by_timestamp[symbol])],
+                        {**symbol_metadata[symbol], "_data_quality": dict(quality[symbol])}, complete=True,
+                    )
+                continue
+            earliest = min(valid_page_timestamps)
             next_cursor = earliest * 1000 - 1
             if next_cursor >= cursors[symbol]:
                 raise ValueError(f"historical cursor failed to move backwards for {symbol}")
@@ -177,7 +219,7 @@ def fetch_demo_research_history(
                 page_persist(
                     symbol, page_counts[symbol], cursors[symbol],
                     [by_timestamp[symbol][key] for key in sorted(by_timestamp[symbol])],
-                    dict(symbol_metadata[symbol]), complete=False,
+                    {**symbol_metadata[symbol], "_data_quality": dict(quality[symbol])}, complete=False,
                 )
             if page_checkpoint is not None:
                 page_checkpoint(symbol, page_counts[symbol], cursors[symbol])
@@ -192,6 +234,13 @@ def fetch_demo_research_history(
             candles, period_seconds=PERIOD_SECONDS[period],
         )
         gaps = max(0, len(segments) - 1)
+        timestamps = sorted(by_timestamp[symbol])
+        expected_bar_count = (
+            (timestamps[-1] - timestamps[0]) // PERIOD_SECONDS[period] + 1
+            if timestamps else 0
+        )
+        observed_bar_count = len(timestamps)
+        missing_bar_count = max(0, expected_bar_count - observed_bar_count)
         output[symbol] = {
             "symbol": symbol, "timeframe": period,
             **symbol_metadata[symbol],
@@ -200,6 +249,11 @@ def fetch_demo_research_history(
             "segments": segments,
             "segment_lengths": [len(segment) for segment in segments],
             "gap_count": gaps, "contiguous": bool(candles) and gaps == 0,
+            "expected_bar_count": expected_bar_count,
+            "observed_bar_count": observed_bar_count,
+            "missing_bar_count": missing_bar_count,
+            "coverage_ratio": round(observed_bar_count / expected_bar_count, 6) if expected_bar_count else 0.0,
+            "data_quality": dict(quality[symbol]),
             "errors": errors[symbol],
             "mode": "DEMO", "read_only": True,
             "research_only": True, "orders_submitted": False,

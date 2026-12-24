@@ -125,23 +125,28 @@ def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
     assert "SET status='starting', attempts=attempts+1" in sql
     assert "market_data_released_at=NULL" in sql
     assert "RETURNING job.job_id, job.timeframe, job.pages, job.attempts" in sql
+    assert "ORDER BY job.created_at DESC" in sql
 
 
 def test_research_queue_recovers_deploy_interrupted_jobs_separately_from_attempts(monkeypatch):
-    connection = _Connection(responses=[None, None])
+    connection = _Connection(responses=[None, None, None])
     monkeypatch.setattr(app, "_connect", lambda: connection)
 
     app._recover_research_queue_jobs()
 
-    assert len(connection.calls) == 2
+    assert len(connection.calls) == 3
     first_sql, _ = connection.calls[0]
-    second_sql, _ = connection.calls[1]
+    superseded_sql, _ = connection.calls[1]
+    retry_sql, _ = connection.calls[2]
     assert "status IN ('starting','running')" in first_sql
     assert "interruptions < 3" in first_sql
     assert "attempts < 3" not in first_sql
-    assert "status='failed' AND error_code='worker_interrupted'" in second_sql
-    assert "interruptions < 3" in second_sql
-    assert "attempts < 3" not in second_sql
+    assert "superseded_by_newer_job" in superseded_sql
+    assert "newer.status IN ('queued','starting','running','completed')" in superseded_sql
+    assert "interrupted.error_code='worker_interrupted'" in retry_sql
+    assert "interruptions < 3" in retry_sql
+    assert "attempts < 3" not in retry_sql
+    assert "NOT EXISTS" in retry_sql
 
 
 def test_research_market_data_lease_wait_can_abort_when_runtime_paused(monkeypatch):
