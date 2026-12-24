@@ -28,6 +28,17 @@ PIP_SIZES = {
 }
 
 
+def _timestamp_seconds(value):
+    """Normalize broker epoch timestamps (seconds or milliseconds) to UTC seconds."""
+    if value is None:
+        return None
+    try:
+        timestamp = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return timestamp / 1000.0 if timestamp > 10_000_000_000 else timestamp
+
+
 def ensure_m1_shadow_schema(conn):
     conn.execute("""
         CREATE TABLE IF NOT EXISTS candle_shadow_decisions (
@@ -259,6 +270,47 @@ def run_m1_shadow_scan(*, account_id, fetch_history, fetch_quotes, connect,
                 })
 
     # Fetch the live quote after historical bars so the bid/ask snapshot is as fresh as possible.
+    # Refresh stale completed histories BEFORE taking the live quote snapshot.
+    # Slow history refreshes must not age quotes for symbols scanned later.
+    history_check_now = float(
+        now_timestamp if now_timestamp is not None
+        else datetime.now(timezone.utc).timestamp()
+    )
+    for symbol in selected:
+        history_result = histories.get(symbol)
+        if not history_result:
+            continue
+        candles = history_result.get("candles", [])
+        if len(candles) < 15 or not isinstance(candles[-1], dict):
+            continue
+        if candles[-1].get("complete") is not True:
+            continue
+        candle_stamp = _timestamp_seconds(candles[-1].get("timestamp"))
+        max_history_age = period_seconds * 1.5
+        if candle_stamp is None or history_check_now - candle_stamp <= max_history_age:
+            continue
+        try:
+            refreshed = fetch_history(
+                account_id=account_id, symbol=symbol,
+                period=candle_period, count=200,
+            )
+            refreshed_candles = refreshed.get("candles", []) if isinstance(refreshed, dict) else []
+            if (len(refreshed_candles) >= 15
+                    and isinstance(refreshed_candles[-1], dict)
+                    and refreshed_candles[-1].get("complete") is True):
+                histories[symbol] = refreshed
+            else:
+                errors.append({
+                    "symbol": symbol,
+                    "error": "stale_history_refresh_incomplete",
+                })
+        except Exception as exc:
+            errors.append({
+                "symbol": symbol,
+                "error": "stale_history_refresh_failed",
+                "reason": str(exc)[:180],
+            })
+
     quotes_result = fetch_quotes(account_id=account_id, symbols=selected)
     quote_by_symbol = {
         row.get("symbol"): row for row in quotes_result.get("prices", [])
