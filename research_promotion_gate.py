@@ -46,6 +46,9 @@ def _validate(rows):
         if row.get("direction") not in ("BUY", "SELL"):
             raise ValueError("direction must be BUY or SELL")
         row["net_r"] = _finite(row.get("net_r"), "net_r")
+        # Simulator rows use exit_timestamp; persisted samples use label_end_timestamp.
+        if row.get("label_end_timestamp") is None:
+            row["label_end_timestamp"] = row.get("exit_timestamp")
         for field in ("entry_timestamp", "label_end_timestamp"):
             value = row.get(field)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)):
