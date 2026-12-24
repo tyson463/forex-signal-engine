@@ -3585,7 +3585,6 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             keeper = by_id.get(int(decision["keep_position_id"])) if decision.get("keep_position_id") is not None else None
             if (not target or (decision.get("keep_position_id") is not None and not keeper)
                     or not target.get("volume_protocol_units")
-                    or target.get("stop_loss") is None or target.get("take_profit") is None
                     or (keeper is not None and (keeper.get("stop_loss") is None or keeper.get("take_profit") is None))):
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_HELD", "account_id": account_id,
