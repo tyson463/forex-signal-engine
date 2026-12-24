@@ -184,3 +184,111 @@ def test_quote_history_rejects_invalid_symbol_and_quote_age_before_broker_access
         fetch_demo_historical_quote_history(
             symbol_id=10, max_quote_age_ms=60001, **kwargs,
         )
+
+
+def test_resumable_quote_history_checkpoints_between_independent_pages(monkeypatch):
+    from ctrader_historical_data import fetch_demo_historical_quote_history_resumable
+
+    accounts = [{"ctidTraderAccountId": 123, "isLive": False}]
+    monkeypatch.setattr(
+        "ctrader_historical_data._resolve_authorized_accounts",
+        lambda **kwargs: accounts,
+    )
+    requests = []
+    def page_fetcher(**kwargs):
+        requests.append((kwargs["quote_type"], kwargs["to_timestamp_ms"]))
+        # Two pages per side. The first page advertises an older inclusive cursor.
+        side = kwargs["quote_type"]
+        if kwargs["to_timestamp_ms"] == 2000:
+            ticks = [{"timestamp_ms": 1500, "price": 1.1002}]
+            more = True
+        else:
+            ticks = [{"timestamp_ms": 1000, "price": 1.1001}]
+            more = False
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "quote_type": side,
+            "ticks": ticks, "has_more": more,
+        }
+    monkeypatch.setattr(
+        "ctrader_historical_data.fetch_demo_historical_tick_page", page_fetcher,
+    )
+    checkpoints = []
+    result = fetch_demo_historical_quote_history_resumable(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbol_id=12, digits=5, pip_size=0.0001,
+        from_timestamp_ms=1000, to_timestamp_ms=2000,
+        window_size_ms=10000,
+        page_checkpoint=lambda state: checkpoints.append(state),
+    )
+    assert result["complete"] is True
+    assert result["page_count"] == 4
+    assert requests == [
+        ("BID", 2000), ("BID", 1500),
+        ("ASK", 2000), ("ASK", 1500),
+    ]
+    assert len(checkpoints) == 4
+    assert checkpoints[0]["cursor"] == 1500
+    assert checkpoints[-1]["window_index"] == 1
+
+
+def test_resumable_quote_history_restores_page_checkpoint_without_refetch(monkeypatch):
+    from ctrader_historical_data import fetch_demo_historical_quote_history_resumable
+
+    accounts = [{"ctidTraderAccountId": 123, "isLive": False}]
+    monkeypatch.setattr(
+        "ctrader_historical_data._resolve_authorized_accounts",
+        lambda **kwargs: accounts,
+    )
+    saved = {}
+    def interrupt_after_first_page(state):
+        saved.update(state)
+        raise RuntimeError("simulated worker interruption")
+    def first_page(**kwargs):
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "quote_type": "BID",
+            "ticks": [{"timestamp_ms": 1500, "price": 1.1002}],
+            "has_more": True,
+        }
+    monkeypatch.setattr(
+        "ctrader_historical_data.fetch_demo_historical_tick_page", first_page,
+    )
+    import pytest
+    kwargs = dict(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbol_id=12, digits=5, pip_size=0.0001,
+        from_timestamp_ms=1000, to_timestamp_ms=2000, window_size_ms=10000,
+    )
+    with pytest.raises(RuntimeError, match="simulated"):
+        fetch_demo_historical_quote_history_resumable(
+            **kwargs, page_checkpoint=interrupt_after_first_page,
+        )
+    assert saved["total_pages"] == 1
+    assert saved["cursor"] == 1500
+
+    calls = []
+    def resumed_page(**kwargs):
+        calls.append((kwargs["quote_type"], kwargs["to_timestamp_ms"]))
+        if kwargs["quote_type"] == "BID":
+            return {
+                "mode": "DEMO", "account_id": 123, "read_only": True,
+                "orders_submitted": False, "quote_type": "BID",
+                "ticks": [{"timestamp_ms": 1000, "price": 1.1001}],
+                "has_more": False,
+            }
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "quote_type": "ASK",
+            "ticks": [{"timestamp_ms": 1500, "price": 1.1004}],
+            "has_more": False,
+        }
+    monkeypatch.setattr(
+        "ctrader_historical_data.fetch_demo_historical_tick_page", resumed_page,
+    )
+    result = fetch_demo_historical_quote_history_resumable(
+        **kwargs, resume_state=saved,
+    )
+    assert result["complete"] is True
+    assert result["page_count"] == 3
+    assert calls == [("BID", 1500), ("ASK", 2000)]
