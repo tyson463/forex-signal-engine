@@ -4,7 +4,7 @@ import pytest
 
 from ctrader_tick_data import (
     MAX_TICK_WINDOW_MS, build_tick_request, decode_tick_series,
-    next_tick_page_to_timestamp, pair_bid_ask_ticks,
+    next_tick_page_to_timestamp, pair_bid_ask_ticks, summarize_bid_ask_tick_maps,
 )
 
 
