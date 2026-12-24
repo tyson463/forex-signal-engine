@@ -187,3 +187,14 @@ def test_m1_request_retry_is_coalesced_when_another_request_is_pending(monkeypat
     assert "retry_coalesced_into_pending_request" in sql
     assert "queued.id <> request.id" in sql
     assert params == ("yielded_to_research", 17)
+
+
+def test_research_claim_refuses_to_start_while_another_job_is_active(monkeypatch):
+    connection = _Connection(responses=[None])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    assert app._claim_next_research_job() is None
+    sql, _params = connection.calls[0]
+    assert "NOT EXISTS" in sql
+    assert "active.status IN ('starting','running')" in sql
+    assert "control.enabled=TRUE" in sql
