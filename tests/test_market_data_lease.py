@@ -126,6 +126,8 @@ def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
     assert "market_data_released_at=NULL" in sql
     assert "RETURNING job.job_id, job.timeframe, job.pages, job.attempts" in sql
     assert "ORDER BY job.created_at DESC" in sql
+    assert "LIMIT 1" in sql
+    assert sql.index("LIMIT 1") < sql.index("FOR UPDATE SKIP LOCKED")
 
 
 def test_research_queue_recovers_deploy_interrupted_jobs_separately_from_attempts(monkeypatch):
