@@ -54,7 +54,8 @@ def test_m1_scan_endpoint_dispatches_detached_daemon_thread(monkeypatch):
         "profit_manager_scheduled": True,
         "live_trading_enabled": False,
     }
-    assert "INSERT INTO m1_scan_requests" in connection.calls[0][0]
+    assert "pg_advisory_xact_lock" in connection.calls[0][0]
+    assert "INSERT INTO m1_scan_requests" in connection.calls[1][0]
 
 
 def test_m1_scan_endpoint_reports_worker_start_failure(monkeypatch):
