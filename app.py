@@ -1722,6 +1722,31 @@ def _start_research_queue_worker() -> None:
         _RESEARCH_QUEUE_THREAD.start()
 
 
+def _research_history_coverage(history: dict, spread_costs: dict) -> dict:
+    """Build a compact per-symbol history/cost quality manifest."""
+    coverage = {}
+    for symbol, item in history["history"].items():
+        candles = item.get("candles") or []
+        coverage[symbol] = {
+            "candle_count": item["candle_count"],
+            "pages_fetched": item["pages_fetched"],
+            "segment_lengths": item["segment_lengths"],
+            "gap_count": item["gap_count"],
+            "contiguous": item["contiguous"],
+            "expected_bar_count": item.get("expected_bar_count", 0),
+            "observed_bar_count": item.get("observed_bar_count", item["candle_count"]),
+            "missing_bar_count": item.get("missing_bar_count", 0),
+            "coverage_ratio": item.get("coverage_ratio", 0.0),
+            "data_quality": item.get("data_quality", {}),
+            "first_candle_timestamp": candles[0]["timestamp"] if candles else None,
+            "last_candle_timestamp": candles[-1]["timestamp"] if candles else None,
+            "errors": item["errors"],
+            "historical_spread_cost": spread_costs["reports"].get(symbol),
+            "historical_spread_error": spread_costs["errors"].get(symbol),
+        }
+    return coverage
+
+
 def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> None:
     """Background, read-only DEMO history collection and strategy simulation."""
     market_data_lease_owner = uuid4().hex
@@ -1889,30 +1914,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         )
         _assert_research_enabled(job_id, "after_simulation")
         progress("strategy_tournament_complete")
-        coverage = {
-            symbol: {
-                "candle_count": item["candle_count"],
-                "pages_fetched": item["pages_fetched"],
-                "segment_lengths": item["segment_lengths"],
-                "gap_count": item["gap_count"],
-                "contiguous": item["contiguous"],
-                "expected_bar_count": item.get("expected_bar_count", 0),
-                "observed_bar_count": item.get("observed_bar_count", item["candle_count"]),
-                "missing_bar_count": item.get("missing_bar_count", 0),
-                "coverage_ratio": item.get("coverage_ratio", 0.0),
-                "data_quality": item.get("data_quality", {}),
-                "first_candle_timestamp": (
-                    item["candles"][0]["timestamp"] if item.get("candles") else None
-                ),
-                "last_candle_timestamp": (
-                    item["candles"][-1]["timestamp"] if item.get("candles") else None
-                ),
-                "errors": item["errors"],
-                "historical_spread_cost": spread_costs["reports"].get(symbol),
-                "historical_spread_error": spread_costs["errors"].get(symbol),
-            }
-            for symbol, item in history["history"].items()
-        }
+        coverage = _research_history_coverage(history, spread_costs)
         tournament_summary = {
             key: tournament[key] for key in (
                 "symbols", "trade_count", "tournament",
