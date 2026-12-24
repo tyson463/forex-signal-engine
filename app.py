@@ -1862,7 +1862,8 @@ def _claim_next_research_job():
                       WHERE active.status IN ('starting','running')
                   )
                 ORDER BY job.created_at DESC, job.job_id
-                FOR UPDATE SKIP LOCKED LIMIT 1
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
             )
             UPDATE research_tournament_jobs AS job
             SET status='starting', attempts=attempts+1, market_data_released_at=NULL, error_code=NULL, updated_at=NOW()
