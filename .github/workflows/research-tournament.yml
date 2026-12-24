@@ -3,7 +3,7 @@ name: DEMO Research Tournament (read-only)
 on:
   schedule:
     # Short monitor windows; the persisted API job continues between sessions.
-    - cron: '*/15 * * * *'
+    - cron: '0 */4 * * *'
   workflow_dispatch:
 
 permissions:
@@ -40,6 +40,22 @@ jobs:
           ' >/dev/null
           echo "Verified service health: DEMO mode; live trading disabled."
 
+          control_file="$(mktemp)"
+          control_code="$(curl --silent --show-error --max-time 20 \
+            --output "${control_file}" --write-out "%{http_code}" \
+            --header "X-Start-Key: ${OAUTH_START_KEY}" \
+            "${base}/research/control")"
+          if [ "${control_code}" != "200" ]; then
+            echo "::error::Could not verify the research runtime switch (HTTP ${control_code})."
+            cat "${control_file}"
+            exit 1
+          fi
+          research_enabled="$(jq -er '.enabled' "${control_file}")"
+          if [ "${research_enabled}" != "true" ]; then
+            echo "Research runtime switch is ON: leaving the persisted job paused and its checkpoints untouched."
+            exit 0
+          fi
+
           response="$(mktemp)"
           code="$(curl --silent --show-error --max-time 30 \
             --output "${response}" --write-out "%{http_code}" \
@@ -62,7 +78,7 @@ jobs:
           job_id="$(jq -er '.job_id' "${response}")"
           jq '{job_id,status,timeframe,pages,symbols,research_only,execution_enabled,orders_submitted}' "${response}"
           echo "Monitoring persisted research job ${job_id} for at most 10 minutes."
-          echo "If still running, the next scheduled session resumes the same job; no checkpoint is discarded."
+          echo "The API enforces a one-hour maximum work slice and preserves checkpoints between sessions."
 
           for attempt in $(seq 1 20); do
             sleep 30
@@ -110,7 +126,7 @@ jobs:
             fi
           done
 
-          echo "Monitor window complete: research remains persisted and will be checked in the next scheduled session."
-          jq '{job_id,status,progress,completed_pages,total_pages,history_coverage,research_only,execution_enabled,orders_submitted}' "${status_file}"
+          echo "Monitor window complete: research remains persisted and will be checked in the next four-hour session."
+          jq '{job_id,status,progress,updated_at,error_code,research_only,execution_enabled,orders_submitted}' "${status_file}"
           # This is a successful monitoring handoff, not a claim that research completed.
           exit 0
