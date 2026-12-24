@@ -477,3 +477,52 @@ def test_mtf_execution_fallback_preserves_stale_m15_wait_status(monkeypatch):
     assert result["status"] == "WAIT_M15_STALE"
     assert result["reason"].startswith("M15 completed candle remains stale")
     assert result["orders_submitted"] is False
+
+
+def test_queued_research_between_sessions_does_not_preempt_m1(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    captured = []
+    class Result:
+        def fetchone(self):
+            return (False,)
+    class Connection:
+        def execute(self, query, params=None):
+            captured.append(query)
+            return Result()
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    assert app_module._research_tournament_needs_market_data() is False
+    query = captured[0]
+    assert "status='starting'" in query
+    assert "status='running'" in query
+    assert "market_data_released_at IS NULL" in query
+    assert "status IN ('queued','starting')" not in query
+
+
+def test_m1_market_data_lease_is_not_blocked_by_queued_research(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    captured = []
+    class Result:
+        def fetchone(self):
+            return ("m1-owner",)
+    class Connection:
+        def execute(self, query, params=None):
+            captured.append(query)
+            return Result()
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    assert app_module._acquire_market_data_lease(
+        "m1-owner", wait_seconds=0, yield_to_research=True,
+    ) is True
+    query = captured[0]
+    assert "status='starting'" in query
+    assert "status='running'" in query
+    assert "status IN ('queued','starting')" not in query

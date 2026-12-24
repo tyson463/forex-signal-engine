@@ -62,7 +62,7 @@ def test_market_data_lease_renew_and_release_are_owner_scoped(monkeypatch):
 
 
 
-def test_m1_lease_acquisition_yields_atomically_when_research_is_queued(monkeypatch):
+def test_m1_lease_acquisition_yields_atomically_when_research_is_active(monkeypatch):
     connection = _Connection(responses=[None])
     monkeypatch.setattr(app, "_connect", lambda: connection)
 
@@ -74,14 +74,16 @@ def test_m1_lease_acquisition_yields_atomically_when_research_is_queued(monkeypa
     assert "SELECT %s, %s" in sql
     assert "NOT EXISTS" in sql
     assert "research_tournament_jobs" in sql
-    assert "status IN ('queued','starting')" in sql
+    assert "status='starting'" in sql
+    assert "status='running'" in sql
+    assert "status='queued'" not in sql
     assert "research_runtime_control" in sql
     assert "enabled=TRUE" in sql
     assert "market_data_released_at IS NULL" in sql
     assert params[0] == app.MARKET_DATA_SCAN_LOCK_KEY
 
 
-def test_market_data_lease_assertion_yields_when_research_is_queued(monkeypatch):
+def test_market_data_lease_assertion_yields_when_research_is_active(monkeypatch):
     connection = _Connection(responses=[(True,)])
     monkeypatch.setattr(app, "_connect", lambda: connection)
     lost_event = app.threading.Event()
@@ -94,7 +96,9 @@ def test_market_data_lease_assertion_yields_when_research_is_queued(monkeypatch)
         raise AssertionError("M1 worker must yield at a safe checkpoint")
     assert lost_event.is_set()
     assert "research_tournament_jobs" in connection.calls[0][0]
-    assert "status IN ('queued','starting')" in connection.calls[0][0]
+    assert "status='starting'" in connection.calls[0][0]
+    assert "status='running'" in connection.calls[0][0]
+    assert "status='queued'" not in connection.calls[0][0]
     assert "research_runtime_control" in connection.calls[0][0]
     assert "enabled=TRUE" in connection.calls[0][0]
 
@@ -103,10 +107,13 @@ def test_paused_research_job_does_not_preempt_m1_market_data_lease(monkeypatch):
     connection = _Connection(responses=[(False,)])
     monkeypatch.setattr(app, "_connect", lambda: connection)
 
-    assert app._research_tournament_is_queued() is False
+    assert app._research_tournament_needs_market_data() is False
     sql, _params = connection.calls[0]
     assert "research_runtime_control" in sql
     assert "enabled=TRUE" in sql
+    assert "status='starting'" in sql
+    assert "status='running'" in sql
+    assert "status='queued'" not in sql
 
 
 
