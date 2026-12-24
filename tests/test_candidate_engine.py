@@ -130,6 +130,18 @@ def test_candidate_engine_blocks_duplicate_symbol_position():
         )
 
 
+def test_completed_candle_age_uses_bar_close_timestamp():
+    from candidate_engine import completed_candle_age_seconds
+
+    # A broker timestamp is the M15 bar-open time; the candle closes 15 minutes later.
+    assert completed_candle_age_seconds(
+        {"last_timestamp": 1_000}, "M15", 2_800,
+    ) == 900
+    assert completed_candle_age_seconds(
+        {"last_timestamp": 1_000}, "M15", 1_900,
+    ) == 0
+
+
 def test_candidate_engine_rejects_stale_timeframe_features():
     features, quote, contract, conversion, account = fixtures()
     features["M15"]["last_timestamp"] = 1

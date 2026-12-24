@@ -30,7 +30,10 @@ from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss, n
 from ctrader_contract_data import fetch_demo_symbol_contract
 from market_features import calculate_features
 from multi_timeframe import score_multi_timeframe_setup
-from candidate_engine import CandidateError, build_demo_candidate
+from candidate_engine import (
+    CandidateError, build_demo_candidate, completed_candle_age_seconds,
+    TIMEFRAME_FRESHNESS_LIMITS, TIMEFRAME_SECONDS,
+)
 from ctrader_historical_data import fetch_demo_historical_candles, fetch_demo_historical_candles_batch
 from oauth_security import generate_oauth_state, validate_redirect_uri
 from demo_execution import DemoExecutionError, DemoExecutionNotSentError, _preflight, execute_reserved_demo_market_order, close_demo_position_for_profit
@@ -138,6 +141,7 @@ MARKET_DATA_LEASE_HEARTBEAT_SECONDS = 30
 MARKET_DATA_M1_PRIORITY_GRACE_SECONDS = 20
 M1_SCAN_QUEUE_ADVISORY_LOCK_KEY = 728104311
 MARKET_DATA_RESEARCH_WAIT_SECONDS = 20 * 60
+RESEARCH_RUN_BUDGET_SECONDS = 60 * 60
 
 
 def _acquire_market_data_lease(
@@ -372,6 +376,8 @@ def _init_schema() -> None:
             ON CONFLICT (id) DO NOTHING
         """)
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0")
+        conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS progress_stage TEXT")
+        conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ")
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS market_data_released_at TIMESTAMPTZ")
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS interruptions INTEGER NOT NULL DEFAULT 0")
         conn.execute("ALTER TABLE research_tournament_jobs ADD COLUMN IF NOT EXISTS history_checkpoint_json JSONB NOT NULL DEFAULT '{}'::jsonb")
@@ -1790,7 +1796,7 @@ def _recover_research_queue_jobs() -> None:
                 interruptions = interruptions + 1,
                 error_code = 'worker_interrupted', updated_at = NOW()
             WHERE status IN ('starting','running')
-              AND updated_at < NOW() - INTERVAL '5 minutes'
+              AND COALESCE(heartbeat_at, updated_at) < NOW() - INTERVAL '5 minutes'
         """)
         # Supersede older queued jobs when a newer run has already taken priority.
         conn.execute("""
@@ -1866,7 +1872,8 @@ def _claim_next_research_job():
                 FOR UPDATE SKIP LOCKED
             )
             UPDATE research_tournament_jobs AS job
-            SET status='starting', attempts=attempts+1, market_data_released_at=NULL, error_code=NULL, updated_at=NOW()
+            SET status='starting', attempts=attempts+1, market_data_released_at=NULL,
+                error_code=NULL, progress_stage='claimed', heartbeat_at=NOW(), updated_at=NOW()
             FROM next_job
             WHERE job.job_id=next_job.job_id
             RETURNING job.job_id, job.timeframe, job.pages, job.attempts
@@ -1952,13 +1959,14 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
     market_data_lease_thread = None
     heartbeat_stop = threading.Event()
     heartbeat_thread = None
+    attempt_started_monotonic = time.monotonic()
 
     def heartbeat():
         while not heartbeat_stop.wait(60):
             try:
                 with _connect() as heartbeat_conn:
                     heartbeat_conn.execute(
-                        "UPDATE research_tournament_jobs SET updated_at=NOW() WHERE job_id=%s AND status IN ('starting','running')",
+                        "UPDATE research_tournament_jobs SET heartbeat_at=NOW() WHERE job_id=%s AND status IN ('starting','running')",
                         (job_id,),
                     )
             except Exception:
@@ -1968,9 +1976,19 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         logger.info("RESEARCH_JOB stage=%s job_id=%s", stage, job_id)
         with _connect() as progress_conn:
             progress_conn.execute(
-                "UPDATE research_tournament_jobs SET updated_at=NOW() WHERE job_id=%s",
-                (job_id,),
+                "UPDATE research_tournament_jobs SET progress_stage=%s, heartbeat_at=NOW(), updated_at=NOW() WHERE job_id=%s",
+                (str(stage)[:120], job_id),
             )
+
+    def check_research_checkpoint(stage):
+        _assert_research_enabled(job_id, stage)
+        elapsed_seconds = time.monotonic() - attempt_started_monotonic
+        if elapsed_seconds >= RESEARCH_RUN_BUDGET_SECONDS:
+            logger.info(
+                "RESEARCH_JOB stage=run_budget_reached job_id=%s elapsed_seconds=%.1f budget_seconds=%s checkpoint=%s",
+                job_id, elapsed_seconds, RESEARCH_RUN_BUDGET_SECONDS, stage,
+            )
+            raise ResearchPaused("research_run_budget_reached")
 
     def persist_history_page(symbol, page_number, cursor, candles, metadata, *, complete=False):
         """Persist cumulative de-duplicated candles before yielding or process restart."""
@@ -1988,10 +2006,10 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 SET history_checkpoint_json = jsonb_set(
                     COALESCE(history_checkpoint_json, '{}'::jsonb),
                     ARRAY[%s], %s::jsonb, TRUE
-                ), updated_at=NOW()
+                ), progress_stage=%s, heartbeat_at=NOW(), updated_at=NOW()
                 WHERE job_id=%s AND status IN ('starting','running')
                 """,
-                (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
+                (symbol, json.dumps(checkpoint, allow_nan=False), f"history_page:{symbol}:{page_number}", job_id),
             )
 
     def persist_spread_page(symbol, quote_state):
@@ -2004,10 +2022,10 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 SET spread_checkpoint_json = jsonb_set(
                     COALESCE(spread_checkpoint_json, '{}'::jsonb),
                     ARRAY[%s], %s::jsonb, TRUE
-                ), updated_at=NOW()
+                ), progress_stage=%s, heartbeat_at=NOW(), updated_at=NOW()
                 WHERE job_id=%s AND status IN ('starting','running')
                 """,
-                (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
+                (symbol, json.dumps(checkpoint, allow_nan=False), f"spread_page:{symbol}", job_id),
             )
 
     def persist_spread_symbol(symbol, checkpoint):
@@ -2019,16 +2037,16 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 SET spread_checkpoint_json = jsonb_set(
                     COALESCE(spread_checkpoint_json, '{}'::jsonb),
                     ARRAY[%s], %s::jsonb, TRUE
-                ), updated_at=NOW()
+                ), progress_stage=%s, heartbeat_at=NOW(), updated_at=NOW()
                 WHERE job_id=%s AND status IN ('starting','running')
                 """,
-                (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
+                (symbol, json.dumps(checkpoint, allow_nan=False), f"spread_complete:{symbol}", job_id),
             )
 
     def yield_market_data_at_checkpoint(stage):
         """Yield between broker requests so M1 can run, then resume this job."""
         nonlocal market_data_lease_thread, market_data_lease_stop, market_data_lease_lost
-        _assert_research_enabled(job_id, f"before_yield:{stage}")
+        check_research_checkpoint(f"before_yield:{stage}")
         logger.info("RESEARCH_JOB stage=market_data_yield job_id=%s checkpoint=%s", job_id, stage)
         market_data_lease_stop.set()
         if market_data_lease_thread is not None:
@@ -2037,7 +2055,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         _release_market_data_lease(market_data_lease_owner)
         with _connect() as release_conn:
             release_conn.execute(
-                "UPDATE research_tournament_jobs SET market_data_released_at=NOW(), updated_at=NOW() WHERE job_id=%s AND status='running'",
+                "UPDATE research_tournament_jobs SET market_data_released_at=NOW(), heartbeat_at=NOW(), updated_at=NOW() WHERE job_id=%s AND status='running'",
                 (job_id,),
             )
         _assert_research_enabled(job_id, f"after_yield_release:{stage}")
@@ -2053,7 +2071,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             raise RuntimeError("research_market_data_lock_wait_timeout")
         with _connect() as reacquire_conn:
             reacquire_conn.execute(
-                "UPDATE research_tournament_jobs SET market_data_released_at=NULL, updated_at=NOW() WHERE job_id=%s AND status='running'",
+                "UPDATE research_tournament_jobs SET market_data_released_at=NULL, heartbeat_at=NOW(), updated_at=NOW() WHERE job_id=%s AND status='running'",
                 (job_id,),
             )
         market_data_lease_stop = threading.Event()
@@ -2098,7 +2116,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
 
         with _connect() as conn:
             conn.execute(
-                "UPDATE research_tournament_jobs SET status='running', updated_at=NOW() WHERE job_id=%s",
+                "UPDATE research_tournament_jobs SET status='running', progress_stage='initializing', heartbeat_at=NOW(), updated_at=NOW() WHERE job_id=%s",
                 (job_id,),
             )
             row = conn.execute("""
@@ -2232,7 +2250,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             {"history": usable_history},
             pip_sizes=pip_sizes, spreads_pips=spreads_pips,
             spreads_pips_by_utc_hour=spread_costs["spreads_pips_by_utc_hour"],
-            checkpoint=lambda stage: _assert_research_enabled(job_id, stage),
+            checkpoint=check_research_checkpoint,
         )
         _assert_research_enabled(job_id, "after_simulation")
         progress("strategy_tournament_complete")
@@ -2278,19 +2296,29 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 _persist_research_supervised_samples(conn, job_id, supervised_rows)
             conn.execute("""
                 UPDATE research_tournament_jobs
-                SET status='completed', result_json=%s::jsonb, error_code=NULL, updated_at=NOW()
+                SET status='completed', result_json=%s::jsonb, error_code=NULL,
+                    progress_stage='completed', heartbeat_at=NULL, updated_at=NOW()
                 WHERE job_id=%s
             """, (json.dumps(summary, allow_nan=False), job_id))
-    except ResearchPaused:
+    except ResearchPaused as exc:
         # Pausing is not a failed attempt: retain the same durable job for resume.
+        # The exact pause reason distinguishes an operator pause from the one-hour work-slice limit.
         try:
             with _connect() as conn:
                 conn.execute("""
                     UPDATE research_tournament_jobs
-                    SET status='queued', attempts=GREATEST(attempts-1, 0),
-                        market_data_released_at=NULL, error_code='research_paused', updated_at=NOW()
+                    SET status=CASE WHEN %s THEN 'paused' ELSE 'queued' END,
+                        attempts=GREATEST(attempts-1, 0),
+                        market_data_released_at=NULL, error_code=%s,
+                        progress_stage=CASE WHEN %s THEN 'budget_paused' ELSE 'paused' END,
+                        heartbeat_at=NULL, updated_at=NOW()
                     WHERE job_id=%s AND status IN ('starting','running')
-                """, (job_id,))
+                """, (
+                    str(exc) == "research_run_budget_reached",
+                    str(exc)[:80],
+                    str(exc) == "research_run_budget_reached",
+                    job_id,
+                ))
         except Exception:
             logger.exception("Could not requeue paused research job; job_id=%s", job_id)
     except Exception as exc:
@@ -2300,7 +2328,8 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             with _connect() as conn:
                 conn.execute("""
                     UPDATE research_tournament_jobs
-                    SET status='failed', error_code=%s, updated_at=NOW()
+                    SET status='failed', error_code=%s, progress_stage='failed',
+                        heartbeat_at=NULL, updated_at=NOW()
                     WHERE job_id=%s
                 """, (error_code, job_id))
         except Exception:
@@ -2379,11 +2408,19 @@ def start_research_tournament(
         """)
         active = conn.execute("""
             SELECT job_id,status,timeframe,pages FROM research_tournament_jobs
-            WHERE status IN ('queued','starting','running')
+            WHERE status IN ('queued','starting','running','paused')
             ORDER BY created_at DESC LIMIT 1
         """).fetchone()
         if active:
             active_job_id, active_status, active_timeframe, active_pages = active
+            if active_status == "paused":
+                conn.execute("""
+                    UPDATE research_tournament_jobs
+                    SET status='queued', progress_stage='resume_queued',
+                        heartbeat_at=NOW(), updated_at=NOW(), error_code=NULL
+                    WHERE job_id=%s AND status='paused'
+                """, (active_job_id,))
+                active_status = "queued"
             logger.info(
                 "RESEARCH_QUEUE stage=existing_active_job_reused job_id=%s status=%s",
                 active_job_id, active_status,
@@ -2418,12 +2455,16 @@ def get_research_tournament_job(
         # The durable queue worker owns stale-job recovery; polling must not
         # race recovery by marking a retryable job terminal.
         row = conn.execute("""
-            SELECT status,timeframe,pages,created_at,updated_at,result_json,error_code
+            SELECT status,timeframe,pages,created_at,updated_at,result_json,error_code,
+                   progress_stage,heartbeat_at,history_checkpoint_json,spread_checkpoint_json,
+                   market_data_released_at,attempts,interruptions
             FROM research_tournament_jobs WHERE job_id=%s
         """, (job_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Research job was not found.")
-    status,timeframe,pages,created_at,updated_at,result_json,error_code = row
+    (status,timeframe,pages,created_at,updated_at,result_json,error_code,
+     progress_stage,heartbeat_at,history_checkpoint_json,spread_checkpoint_json,
+     market_data_released_at,attempts,interruptions) = row
     if status == "completed":
         # Surface persisted safety claims verbatim; do not mask unsafe or absent flags.
         persisted_flags = result_json if isinstance(result_json, dict) else {}
@@ -2432,10 +2473,51 @@ def get_research_tournament_job(
         orders_submitted = persisted_flags.get("orders_submitted")
     else:
         research_only, execution_enabled, orders_submitted = True, False, False
+    history_state = history_checkpoint_json if isinstance(history_checkpoint_json, dict) else {}
+    spread_state = spread_checkpoint_json if isinstance(spread_checkpoint_json, dict) else {}
+    history_by_symbol = {}
+    for symbol, checkpoint in history_state.items():
+        checkpoint = checkpoint if isinstance(checkpoint, dict) else {}
+        candles = checkpoint.get("candles") or []
+        metadata = checkpoint.get("metadata") or {}
+        history_by_symbol[symbol] = {
+            "pages_fetched": int(checkpoint.get("pages_fetched") or 0),
+            "candles_saved": len(candles),
+            "complete": bool(checkpoint.get("complete")),
+            "cursor": checkpoint.get("cursor"),
+            "coverage_ratio": metadata.get("coverage_ratio"),
+            "missing_bar_count": metadata.get("missing_bar_count"),
+        }
+    spread_by_symbol = {}
+    for symbol, checkpoint in spread_state.items():
+        checkpoint = checkpoint if isinstance(checkpoint, dict) else {}
+        quote_state = checkpoint.get("quote_state") or {}
+        spread_by_symbol[symbol] = {
+            "complete": bool(checkpoint.get("complete")),
+            "pages_fetched": int(quote_state.get("total_pages") or quote_state.get("page_count") or 0),
+            "paired_quote_count": int(checkpoint.get("paired_quote_count") or 0),
+        }
+    progress = {
+        "stage": progress_stage or status,
+        "history_symbols_completed": sum(1 for item in history_by_symbol.values() if item["complete"]),
+        "history_symbols_total": len(MAJOR_PAIRS),
+        "history_pages_fetched": sum(item["pages_fetched"] for item in history_by_symbol.values()),
+        "history_page_limit": int(pages) * len(MAJOR_PAIRS),
+        "history_candles_saved": sum(item["candles_saved"] for item in history_by_symbol.values()),
+        "history_by_symbol": history_by_symbol,
+        "spread_symbols_completed": sum(1 for item in spread_by_symbol.values() if item["complete"]),
+        "spread_symbols_started": len(spread_by_symbol),
+        "spread_by_symbol": spread_by_symbol,
+        "market_data_released": market_data_released_at is not None,
+        "attempts": int(attempts or 0),
+        "interruptions": int(interruptions or 0),
+        "heartbeat_at": heartbeat_at.isoformat() if heartbeat_at else None,
+    }
     return {
         "job_id": job_id, "status": status, "timeframe": timeframe,
         "pages": pages, "created_at": created_at.isoformat(),
         "updated_at": updated_at.isoformat(),
+        "progress": progress,
         "result": result_json, "error_code": error_code,
         "research_only": research_only,
         "execution_enabled": execution_enabled,
@@ -2974,6 +3056,52 @@ def ctrader_demo_candidate(
                 **common, symbol=symbol, period=timeframe, count=250,
             )
             feature_sets[timeframe] = calculate_features(history_response["candles"])
+
+        # A stale M15 bar can be a transient broker-history response or a closed/
+        # stalled feed. Refresh it once, but never relax the 30-minute freshness
+        # gate or reuse the stale candle to produce a candidate.
+        m15_now = datetime.now(timezone.utc).timestamp()
+        m15_age = completed_candle_age_seconds(feature_sets["M15"], "M15", m15_now)
+        if m15_age > TIMEFRAME_FRESHNESS_LIMITS["M15"]:
+            logger.warning(
+                "DEMO candidate M15 history is stale for %s; refreshing once age_seconds=%.1f",
+                symbol, m15_age,
+            )
+            refreshed_m15 = fetch_demo_historical_candles(
+                **common, symbol=symbol, period="M15", count=250,
+            )
+            feature_sets["M15"] = calculate_features(refreshed_m15["candles"])
+            m15_now = datetime.now(timezone.utc).timestamp()
+            m15_age = completed_candle_age_seconds(feature_sets["M15"], "M15", m15_now)
+            if m15_age > TIMEFRAME_FRESHNESS_LIMITS["M15"]:
+                stamp = feature_sets["M15"]["last_timestamp"]
+                close_timestamp = float(stamp) + TIMEFRAME_SECONDS["M15"]
+                return {
+                    "mode": "DEMO",
+                    "status": "WAIT_M15_STALE",
+                    "candidate": False,
+                    "signal": "WAIT",
+                    "score": 0,
+                    "classification": "DATA_STALE",
+                    "reason": (
+                        "M15 completed candle remains stale after one broker refresh; "
+                        "the market may be closed or the broker history feed may be stalled. "
+                        "No candidate or order is permitted until a fresh completed M15 bar arrives."
+                    ),
+                    "data_quality": {
+                        "timeframe": "M15",
+                        "age_seconds": round(m15_age, 1),
+                        "max_age_seconds": TIMEFRAME_FRESHNESS_LIMITS["M15"],
+                        "last_timestamp": stamp,
+                        "close_timestamp": close_timestamp,
+                        "market_state": "CLOSED_OR_FEED_STALLED",
+                        "refresh_attempts": 1,
+                    },
+                    "research_only": bool(research_only),
+                    "execution_enabled": False,
+                    "orders_submitted": False,
+                }
+
         # Fetch executable and conversion quotes only after the slower candle
         # requests. If either quote chain is stale, retry the read-only market
         # data once; never relax the timestamp limits or reuse stale prices.

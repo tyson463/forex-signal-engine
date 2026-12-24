@@ -283,7 +283,13 @@ def test_completed_research_job_exposes_persisted_safety_flags(monkeypatch):
     payload = {"research_only": True, "execution_enabled": False, "orders_submitted": False}
     class Result:
         def fetchone(self):
-            return ("completed", "M15", 8, now, now, payload, None)
+            return (
+                "completed", "M15", 8, now, now, payload, None,
+                "completed", None,
+                {"EURUSD": {"pages_fetched": 8, "candles": [{"timestamp": 1}], "complete": True, "metadata": {}}},
+                {"EURUSD": {"complete": True, "quote_state": {"total_pages": 2}}},
+                None, 1, 0,
+            )
     class Connection:
         def execute(self, query, params=None):
             assert "FROM research_tournament_jobs" in query
@@ -298,6 +304,11 @@ def test_completed_research_job_exposes_persisted_safety_flags(monkeypatch):
     assert result["research_only"] is True
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
+    assert result["progress"]["stage"] == "completed"
+    assert result["progress"]["history_symbols_completed"] == 1
+    assert result["progress"]["history_pages_fetched"] == 8
+    assert result["progress"]["history_candles_saved"] == 1
+    assert result["progress"]["spread_symbols_completed"] == 1
     payload["execution_enabled"] = True
     payload["orders_submitted"] = True
     unsafe = app_module.get_research_tournament_job("job-123", x_start_key="valid")
@@ -358,6 +369,47 @@ def test_research_tournament_summary_fails_closed_on_missing_decision_reports():
     with pytest.raises(ValueError, match="specialist_rankings"):
         _research_tournament_summary({"trade_count": 0})
 
+
+
+def test_start_research_tournament_resumes_budget_paused_job(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    statements = []
+    class Result:
+        def __init__(self, row): self.row = row
+        def fetchone(self): return self.row
+
+    class Connection:
+        def execute(self, query, params=None):
+            normalized = " ".join(query.split())
+            statements.append((normalized, params))
+            if "SELECT job_id,status,timeframe,pages FROM research_tournament_jobs" in normalized:
+                return Result(("paused-job-789", "paused", "M15", 8))
+            return Result(None)
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    monkeypatch.setattr(app_module, "_research_runs_paused", lambda: False)
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+
+    result = app_module.start_research_tournament(
+        timeframe="M15", pages=8, x_start_key="valid",
+    )
+
+    assert result["job_id"] == "paused-job-789"
+    assert result["status"] == "queued"
+    assert result["reused_existing_job"] is True
+    assert any(
+        "SET status='queued'" in query and params == ("paused-job-789",)
+        for query, params in statements
+    )
+    assert not any("INSERT INTO research_tournament_jobs" in query for query, _ in statements)
 
 
 def test_start_research_tournament_reuses_existing_active_job(monkeypatch):
