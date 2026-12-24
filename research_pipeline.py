@@ -10,6 +10,7 @@ from research_tournament import (evaluate_directional_tournament, evaluate_tourn
 from research_dataset import (assign_overlapping_market_groups, assign_time_block_market_groups, build_context_supervised_dataset)
 from research_model import evaluate_supervised_walk_forward
 from specialist_strategy_discovery import (discover_specialists, validate_specialist_assignments)
+from research_promotion_gate import (DEFAULT_STRATEGIES, promotion_gate, rank_strategy_cells, rolling_purged_oos)
 
 
 def _utc_session(timestamp):
@@ -228,6 +229,24 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     )
     supervised_dataset = build_context_supervised_dataset(supervised_trades)
 
+    # Complete cell matrix plus rolling purged OOS validation. All strategies
+    # remain in the research universe; the promotion gate is a shortlist only.
+    strategy_universe = tuple(dict.fromkeys(
+        (*DEFAULT_STRATEGIES, *(trade["strategy"] for trade in all_trades))
+    ))
+    specialist_rankings = rank_strategy_cells(
+        all_trades, strategies=strategy_universe,
+        min_samples=48, min_independent_groups=30, alpha=0.01,
+    )
+    specialist_rolling_oos = rolling_purged_oos(
+        all_trades, strategies=strategy_universe, folds=4,
+        min_train_samples=48, min_train_groups=30,
+        min_validation_samples=24, min_validation_groups=15, alpha=0.01,
+    )
+    specialist_promotion_gate = promotion_gate(
+        specialist_rolling_oos, max_promotions=2, min_passing_folds=3,
+    )
+
     # Fit on the first 70% of each contiguous segment; score only the untouched
     # final 30%. Training labels must finish before the split; holdout labels
     # must start and finish within the holdout. Gaps never join segments.
@@ -310,6 +329,9 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "trades": all_trades, "tournament": evaluate_tournament(all_trades),
         "directional_tournament": evaluate_directional_tournament(all_trades),
         "specialist_discovery": specialist_discovery,
+        "specialist_rankings": specialist_rankings,
+        "specialist_rolling_oos": specialist_rolling_oos,
+        "specialist_promotion_gate": specialist_promotion_gate,
         "specialist_validation": specialist_validation_report,
         "cost_sensitivity": {
             "baseline": evaluate_tournament(all_trades),
