@@ -2304,11 +2304,18 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             with _connect() as conn:
                 conn.execute("""
                     UPDATE research_tournament_jobs
-                    SET status='queued', attempts=GREATEST(attempts-1, 0),
+                    SET status=CASE WHEN %s THEN 'paused' ELSE 'queued' END,
+                        attempts=GREATEST(attempts-1, 0),
                         market_data_released_at=NULL, error_code=%s,
-                        progress_stage='paused', heartbeat_at=NULL, updated_at=NOW()
+                        progress_stage=CASE WHEN %s THEN 'budget_paused' ELSE 'paused' END,
+                        heartbeat_at=NULL, updated_at=NOW()
                     WHERE job_id=%s AND status IN ('starting','running')
-                """, (str(exc)[:80], job_id))
+                """, (
+                    str(exc) == "research_run_budget_reached",
+                    str(exc)[:80],
+                    str(exc) == "research_run_budget_reached",
+                    job_id,
+                ))
         except Exception:
             logger.exception("Could not requeue paused research job; job_id=%s", job_id)
     except Exception as exc:
@@ -2398,11 +2405,19 @@ def start_research_tournament(
         """)
         active = conn.execute("""
             SELECT job_id,status,timeframe,pages FROM research_tournament_jobs
-            WHERE status IN ('queued','starting','running')
+            WHERE status IN ('queued','starting','running','paused')
             ORDER BY created_at DESC LIMIT 1
         """).fetchone()
         if active:
             active_job_id, active_status, active_timeframe, active_pages = active
+            if active_status == "paused":
+                conn.execute("""
+                    UPDATE research_tournament_jobs
+                    SET status='queued', progress_stage='resume_queued',
+                        heartbeat_at=NOW(), updated_at=NOW(), error_code=NULL
+                    WHERE job_id=%s AND status='paused'
+                """, (active_job_id,))
+                active_status = "queued"
             logger.info(
                 "RESEARCH_QUEUE stage=existing_active_job_reused job_id=%s status=%s",
                 active_job_id, active_status,
