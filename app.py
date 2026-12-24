@@ -2034,7 +2034,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 SET spread_checkpoint_json = jsonb_set(
                     COALESCE(spread_checkpoint_json, '{}'::jsonb),
                     ARRAY[%s], %s::jsonb, TRUE
-                ), updated_at=NOW()
+                ), progress_stage=%s, heartbeat_at=NOW(), updated_at=NOW()
                 WHERE job_id=%s AND status IN ('starting','running')
                 """,
                 (symbol, json.dumps(checkpoint, allow_nan=False), f"spread_complete:{symbol}", job_id),
