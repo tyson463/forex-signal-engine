@@ -309,24 +309,7 @@ def record_intrabar_candle(
         bid_open, bid_high, bid_low, bid_close,
         ask_open, ask_high, ask_low, ask_close,
     )).fetchone()
-    if stamp % 86400 == 0:
-        # Keep the free-tier database bounded without a separate cleanup worker.
-        conn.execute("""
-            DELETE FROM m1_intrabar_candles
-            WHERE candle_timestamp < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT
-        """)
-        conn.execute("""
-            DELETE FROM m1_intrabar_observations
-            WHERE candle_timestamp < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT
-        """)
-        conn.execute("""
-            DELETE FROM m1_intrabar_outcomes
-            WHERE candidate_candle_timestamp < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT
-        """)
-        conn.execute("""
-            DELETE FROM m1_intrabar_entry_claims
-            WHERE candle_timestamp < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT
-        """)
+    # Research observations and outcomes are append-only; no automatic history deletion.
     return row is not None
 
 
