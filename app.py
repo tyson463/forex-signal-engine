@@ -1120,12 +1120,17 @@ def _claim_m1_scan_request():
                         WHERE queued.status='queued'
                     ) THEN NOW() ELSE completed_at END,
                     error_code='worker_interrupted', requested_at=NOW()
-                WHERE status='running'
-                  AND started_at < NOW() - INTERVAL '5 minutes'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM market_data_scan_leases
-                      WHERE lease_until > NOW()
-                  )
+                WHERE id = (
+                    SELECT stale.id FROM m1_scan_requests AS stale
+                    WHERE stale.status='running'
+                      AND stale.started_at < NOW() - INTERVAL '5 minutes'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM market_data_scan_leases
+                          WHERE lease_until > NOW()
+                      )
+                    ORDER BY stale.started_at, stale.id
+                    FOR UPDATE SKIP LOCKED LIMIT 1
+                )
                 RETURNING id
             ), next_request AS (
                 SELECT id FROM m1_scan_requests
