@@ -252,3 +252,18 @@ def test_streaming_spread_summary_counts_stale_crossed_zero_and_valid_quotes():
     assert quality["stale_or_unmatched_event_count"] == 1
     assert quality["positive_spread_quote_count"] == 1
     assert result["zero_spread_count"] == 1
+
+
+
+def test_streaming_spread_summary_counts_event_before_first_opposite_quote():
+    from ctrader_tick_data import summarize_bid_ask_tick_maps
+
+    result = summarize_bid_ask_tick_maps(
+        {1000: 1.1, 2000: 1.1},
+        {2000: 1.1002},
+        pip_size=0.0001,
+        max_quote_age_ms=100,
+    )
+    assert result["data_quality"]["quote_event_count"] == 2
+    assert result["data_quality"]["stale_or_unmatched_event_count"] == 1
+    assert result["data_quality"]["positive_spread_quote_count"] == 1
