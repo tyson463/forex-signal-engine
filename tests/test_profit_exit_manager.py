@@ -419,3 +419,20 @@ def test_hard_loss_fresh_recheck_requires_threshold_still_breached():
     decision = {"exit_trigger":"HARD_COMBINED_LOSS_LIMIT","max_combined_loss":MAX_COMBINED_UNREALIZED_LOSS}
     assert fresh_exit_still_valid(decision, fresh_target_pnl=-6.0, fresh_combined_pnl=-8.01)
     assert not fresh_exit_still_valid(decision, fresh_target_pnl=-5.0, fresh_combined_pnl=-7.99)
+
+def test_single_position_closes_at_verified_profit_floor():
+    data = {
+        "mode": "DEMO", "open_positions_count": 1,
+        "net_unrealized_pnl": 7.25, "balance": 1000.0,
+        "open_positions": [
+            {"position_id": 91, "net_unrealized_pnl": 7.25, "open_timestamp_ms": 1_000},
+        ],
+    }
+    samples = {91: [(100_000, 7.10), (220_000, 7.25)]}
+    result = choose_weaker_position(data, samples, 230_000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 91
+    assert result["keep_position_id"] is None
+    assert result["exit_trigger"] == "COMBINED_PROFIT_TARGET"
+    assert fresh_exit_still_valid(result, fresh_target_pnl=7.10, fresh_combined_pnl=7.10) is True
+    assert fresh_exit_still_valid(result, fresh_target_pnl=6.99, fresh_combined_pnl=6.99) is False
