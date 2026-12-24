@@ -3,6 +3,7 @@ from __future__ import annotations
 from math import isfinite
 
 PROFIT_FLOOR = 7.0
+MAX_COMBINED_UNREALIZED_LOSS = -8.0
 MIN_VELOCITY_GAP = 0.0005
 ADVERSE_CONFIRM_SECONDS = 120.0
 STAGNATION_SECONDS = 3600.0
@@ -53,6 +54,27 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return {"action": "HOLD", "reason": "pnl_snapshot_incomplete"}
+    if combined <= MAX_COMBINED_UNREALIZED_LOSS:
+        try:
+            loss_rows = [
+                {"position_id": int(row["position_id"]), "pnl": float(row["net_unrealized_pnl"])}
+                for row in positions
+            ]
+            if any(not isfinite(row["pnl"]) for row in loss_rows):
+                raise ValueError
+            target = min(loss_rows, key=lambda row: row["pnl"])
+            keeper = next((row for row in loss_rows if row["position_id"] != target["position_id"]), None)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return {"action": "HOLD", "reason": "hard_loss_position_snapshot_invalid"}
+        if len({row["position_id"] for row in loss_rows}) != len(loss_rows):
+            return {"action": "HOLD", "reason": "duplicate_position_id"}
+        return {
+            "action": "CLOSE_WEAKER", "position_id": target["position_id"],
+            "keep_position_id": keeper["position_id"] if keeper else None,
+            "combined_pnl": combined, "target_pnl": target["pnl"],
+            "exit_trigger": "HARD_COMBINED_LOSS_LIMIT",
+            "max_combined_loss": MAX_COMBINED_UNREALIZED_LOSS,
+        }
     peak_pnl = peak_pnl or {}
     # PnL progress is expressed in the account deposit currency. Scale the
     # recovery threshold with account size so a small account is not judged
@@ -175,6 +197,8 @@ def fresh_exit_still_valid(decision: dict, *, fresh_target_pnl: float, fresh_com
         if not all(isfinite(value) for value in (target_pnl, combined_pnl, progress)) or progress < 0:
             return False
         trigger = decision.get("exit_trigger")
+        if trigger == "HARD_COMBINED_LOSS_LIMIT":
+            return combined_pnl <= float(decision.get("max_combined_loss", MAX_COMBINED_UNREALIZED_LOSS))
         if trigger == "LOSS_NOT_RECOVERING":
             baseline = decision.get("loss_baseline_pnl")
             if baseline is None or target_pnl >= 0:
