@@ -1792,16 +1792,32 @@ def _recover_research_queue_jobs() -> None:
             WHERE status IN ('starting','running')
               AND updated_at < NOW() - INTERVAL '5 minutes'
         """)
-        # Also recover jobs marked interrupted by the previous deployment's
-        # attempt-based policy, including jobs whose attempt count was exhausted.
+        # Supersede older queued jobs when a newer run has already taken priority.
         conn.execute("""
-            UPDATE research_tournament_jobs
+            UPDATE research_tournament_jobs AS older
+            SET status='failed', error_code='superseded_by_newer_job', updated_at=NOW()
+            WHERE older.status='queued'
+              AND EXISTS (
+                  SELECT 1 FROM research_tournament_jobs AS newer
+                  WHERE newer.created_at > older.created_at
+                    AND newer.status IN ('queued','starting','running','completed')
+              )
+        """)
+        # Retry an interrupted job only when no newer run supersedes it.
+        conn.execute("""
+            UPDATE research_tournament_jobs AS interrupted
             SET status='queued', interruptions=interruptions + 1,
                 error_code='worker_interrupted_retry', updated_at=NOW()
-            WHERE status='failed' AND error_code='worker_interrupted'
-              AND interruptions < 3
-              AND updated_at < NOW() - INTERVAL '5 seconds'
-              AND created_at >= NOW() - INTERVAL '24 hours'
+            WHERE interrupted.status='failed'
+              AND interrupted.error_code='worker_interrupted'
+              AND interrupted.interruptions < 3
+              AND interrupted.updated_at < NOW() - INTERVAL '5 seconds'
+              AND interrupted.created_at >= NOW() - INTERVAL '24 hours'
+              AND NOT EXISTS (
+                  SELECT 1 FROM research_tournament_jobs AS newer
+                  WHERE newer.created_at > interrupted.created_at
+                    AND newer.status IN ('queued','starting','running','completed')
+              )
         """)
 
 
@@ -1845,7 +1861,7 @@ def _claim_next_research_job():
                       SELECT 1 FROM research_tournament_jobs AS active
                       WHERE active.status IN ('starting','running')
                   )
-                ORDER BY job.created_at, job.job_id
+                ORDER BY job.created_at DESC, job.job_id
                 FOR UPDATE SKIP LOCKED LIMIT 1
             )
             UPDATE research_tournament_jobs AS job
