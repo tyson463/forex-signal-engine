@@ -18,7 +18,10 @@ def test_aggregates_bid_ticks_into_utc_minute_candle():
     candle = feed.snapshot()["EURUSD"]["candle"]
     assert candle == {
         "timestamp": 1200, "open": 1.1, "high": 1.10025,
-        "low": 1.1, "close": 1.10025, "complete": False,
+        "low": 1.1, "close": 1.10025,
+        "ask_open": 1.1001, "ask_high": 1.10035,
+        "ask_low": 1.1001, "ask_close": 1.10035,
+        "complete": False,
     }
 
 
