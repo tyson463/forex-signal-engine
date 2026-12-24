@@ -144,6 +144,7 @@ def fetch_demo_research_history(
                     continue
                 if timestamp % PERIOD_SECONDS[period] != 0:
                     quality[symbol]["timestamp_alignment_violation_count"] += 1
+                    continue
                 prices = [candle.get(key) for key in ("open", "high", "low", "close")]
                 if any(isinstance(value, bool) or not isinstance(value, (int, float))
                        or not isfinite(value) or value <= 0
