@@ -58,9 +58,16 @@ jobs:
             exit 1
           fi
 
+          # Fail closed: the accepted job must explicitly declare all three
+          # read-only invariants before polling or trusting its result.
+          jq -e '
+            .research_only == true
+            and .execution_enabled == false
+            and .orders_submitted == false
+          ' "${response}" >/dev/null
           job_id="$(jq -er '.job_id' "${response}")"
           jq '{job_id,status,timeframe,pages,symbols,research_only,execution_enabled,orders_submitted}' "${response}"
-          echo "Research job accepted. Monitoring persisted status; no broker orders are permitted."
+          echo "Research job accepted with execution disabled. Monitoring persisted status."
 
           for attempt in $(seq 1 150); do
             sleep 60
@@ -76,9 +83,15 @@ jobs:
             state="$(jq -r '.status' "${status_file}")"
             echo "Research job state: ${state} (poll ${attempt}/150)"
             if [ "${state}" = "completed" ]; then
-              jq -e '.research_only == true and .orders_submitted == false' "${status_file}" >/dev/null
+              # Validate persisted terminal state too; acceptance flags alone
+              # are not sufficient evidence of a safe completed result.
+              jq -e '
+                .research_only == true
+                and .execution_enabled == false
+                and .orders_submitted == false
+              ' "${status_file}" >/dev/null
               jq '{
-                job_id,status,timeframe,pages,research_only,orders_submitted,
+                job_id,status,timeframe,pages,research_only,execution_enabled,orders_submitted,
                 tournament: {
                   trade_count: .result.tournament.trade_count,
                   totals: .result.tournament.totals,
@@ -93,7 +106,7 @@ jobs:
               exit 0
             fi
             if [ "${state}" = "failed" ]; then
-              jq '{job_id,status,error_code,research_only,orders_submitted}' "${status_file}"
+              jq '{job_id,status,error_code,research_only,execution_enabled,orders_submitted}' "${status_file}"
               exit 1
             fi
           done
@@ -101,5 +114,5 @@ jobs:
           echo "::error::Research job did not reach a terminal state within 150 minutes."
           exit 1
 
-# Trigger a fresh read-only research run after the shared market-data lock deployment.
-# Run initiated by a workflow-file-only commit; this does not change trading configuration.
+# Workflow-only safety verification change. No trading configuration or strategy
+# definitions are changed by this workflow.
