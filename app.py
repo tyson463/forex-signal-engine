@@ -1932,6 +1932,22 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
             )
 
+    def persist_spread_page(symbol, quote_state):
+        """Persist the exact BID/ASK page cursor and cumulative ticks before yielding."""
+        checkpoint = {"complete": False, "quote_state": quote_state}
+        with _connect() as checkpoint_conn:
+            checkpoint_conn.execute(
+                """
+                UPDATE research_tournament_jobs
+                SET spread_checkpoint_json = jsonb_set(
+                    COALESCE(spread_checkpoint_json, '{}'::jsonb),
+                    ARRAY[%s], %s::jsonb, TRUE
+                ), updated_at=NOW()
+                WHERE job_id=%s AND status IN ('starting','running')
+                """,
+                (symbol, json.dumps(checkpoint, allow_nan=False), job_id),
+            )
+
     def persist_spread_symbol(symbol, checkpoint):
         """Persist each completed empirical spread result for restart-safe reuse."""
         with _connect() as checkpoint_conn:
@@ -2109,6 +2125,12 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             minimum_paired_quotes=500,
             resume_state=spread_resume_state,
             symbol_result_checkpoint=persist_spread_symbol,
+            page_checkpoint=lambda symbol, checkpoint: (
+                persist_spread_page(symbol, checkpoint),
+                yield_market_data_at_checkpoint(
+                    f"spread_quote_page:{symbol}:{checkpoint.get('total_pages', 0)}"
+                ),
+            ),
             symbol_checkpoint=lambda symbol: yield_market_data_at_checkpoint(
                 f"spread_symbol:{symbol}"
             ),
