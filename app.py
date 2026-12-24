@@ -1929,6 +1929,21 @@ def _research_history_coverage(history: dict, spread_costs: dict) -> dict:
     return coverage
 
 
+def _research_tournament_summary(tournament: dict) -> dict:
+    """Persist every decision-grade strategy research report, not just aggregates."""
+    report_keys = (
+        "symbols", "trade_count", "tournament", "directional_tournament",
+        "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
+        "specialist_promotion_gate", "specialist_validation",
+        "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
+        "totals", "supervised_dataset_summary", "supervised_model_evaluation",
+    )
+    missing = [key for key in report_keys if key not in tournament]
+    if missing:
+        raise ValueError("research tournament report is incomplete: " + ",".join(missing))
+    return {key: tournament[key] for key in report_keys}
+
+
 def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> None:
     """Background, read-only DEMO history collection and strategy simulation."""
     market_data_lease_owner = uuid4().hex
@@ -2222,14 +2237,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         _assert_research_enabled(job_id, "after_simulation")
         progress("strategy_tournament_complete")
         coverage = _research_history_coverage(history, spread_costs)
-        tournament_summary = {
-            key: tournament[key] for key in (
-                "symbols", "trade_count", "tournament",
-                "directional_tournament", "cost_sensitivity",
-                "directional_cost_sensitivity", "cost_model", "totals", "supervised_dataset_summary",
-                "supervised_model_evaluation",
-            )
-        }
+        tournament_summary = _research_tournament_summary(tournament)
         summary = _research_json_safe({
             "result_schema_version": 1,
             "job_id": job_id,
