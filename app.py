@@ -1104,9 +1104,21 @@ def _claim_m1_scan_request():
     """Claim one durable M1 request; recover only after its market-data lease expires."""
     with _connect() as conn:
         return conn.execute("""
-            WITH recovered AS (
+            WITH exhausted AS (
+                UPDATE m1_scan_requests SET status='failed',
+                    error_code='retry_budget_exhausted', completed_at=NOW()
+                WHERE status='queued' AND attempts >= 5
+                RETURNING id
+            ), recovered AS (
                 UPDATE m1_scan_requests
-                SET status='queued', started_at=NULL,
+                SET status=CASE WHEN EXISTS (
+                        SELECT 1 FROM m1_scan_requests queued
+                        WHERE queued.status='queued'
+                    ) THEN 'completed' ELSE 'queued' END,
+                    started_at=NULL, completed_at=CASE WHEN EXISTS (
+                        SELECT 1 FROM m1_scan_requests queued
+                        WHERE queued.status='queued'
+                    ) THEN NOW() ELSE completed_at END,
                     error_code='worker_interrupted', requested_at=NOW()
                 WHERE status='running'
                   AND started_at < NOW() - INTERVAL '5 minutes'
@@ -1135,10 +1147,23 @@ def _finish_m1_scan_request(request_id, *, result=None, error_code=None, retry=F
     if retry:
         with _connect() as conn:
             conn.execute("""
-                UPDATE m1_scan_requests
-                SET status=CASE WHEN attempts < 5 THEN 'queued' ELSE 'failed' END,
+                UPDATE m1_scan_requests AS request
+                SET status=CASE
+                    WHEN attempts < 5 AND NOT EXISTS (
+                        SELECT 1 FROM m1_scan_requests queued
+                        WHERE queued.status='queued' AND queued.id <> request.id
+                    ) THEN 'queued'
+                    ELSE 'completed'
+                END,
+                    completed_at=CASE WHEN EXISTS (
+                        SELECT 1 FROM m1_scan_requests queued
+                        WHERE queued.status='queued' AND queued.id <> request.id
+                    ) THEN NOW() ELSE completed_at END,
                     requested_at=NOW(), started_at=NULL,
-                    error_code=%s
+                    error_code=CASE WHEN EXISTS (
+                        SELECT 1 FROM m1_scan_requests queued
+                        WHERE queued.status='queued' AND queued.id <> request.id
+                    ) THEN 'retry_coalesced_into_pending_request' ELSE %s END
                 WHERE id=%s AND status='running'
             """, (str(error_code or "worker_retry")[:100], request_id))
         return
