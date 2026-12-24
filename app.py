@@ -1887,6 +1887,31 @@ def _start_research_queue_worker() -> None:
         _RESEARCH_QUEUE_THREAD.start()
 
 
+def _research_history_coverage(history: dict, spread_costs: dict) -> dict:
+    """Build a compact per-symbol history/cost quality manifest."""
+    coverage = {}
+    for symbol, item in history.get("history", {}).items():
+        candles = item.get("candles") or []
+        coverage[symbol] = {
+            "candle_count": item.get("candle_count", len(candles)),
+            "pages_fetched": item.get("pages_fetched", 0),
+            "segment_lengths": item.get("segment_lengths", []),
+            "gap_count": item.get("gap_count", 0),
+            "contiguous": item.get("contiguous", False),
+            "expected_bar_count": item.get("expected_bar_count", 0),
+            "observed_bar_count": item.get("observed_bar_count", item.get("candle_count", len(candles))),
+            "missing_bar_count": item.get("missing_bar_count", 0),
+            "coverage_ratio": item.get("coverage_ratio", 0.0),
+            "data_quality": item.get("data_quality", {}),
+            "first_candle_timestamp": candles[0].get("timestamp") if candles else None,
+            "last_candle_timestamp": candles[-1].get("timestamp") if candles else None,
+            "errors": item.get("errors", []),
+            "historical_spread_cost": spread_costs.get("reports", {}).get(symbol),
+            "historical_spread_error": spread_costs.get("errors", {}).get(symbol),
+        }
+    return coverage
+
+
 def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> None:
     """Background, read-only DEMO history collection and strategy simulation."""
     market_data_lease_owner = uuid4().hex
@@ -2179,19 +2204,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         )
         _assert_research_enabled(job_id, "after_simulation")
         progress("strategy_tournament_complete")
-        coverage = {
-            symbol: {
-                "candle_count": item["candle_count"],
-                "pages_fetched": item["pages_fetched"],
-                "segment_lengths": item["segment_lengths"],
-                "gap_count": item["gap_count"],
-                "contiguous": item["contiguous"],
-                "errors": item["errors"],
-                "historical_spread_cost": spread_costs["reports"].get(symbol),
-                "historical_spread_error": spread_costs["errors"].get(symbol),
-            }
-            for symbol, item in history["history"].items()
-        }
+        coverage = _research_history_coverage(history, spread_costs)
         tournament_summary = {
             key: tournament[key] for key in (
                 "symbols", "trade_count", "tournament",
@@ -2201,6 +2214,13 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             )
         }
         summary = _research_json_safe({
+            "result_schema_version": 1,
+            "job_id": job_id,
+            "code_revision": (
+                os.getenv("RENDER_GIT_COMMIT")
+                or os.getenv("GIT_COMMIT_SHA")
+                or os.getenv("GITHUB_SHA")
+            ),
             "timeframe": timeframe, "pages_requested": pages,
             "history_coverage": coverage,
             "historical_spread_costs": spread_costs["reports"],
@@ -2368,12 +2388,22 @@ def get_research_tournament_job(
     if not row:
         raise HTTPException(status_code=404, detail="Research job was not found.")
     status,timeframe,pages,created_at,updated_at,result_json,error_code = row
+    if status == "completed":
+        # Surface persisted safety claims verbatim; do not mask unsafe or absent flags.
+        persisted_flags = result_json if isinstance(result_json, dict) else {}
+        research_only = persisted_flags.get("research_only")
+        execution_enabled = persisted_flags.get("execution_enabled")
+        orders_submitted = persisted_flags.get("orders_submitted")
+    else:
+        research_only, execution_enabled, orders_submitted = True, False, False
     return {
         "job_id": job_id, "status": status, "timeframe": timeframe,
         "pages": pages, "created_at": created_at.isoformat(),
         "updated_at": updated_at.isoformat(),
         "result": result_json, "error_code": error_code,
-        "research_only": True, "orders_submitted": False,
+        "research_only": research_only,
+        "execution_enabled": execution_enabled,
+        "orders_submitted": orders_submitted,
     }
 
 
