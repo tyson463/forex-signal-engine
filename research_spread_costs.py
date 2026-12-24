@@ -89,13 +89,30 @@ def collect_empirical_spread_costs(
             errors[symbol] = "missing_verified_symbol_metadata_or_candles"
             continue
         timestamps = []
+        reference_lows, reference_highs = [], []
         for candle in candles:
-            timestamp = candle.get("timestamp") if isinstance(candle, dict) else None
-            if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
+            if not isinstance(candle, dict):
                 continue
-            timestamps.append(timestamp * 1000)
+            timestamp = candle.get("timestamp")
+            if isinstance(timestamp, int) and not isinstance(timestamp, bool) and timestamp > 0:
+                timestamps.append(timestamp * 1000)
+            low, high = candle.get("low"), candle.get("high")
+            if (isinstance(low, (int, float)) and not isinstance(low, bool)
+                    and isinstance(high, (int, float)) and not isinstance(high, bool)
+                    and isfinite(float(low)) and isfinite(float(high))
+                    and 0 < float(low) <= float(high)):
+                reference_lows.append(float(low))
+                reference_highs.append(float(high))
         if not timestamps:
             errors[symbol] = "no_valid_candle_timestamps"
+            continue
+        if not reference_lows or not reference_highs:
+            errors[symbol] = "missing_valid_candle_price_bounds_for_quote_validation"
+            continue
+        reference_price_min = min(reference_lows)
+        reference_price_max = max(reference_highs)
+        if reference_price_max <= reference_price_min:
+            errors[symbol] = "invalid_candle_price_range_for_quote_validation"
             continue
         end_ms = max(timestamps)
         start_ms = max(min(timestamps), end_ms - MAX_SPREAD_HISTORY_DAYS * 24 * 60 * 60 * 1000)
@@ -115,6 +132,8 @@ def collect_empirical_spread_costs(
                 access_token=access_token, account_id=account_id,
                 symbol_id=symbol_id, digits=digits, pip_size=float(pip_size),
                 from_timestamp_ms=start_ms, to_timestamp_ms=end_ms,
+                reference_price_min=reference_price_min,
+                reference_price_max=reference_price_max,
                 authorized_accounts=authorized_accounts,
                 max_pages_per_quote_window=MAX_PAGES_PER_QUOTE_WINDOW,
                 max_total_pages=MAX_TOTAL_QUOTE_PAGES,
@@ -185,6 +204,7 @@ def collect_empirical_spread_costs(
             "spread_cost_pips_p90": float(p90),
             "spread_cost_pips_p95": overall.get("p95"),
             "paired_quote_count": sample_count,
+            "price_out_of_range_tick_count": result.get("price_out_of_range_tick_count", 0),
             "zero_spread_quote_count": distribution.get("zero_spread_count", 0),
             "quote_data_quality": distribution.get("data_quality", {}),
             "bid_count": result.get("bid_count"),
