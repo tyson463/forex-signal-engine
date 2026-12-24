@@ -208,9 +208,11 @@ def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_
         while ask_index + 1 < len(ask_times) and ask_times[ask_index + 1] <= timestamp:
             ask_index += 1
         if bid_index >= len(bid_times) or ask_index >= len(ask_times):
+            stale_or_unmatched_event_count += 1
             continue
         bid_ts, ask_ts = bid_times[bid_index], ask_times[ask_index]
         if bid_ts > timestamp or ask_ts > timestamp:
+            stale_or_unmatched_event_count += 1
             continue
         bid, ask = float(bid_prices[bid_ts]), float(ask_prices[ask_ts])
         bid_event, ask_event = timestamp in bid_prices, timestamp in ask_prices
