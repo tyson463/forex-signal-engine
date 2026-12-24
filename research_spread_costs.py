@@ -186,6 +186,7 @@ def collect_empirical_spread_costs(
             "spread_cost_pips_p95": overall.get("p95"),
             "paired_quote_count": sample_count,
             "zero_spread_quote_count": distribution.get("zero_spread_count", 0),
+            "quote_data_quality": distribution.get("data_quality", {}),
             "bid_count": result.get("bid_count"),
             "ask_count": result.get("ask_count"),
             "page_count": result.get("page_count"),
