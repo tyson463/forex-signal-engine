@@ -860,8 +860,9 @@ def fetch_demo_historical_quote_history_resumable(
             or to_timestamp_ms > MAX_TO_TIMESTAMP_MS
             or to_timestamp_ms - from_timestamp_ms > 31 * 24 * 60 * 60 * 1000):
         raise CTraderAuthError("Historical tick range must be valid and no longer than 31 days.")
-    if not 0 <= max_quote_age_ms <= 60000:
-        raise CTraderAuthError("Quote alignment age must be between zero and 60000 milliseconds.")
+    if (isinstance(max_quote_age_ms, bool) or not isinstance(max_quote_age_ms, int)
+            or not 0 <= max_quote_age_ms <= 60000):
+        raise CTraderAuthError("Quote alignment age must be an integer between zero and 60000 milliseconds.")
     if (isinstance(max_pages_per_quote_window, bool)
             or not isinstance(max_pages_per_quote_window, int)
             or not 1 <= max_pages_per_quote_window <= 32):
@@ -881,7 +882,8 @@ def fetch_demo_historical_quote_history_resumable(
     identity = {
         "account_id": account_id, "symbol_id": symbol_id, "digits": digits,
         "from_timestamp_ms": from_timestamp_ms, "to_timestamp_ms": to_timestamp_ms,
-        "window_size_ms": window_size_ms,
+        "window_size_ms": window_size_ms, "pip_size": float(pip_size),
+        "max_quote_age_ms": max_quote_age_ms,
         "max_pages_per_quote_window": max_pages_per_quote_window,
         "max_total_pages": max_total_pages,
     }
@@ -901,8 +903,22 @@ def fetch_demo_historical_quote_history_resumable(
                 or state["total_pages"] > max_total_pages
                 or state["page_count"] > max_pages_per_quote_window):
             raise CTraderAuthError("Saved historical quote checkpoint exceeds pagination limits.")
+        if state.get("cursor") is not None and (
+            isinstance(state.get("cursor"), bool)
+            or not isinstance(state.get("cursor"), int)
+            or state["cursor"] <= 0
+        ):
+            raise CTraderAuthError("Saved historical quote checkpoint has an invalid page cursor.")
         for key in ("bid_ticks", "ask_ticks"):
-            if not isinstance(state.get(key), list):
+            rows = state.get(key)
+            if not isinstance(rows, list) or any(
+                not isinstance(row, list) or len(row) != 2
+                or isinstance(row[0], bool) or not isinstance(row[0], int)
+                or row[0] <= 0 or isinstance(row[1], bool)
+                or not isinstance(row[1], (int, float))
+                or not isfinite(float(row[1])) or row[1] <= 0
+                for row in rows
+            ):
                 raise CTraderAuthError("Saved historical quote checkpoint has invalid tick data.")
 
     sides = ("BID", "ASK")
