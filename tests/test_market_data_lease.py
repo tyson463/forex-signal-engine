@@ -75,6 +75,8 @@ def test_m1_lease_acquisition_yields_atomically_when_research_is_queued(monkeypa
     assert "NOT EXISTS" in sql
     assert "research_tournament_jobs" in sql
     assert "status IN ('queued','starting')" in sql
+    assert "research_runtime_control" in sql
+    assert "enabled=TRUE" in sql
     assert "market_data_released_at IS NULL" in sql
     assert params[0] == app.MARKET_DATA_SCAN_LOCK_KEY
 
@@ -93,6 +95,18 @@ def test_market_data_lease_assertion_yields_when_research_is_queued(monkeypatch)
     assert lost_event.is_set()
     assert "research_tournament_jobs" in connection.calls[0][0]
     assert "status IN ('queued','starting')" in connection.calls[0][0]
+    assert "research_runtime_control" in connection.calls[0][0]
+    assert "enabled=TRUE" in connection.calls[0][0]
+
+
+def test_paused_research_job_does_not_preempt_m1_market_data_lease(monkeypatch):
+    connection = _Connection(responses=[(False,)])
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    assert app._research_tournament_is_queued() is False
+    sql, _params = connection.calls[0]
+    assert "research_runtime_control" in sql
+    assert "enabled=TRUE" in sql
 
 
 
