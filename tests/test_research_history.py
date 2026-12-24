@@ -102,8 +102,8 @@ def test_history_preserves_verified_symbol_id_and_price_digits_for_tick_research
 
 def test_history_pager_continues_after_499_of_500_bars_even_when_has_more_false():
     calls = []
-    first = [candle(100000 - i * 60) for i in range(499)]
-    second = [candle(70000 - i * 60) for i in range(499)]
+    first = [candle(100020 - i * 60) for i in range(499)]
+    second = [candle(70020 - i * 60) for i in range(499)]
 
     def fetcher(**kwargs):
         calls.append(kwargs)
@@ -175,3 +175,44 @@ def test_history_resume_uses_durable_cursor_and_deduplicated_candles():
     assert result["history"]["EURUSD"]["pages_fetched"] == 2
     assert len(persisted) == 2
     assert persisted[-1][1]["complete"] is True
+
+
+
+def test_history_reports_duplicates_invalid_bars_and_missing_coverage():
+    def fetcher(**kwargs):
+        incomplete = candle(180)
+        incomplete["complete"] = False
+        invalid = candle(300)
+        invalid["high"] = 0.9
+        return page("EURUSD", [candle(60), candle(120), candle(120), incomplete, candle(240), invalid])
+
+    result = fetch_demo_research_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD"], period="M1", count=200, pages=1,
+        end_timestamp_ms=9999999, fetch_page=fetcher,
+    )
+    item = result["history"]["EURUSD"]
+    assert item["observed_bar_count"] == 3
+    assert item["expected_bar_count"] == 4
+    assert item["missing_bar_count"] == 1
+    assert item["coverage_ratio"] == 0.75
+    assert item["data_quality"]["received_candle_observations"] == 6
+    assert item["data_quality"]["duplicate_timestamp_observations"] == 1
+    assert item["data_quality"]["incomplete_candle_count"] == 1
+    assert item["data_quality"]["invalid_ohlc_count"] == 1
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+
+
+def test_history_counts_timestamp_alignment_violations_without_fabricating_bars():
+    result = fetch_demo_research_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD"], period="M1", count=200, pages=1,
+        end_timestamp_ms=9999999,
+        fetch_page=lambda **kwargs: page("EURUSD", [candle(61), candle(121)]),
+    )
+    item = result["history"]["EURUSD"]
+    assert item["observed_bar_count"] == 0
+    assert item["data_quality"]["timestamp_alignment_violation_count"] == 2
+    assert item["errors"] == ["page contained no valid complete OHLC candles"]
