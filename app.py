@@ -155,9 +155,9 @@ def _acquire_market_data_lease(
             raise ResearchPaused("research_runtime_paused_while_waiting_for_market_data")
         with _connect() as conn:
             if yield_to_research:
-                # Check queue priority in the same SQL statement as lease
-                # acquisition, so a newly queued tournament cannot be overtaken
-                # by the next one-minute scanner tick.
+                # Check active-session priority in the same SQL statement as
+                # lease acquisition. Queued work between sessions must not
+                # block the next one-minute M1 scanner tick.
                 row = conn.execute("""
                     INSERT INTO market_data_scan_leases (
                         lock_key, owner_id, acquired_at, heartbeat_at, lease_until
@@ -170,7 +170,7 @@ def _acquire_market_data_lease(
                             WHERE id=1 AND enabled=TRUE
                         )
                           AND (
-                              status IN ('queued','starting')
+                              status='starting'
                               OR (status='running' AND market_data_released_at IS NULL
                                   AND updated_at >= NOW() - INTERVAL '5 minutes')
                           )
@@ -188,7 +188,7 @@ def _acquire_market_data_lease(
                               WHERE id=1 AND enabled=TRUE
                           )
                             AND (
-                                status IN ('queued','starting')
+                                status='starting'
                                 OR (status='running' AND market_data_released_at IS NULL
                                     AND updated_at >= NOW() - INTERVAL '5 minutes')
                             )
@@ -248,13 +248,21 @@ def _release_market_data_lease(owner_id: str) -> None:
         )
 
 
-def _research_tournament_is_queued() -> bool:
-    """Return whether a read-only research tournament is waiting for market data."""
+def _research_tournament_needs_market_data() -> bool:
+    """Return whether an active research session currently needs broker market data.
+
+    A queued job between scheduled sessions must not block or preempt M1.
+    CPU-only simulation also releases the shared market-data lease.
+    """
     with _connect() as conn:
         row = conn.execute("""
             SELECT EXISTS (
                 SELECT 1 FROM research_tournament_jobs
-                WHERE status IN ('queued','starting')
+                WHERE (
+                    status='starting'
+                    OR (status='running' AND market_data_released_at IS NULL
+                        AND updated_at >= NOW() - INTERVAL '5 minutes')
+                )
                   AND EXISTS (
                       SELECT 1 FROM research_runtime_control
                       WHERE id=1 AND enabled=TRUE
@@ -272,7 +280,7 @@ def _market_data_lease_heartbeat(owner_id, stop_event, lost_event, worker_name):
             # could let research overlap the same cTrader history calls. Mark
             # it to stop at its next safe checkpoint, but retain the lease
             # until the worker's finally block releases it.
-            if worker_name == "m1_scanner" and not yield_requested and _research_tournament_is_queued():
+            if worker_name == "m1_scanner" and not yield_requested and _research_tournament_needs_market_data():
                 yield_requested = True
                 lost_event.set()
                 logger.warning(
@@ -298,7 +306,7 @@ def _assert_market_data_lease(lost_event, worker_name):
     # Check at every existing safe checkpoint as well as from the heartbeat.
     # This avoids waiting for the next 30-second heartbeat when a scan phase
     # has just completed and research is already queued.
-    if worker_name == "m1_scanner" and not lost_event.is_set() and _research_tournament_is_queued():
+    if worker_name == "m1_scanner" and not lost_event.is_set() and _research_tournament_needs_market_data():
         lost_event.set()
         logger.warning(
             "MARKET_DATA_LEASE stage=research_yield_checkpoint worker=%s",
