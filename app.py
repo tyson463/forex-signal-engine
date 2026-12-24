@@ -1840,6 +1840,11 @@ def _claim_next_research_job():
                 WHERE job.status='queued'
                   AND EXISTS (SELECT 1 FROM research_runtime_control AS control
                               WHERE control.id=1 AND control.enabled=TRUE)
+                  -- One research tournament at a time across all app instances.
+                  AND NOT EXISTS (
+                      SELECT 1 FROM research_tournament_jobs AS active
+                      WHERE active.status IN ('starting','running')
+                  )
                 ORDER BY job.created_at, job.job_id
                 FOR UPDATE SKIP LOCKED LIMIT 1
             )
