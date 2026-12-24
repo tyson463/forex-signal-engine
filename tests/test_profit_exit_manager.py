@@ -1,5 +1,6 @@
 from profit_exit_manager import (
-    PROFIT_EXIT_SAMPLE_RETENTION_MS, choose_weaker_position, fresh_exit_still_valid,
+    MAX_COMBINED_UNREALIZED_LOSS, PROFIT_EXIT_SAMPLE_RETENTION_MS,
+    choose_weaker_position, fresh_exit_still_valid,
 )
 
 
@@ -388,3 +389,33 @@ def test_material_peak_profit_is_protected_even_after_pnl_crosses_below_zero():
 
 def test_profit_exit_samples_are_retained_for_thirty_days():
     assert PROFIT_EXIT_SAMPLE_RETENTION_MS == 30 * 24 * 60 * 60 * 1000
+
+
+def test_hard_combined_loss_limit_closes_worst_position_without_history():
+    data = snapshot(-8.0)
+    data["open_positions"][0]["net_unrealized_pnl"] = -6.5
+    data["open_positions"][1]["net_unrealized_pnl"] = -1.5
+    result = choose_weaker_position(data, {}, 230_000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 11
+    assert result["keep_position_id"] == 22
+    assert result["exit_trigger"] == "HARD_COMBINED_LOSS_LIMIT"
+    assert result["max_combined_loss"] == -8.0
+
+def test_hard_combined_loss_limit_applies_to_single_position():
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-8.01,"open_positions":[{"position_id":101,"net_unrealized_pnl":-8.01,"open_timestamp_ms":1000}]}
+    result = choose_weaker_position(data, {}, 230_000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 101 and result["keep_position_id"] is None
+    assert result["exit_trigger"] == "HARD_COMBINED_LOSS_LIMIT"
+
+def test_hard_combined_loss_limit_does_not_trigger_above_threshold():
+    data = snapshot(-7.99)
+    data["open_positions"][0]["net_unrealized_pnl"] = -6.0
+    data["open_positions"][1]["net_unrealized_pnl"] = -1.99
+    assert choose_weaker_position(data, {}, 230_000)["action"] == "HOLD"
+
+def test_hard_loss_fresh_recheck_requires_threshold_still_breached():
+    decision = {"exit_trigger":"HARD_COMBINED_LOSS_LIMIT","max_combined_loss":MAX_COMBINED_UNREALIZED_LOSS}
+    assert fresh_exit_still_valid(decision, fresh_target_pnl=-6.0, fresh_combined_pnl=-8.01)
+    assert not fresh_exit_still_valid(decision, fresh_target_pnl=-5.0, fresh_combined_pnl=-7.99)
