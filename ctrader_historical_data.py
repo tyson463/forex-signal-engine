@@ -600,6 +600,8 @@ def fetch_demo_historical_quote_history(
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
     max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
     max_quote_age_ms: int = 1000,
+    reference_price_min: float | None = None,
+    reference_price_max: float | None = None,
     window_size_ms: int = MAX_TICK_WINDOW_MS,
 ):
     """Fetch bounded historical BID+ASK pages over one authenticated DEMO connection.
@@ -630,6 +632,21 @@ def fetch_demo_historical_quote_history(
             or to_timestamp_ms > MAX_TO_TIMESTAMP_MS
             or to_timestamp_ms - from_timestamp_ms > 31 * 24 * 60 * 60 * 1000):
         raise CTraderAuthError("Historical tick range must be valid and no longer than 31 days.")
+    if (reference_price_min is None) != (reference_price_max is None):
+        raise CTraderAuthError("Both historical reference price bounds must be supplied together.")
+    if reference_price_min is not None:
+        if (isinstance(reference_price_min, bool) or not isinstance(reference_price_min, (int, float))
+                or isinstance(reference_price_max, bool) or not isinstance(reference_price_max, (int, float))
+                or not isfinite(float(reference_price_min)) or not isfinite(float(reference_price_max))
+                or reference_price_min <= 0 or reference_price_max <= reference_price_min):
+            raise CTraderAuthError("Historical reference price bounds are invalid.")
+        # Use a deliberately broad envelope around the full candle-history range:
+        # BID/ASK may sit just outside candle extremes, but impossible 0.00001
+        # placeholders must never become executable spread observations.
+        price_guard_low = float(reference_price_min) * 0.5
+        price_guard_high = float(reference_price_max) * 1.5
+    else:
+        price_guard_low = price_guard_high = None
     if (isinstance(max_pages_per_quote_window, bool)
             or not isinstance(max_pages_per_quote_window, int)
             or not 1 <= max_pages_per_quote_window <= 32):
@@ -890,12 +907,13 @@ def fetch_demo_historical_quote_history_resumable(
     state = {
         **identity, "window_index": 0, "side_index": 0, "cursor": None,
         "page_count": 0, "total_pages": 0, "bid_ticks": [], "ask_ticks": [],
+        "price_out_of_range_tick_count": 0,
     }
     if resume_state is not None:
         if not isinstance(resume_state, dict) or any(resume_state.get(k) != v for k, v in identity.items()):
             raise CTraderAuthError("Saved historical quote checkpoint does not match this request.")
         state.update(resume_state)
-        for key in ("window_index", "side_index", "page_count", "total_pages"):
+        for key in ("window_index", "side_index", "page_count", "total_pages", "price_out_of_range_tick_count"):
             value = state.get(key)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise CTraderAuthError("Saved historical quote checkpoint has invalid pagination state.")
@@ -920,6 +938,15 @@ def fetch_demo_historical_quote_history_resumable(
                 for row in rows
             ):
                 raise CTraderAuthError("Saved historical quote checkpoint has invalid tick data.")
+            if price_guard_low is not None:
+                valid_rows = []
+                for row in rows:
+                    price = float(row[1])
+                    if price < price_guard_low or price > price_guard_high:
+                        state["price_out_of_range_tick_count"] += 1
+                    else:
+                        valid_rows.append(row)
+                state[key] = valid_rows
 
     sides = ("BID", "ASK")
     while state["window_index"] < len(windows):
@@ -951,6 +978,9 @@ def fetch_demo_historical_quote_history_resumable(
                     or isinstance(price, bool) or not isinstance(price, (int, float))
                     or not isfinite(float(price)) or price <= 0):
                 raise CTraderAuthError("Historical tick fell outside its requested time window or had an invalid price.")
+            if price_guard_low is not None and (float(price) < price_guard_low or float(price) > price_guard_high):
+                state["price_out_of_range_tick_count"] += 1
+                continue
             if timestamp in existing and existing[timestamp] != float(price):
                 raise CTraderAuthError("Overlapping historical tick pages disagreed at an inclusive boundary.")
             existing[timestamp] = float(price)
@@ -990,4 +1020,5 @@ def fetch_demo_historical_quote_history_resumable(
         "ask_count": len(ask_prices),
         "paired_quote_count": distribution["overall"]["sample_count"],
         "spread_distribution": distribution, "complete": True,
+        "price_out_of_range_tick_count": state["price_out_of_range_tick_count"],
     }
