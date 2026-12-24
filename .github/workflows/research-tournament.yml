@@ -93,6 +93,11 @@ jobs:
                   trade_count: .result.tournament.trade_count,
                   totals: .result.tournament.totals,
                   directional_tournament: .result.tournament.directional_tournament,
+                  specialist_discovery: .result.tournament.specialist_discovery,
+                  specialist_rankings: .result.tournament.specialist_rankings,
+                  specialist_rolling_oos: .result.tournament.specialist_rolling_oos,
+                  specialist_promotion_gate: .result.tournament.specialist_promotion_gate,
+                  specialist_validation: .result.tournament.specialist_validation,
                   cost_sensitivity: .result.tournament.cost_sensitivity,
                   supervised_dataset_summary: .result.tournament.supervised_dataset_summary,
                   supervised_model_evaluation: .result.tournament.supervised_model_evaluation
