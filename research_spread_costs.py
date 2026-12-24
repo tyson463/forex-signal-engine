@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from math import isfinite
 
-from ctrader_historical_data import fetch_demo_historical_quote_history
+from ctrader_historical_data import fetch_demo_historical_quote_history_resumable
 
 
 MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
@@ -34,7 +34,7 @@ def collect_empirical_spread_costs(
     history_result, *, client_id, client_secret, access_token, account_id,
     pip_sizes, authorized_accounts=None, fetch_history=None,
     minimum_paired_quotes=MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE,
-    symbol_checkpoint=None, symbol_result_checkpoint=None, resume_state=None,
+    symbol_checkpoint=None, symbol_result_checkpoint=None, page_checkpoint=None, resume_state=None,
 ):
     """Use per-symbol historical spread p90; never fall back to a live snapshot.
 
@@ -52,7 +52,7 @@ def collect_empirical_spread_costs(
             or minimum_paired_quotes < 1):
         raise ValueError("minimum_paired_quotes must be a positive integer")
 
-    fetcher = fetch_history or fetch_demo_historical_quote_history
+    fetcher = fetch_history or fetch_demo_historical_quote_history_resumable
     costs, costs_by_hour, reports, errors = {}, {}, {}, {}
     if resume_state is not None:
         if not isinstance(resume_state, dict):
@@ -102,6 +102,13 @@ def collect_empirical_spread_costs(
         if end_ms <= start_ms:
             errors[symbol] = "insufficient_candle_time_span"
             continue
+        saved_quote_state = None
+        saved_symbol_state = resume_state.get(symbol) if isinstance(resume_state, dict) else None
+        if isinstance(saved_symbol_state, dict) and saved_symbol_state.get('complete') is not True:
+            saved_quote_state = saved_symbol_state.get('quote_state')
+        def persist_quote_page(checkpoint):
+            if page_checkpoint is not None:
+                page_checkpoint(symbol, checkpoint)
         try:
             result = fetcher(
                 client_id=client_id, client_secret=client_secret,
@@ -112,6 +119,8 @@ def collect_empirical_spread_costs(
                 max_pages_per_quote_window=MAX_PAGES_PER_QUOTE_WINDOW,
                 max_total_pages=MAX_TOTAL_QUOTE_PAGES,
                 window_size_ms=QUOTE_WINDOW_MS,
+                page_checkpoint=persist_quote_page if page_checkpoint is not None else None,
+                resume_state=saved_quote_state,
             )
         except Exception as exc:
             errors[symbol] = f"{type(exc).__name__}:{str(exc)[:140]}"
