@@ -1149,13 +1149,14 @@ def _finish_m1_scan_request(request_id, *, result=None, error_code=None, retry=F
             conn.execute("""
                 UPDATE m1_scan_requests AS request
                 SET status=CASE
-                    WHEN attempts < 5 AND NOT EXISTS (
+                    WHEN EXISTS (
                         SELECT 1 FROM m1_scan_requests queued
                         WHERE queued.status='queued' AND queued.id <> request.id
-                    ) THEN 'queued'
-                    ELSE 'completed'
+                    ) THEN 'completed'
+                    WHEN attempts < 5 THEN 'queued'
+                    ELSE 'failed'
                 END,
-                    completed_at=CASE WHEN EXISTS (
+                    completed_at=CASE WHEN attempts >= 5 OR EXISTS (
                         SELECT 1 FROM m1_scan_requests queued
                         WHERE queued.status='queued' AND queued.id <> request.id
                     ) THEN NOW() ELSE completed_at END,
