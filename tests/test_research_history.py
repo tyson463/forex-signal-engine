@@ -102,8 +102,8 @@ def test_history_preserves_verified_symbol_id_and_price_digits_for_tick_research
 
 def test_history_pager_continues_after_499_of_500_bars_even_when_has_more_false():
     calls = []
-    first = [candle(100000 - i * 60) for i in range(499)]
-    second = [candle(70000 - i * 60) for i in range(499)]
+    first = [candle(100020 - i * 60) for i in range(499)]
+    second = [candle(70020 - i * 60) for i in range(499)]
 
     def fetcher(**kwargs):
         calls.append(kwargs)
@@ -164,5 +164,6 @@ def test_history_counts_timestamp_alignment_violations_without_fabricating_bars(
         fetch_page=lambda **kwargs: page("EURUSD", [candle(61), candle(121)]),
     )
     item = result["history"]["EURUSD"]
-    assert item["observed_bar_count"] == 2
+    assert item["observed_bar_count"] == 0
     assert item["data_quality"]["timestamp_alignment_violation_count"] == 2
+    assert item["errors"] == ["page contained no valid complete OHLC candles"]
