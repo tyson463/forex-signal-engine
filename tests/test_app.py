@@ -271,3 +271,51 @@ def test_research_queue_claim_is_guarded_by_runtime_switch(monkeypatch):
     assert app_module._claim_next_research_job() is None
     assert "research_runtime_control" in captured[0]
     assert "control.enabled=TRUE" in captured[0]
+
+
+
+def test_completed_research_job_exposes_persisted_safety_flags(monkeypatch):
+    from contextlib import contextmanager
+    from datetime import datetime, timezone
+    import app as app_module
+
+    now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+    payload = {
+        "research_only": True,
+        "execution_enabled": False,
+        "orders_submitted": False,
+    }
+
+    class Result:
+        def fetchone(self):
+            return ("completed", "M15", 8, now, now, payload, None)
+
+    class Connection:
+        def execute(self, query, params=None):
+            assert "FROM research_tournament_jobs" in query
+            assert params == ("job-123",)
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+
+    result = app_module.get_research_tournament_job("job-123", x_start_key="valid")
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+
+    # The endpoint must not overwrite unsafe or absent persisted values with
+    # hard-coded safe defaults, otherwise the scheduled verifier is blind.
+    payload["execution_enabled"] = True
+    payload["orders_submitted"] = True
+    unsafe = app_module.get_research_tournament_job("job-123", x_start_key="valid")
+    assert unsafe["execution_enabled"] is True
+    assert unsafe["orders_submitted"] is True
+
+    payload.pop("execution_enabled")
+    incomplete = app_module.get_research_tournament_job("job-123", x_start_key="valid")
+    assert incomplete["execution_enabled"] is None
