@@ -85,7 +85,9 @@ def test_promotion_gate_never_selects_more_than_two_and_never_enables_execution(
         report["folds"].append({"training_rankings": training,
                                 "out_of_sample_rankings": oos})
     result = promotion_gate(report)
-    assert len(result["promotion_candidates"]) == 2
+    assert len(result["promotion_candidates"]) == 1
+    assert result["promotion_candidates"][0]["strategy"] == "atr_extension_snapback"
+    assert len(result["promotion_candidates"][0]["validated_cells"]) == 4
     assert result["all_other_strategies_retained_in_research"] is True
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
@@ -116,3 +118,79 @@ def test_promotion_requires_training_and_oos_to_pass_in_same_fold():
         })
     result = promotion_gate({"folds": folds})
     assert result["promotion_candidates"] == []
+
+
+
+def test_promotion_selects_two_distinct_strategies_and_only_positive_pair_cells():
+    folds = []
+    for fold_index in range(4):
+        training = []
+        oos = []
+        for strategy, symbol, expectancy, lower, pf in (
+            ("atr_extension_snapback", "EURUSD", 0.30, 0.10, 1.5),
+            ("atr_extension_snapback", "GBPUSD", -0.10, -0.20, 0.8),
+            ("three_bar_momentum", "USDJPY", 0.25, 0.08, 1.3),
+            ("ema_reclaim", "AUDUSD", 0.15, 0.02, 1.1),
+        ):
+            training.append({
+                "symbol": symbol, "direction": "BUY", "regime": "TREND",
+                "strategy": strategy, "status": "EVIDENCE_QUALIFIED",
+            })
+            oos.append({
+                "symbol": symbol, "direction": "BUY", "regime": "TREND",
+                "strategy": strategy, "status": "EVIDENCE_QUALIFIED",
+                "sample_count": 30, "independent_group_count": 20,
+                "expectancy_r": expectancy, "profit_factor": pf,
+                "uncertainty": {"familywise_lower_r": lower},
+            })
+        folds.append({"training_rankings": training, "out_of_sample_rankings": oos})
+    result = promotion_gate({"folds": folds})
+    assert len(result["promotion_candidates"]) == 2
+    assert len({x["strategy"] for x in result["promotion_candidates"]}) == 2
+    satan = next(x for x in result["promotion_candidates"]
+                 if x["strategy"] == "atr_extension_snapback")
+    assert [x["symbol"] for x in satan["validated_cells"]] == ["EURUSD"]
+    assert result["negative_or_unvalidated_pairs_excluded"] is True
+    assert result["execution_enabled"] is False
+
+
+def test_profit_factor_must_be_greater_than_one():
+    folds = []
+    for _ in range(3):
+        folds.append({
+            "training_rankings": [{
+                "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                "strategy": "atr_extension_snapback", "status": "EVIDENCE_QUALIFIED",
+            }],
+            "out_of_sample_rankings": [{
+                "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                "strategy": "atr_extension_snapback", "status": "EVIDENCE_QUALIFIED",
+                "expectancy_r": 0.2, "profit_factor": 0.99,
+                "uncertainty": {"familywise_lower_r": 0.1},
+            }],
+        })
+    result = promotion_gate({"folds": folds})
+    assert result["promotion_candidates"] == []
+
+
+
+def test_infinite_profit_factor_is_valid_when_oos_lower_bound_is_positive():
+    folds = []
+    for _ in range(3):
+        folds.append({
+            "training_rankings": [{
+                "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                "strategy": "atr_extension_snapback", "status": "EVIDENCE_QUALIFIED",
+            }],
+            "out_of_sample_rankings": [{
+                "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                "strategy": "atr_extension_snapback", "status": "EVIDENCE_QUALIFIED",
+                "expectancy_r": 0.2, "profit_factor": "INF",
+                "uncertainty": {"familywise_lower_r": 0.1},
+            }],
+        })
+    result = promotion_gate({"folds": folds})
+    assert len(result["promotion_candidates"]) == 1
+    assert result["promotion_candidates"][0]["validated_cells"][0][
+        "profit_factor_passed_all_folds"
+    ] is True
