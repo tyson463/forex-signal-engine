@@ -357,3 +357,47 @@ def test_research_tournament_summary_fails_closed_on_missing_decision_reports():
 
     with pytest.raises(ValueError, match="specialist_rankings"):
         _research_tournament_summary({"trade_count": 0})
+
+
+
+def test_start_research_tournament_reuses_existing_active_job(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    statements = []
+
+    class Result:
+        def fetchone(self):
+            return ("existing-job-456", "running", "M15", 8)
+
+    class Connection:
+        def execute(self, query, params=None):
+            normalized = " ".join(query.split())
+            statements.append(normalized)
+            if "SELECT job_id,status,timeframe,pages FROM research_tournament_jobs" in normalized:
+                return Result()
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    monkeypatch.setattr(app_module, "_research_runs_paused", lambda: False)
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+
+    result = app_module.start_research_tournament(
+        timeframe="H1", pages=2, x_start_key="valid",
+    )
+
+    assert result["job_id"] == "existing-job-456"
+    assert result["status"] == "running"
+    assert result["timeframe"] == "M15"
+    assert result["pages"] == 8
+    assert result["reused_existing_job"] is True
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+    assert not any("INSERT INTO research_tournament_jobs" in query for query in statements)
