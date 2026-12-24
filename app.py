@@ -135,6 +135,7 @@ def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: lis
 
 MARKET_DATA_LEASE_SECONDS = 300
 MARKET_DATA_LEASE_HEARTBEAT_SECONDS = 30
+MARKET_DATA_M1_PRIORITY_GRACE_SECONDS = 20
 MARKET_DATA_RESEARCH_WAIT_SECONDS = 20 * 60
 
 
@@ -1133,7 +1134,10 @@ def _run_m1_shadow_scan_job(
     with _connect() as scan_lock_conn:
         scan_lock_conn.autocommit = True
         lease_owner = uuid4().hex
-        if not _acquire_market_data_lease(lease_owner, wait_seconds=0, yield_to_research=True):
+        if not _acquire_market_data_lease(
+            lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            yield_to_research=True,
+        ):
             return {
                 "mode": "DEMO", "status": "M1_SCAN_SKIPPED_ALREADY_RUNNING",
                 "profit_manager": manager_result,
@@ -1766,6 +1770,10 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 (job_id,),
             )
         _assert_research_enabled(job_id, f"after_yield_release:{stage}")
+        # M1 performs profit protection/reconciliation before requesting this lease.
+        # Keep the lease free briefly so an already-dispatched M1 worker can acquire it.
+        time.sleep(MARKET_DATA_M1_PRIORITY_GRACE_SECONDS)
+        _assert_research_enabled(job_id, f"after_m1_priority_window:{stage}")
         if not _acquire_market_data_lease(
             market_data_lease_owner,
             wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
