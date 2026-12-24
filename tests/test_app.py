@@ -319,3 +319,44 @@ def test_completed_research_job_exposes_persisted_safety_flags(monkeypatch):
     payload.pop("execution_enabled")
     incomplete = app_module.get_research_tournament_job("job-123", x_start_key="valid")
     assert incomplete["execution_enabled"] is None
+
+
+
+def test_research_history_coverage_persists_data_quality_and_time_window():
+    from app import _research_history_coverage
+
+    history = {
+        "history": {
+            "EURUSD": {
+                "candle_count": 3,
+                "candles": [{"timestamp": 60}, {"timestamp": 120}, {"timestamp": 240}],
+                "pages_fetched": 2,
+                "segment_lengths": [2, 1],
+                "gap_count": 1,
+                "contiguous": False,
+                "expected_bar_count": 4,
+                "observed_bar_count": 3,
+                "missing_bar_count": 1,
+                "coverage_ratio": 0.75,
+                "data_quality": {
+                    "duplicate_timestamp_observations": 1,
+                    "invalid_ohlc_count": 2,
+                },
+                "errors": [],
+            },
+        },
+    }
+    costs = {
+        "reports": {"EURUSD": {"spread_cost_pips_p95": 1.2}},
+        "errors": {},
+    }
+
+    result = _research_history_coverage(history, costs)["EURUSD"]
+    assert result["expected_bar_count"] == 4
+    assert result["observed_bar_count"] == 3
+    assert result["missing_bar_count"] == 1
+    assert result["coverage_ratio"] == 0.75
+    assert result["data_quality"]["invalid_ohlc_count"] == 2
+    assert result["first_candle_timestamp"] == 60
+    assert result["last_candle_timestamp"] == 240
+    assert result["historical_spread_cost"]["spread_cost_pips_p95"] == 1.2
