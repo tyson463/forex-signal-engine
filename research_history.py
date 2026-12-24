@@ -77,6 +77,14 @@ def fetch_demo_research_history(
     page_counts = {symbol: 0 for symbol in normalized}
     errors = {symbol: [] for symbol in normalized}
     symbol_metadata = {symbol: {} for symbol in normalized}
+    quality = {symbol: {
+        "received_candle_observations": 0,
+        "duplicate_timestamp_observations": 0,
+        "invalid_timestamp_count": 0,
+        "incomplete_candle_count": 0,
+        "invalid_ohlc_count": 0,
+        "timestamp_alignment_violation_count": 0,
+    } for symbol in normalized}
 
     for _ in range(pages):
         if not active:
@@ -121,11 +129,32 @@ def fetch_demo_research_history(
                         raise ValueError(f"broker {key} changed between pages for {symbol}")
                     symbol_metadata[symbol][key] = value
             for candle in candles:
+                quality[symbol]["received_candle_observations"] += 1
+                if not isinstance(candle, dict):
+                    quality[symbol]["invalid_timestamp_count"] += 1
+                    continue
                 timestamp = candle.get("timestamp")
                 if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
-                    raise ValueError("broker candle has an invalid timestamp")
+                    quality[symbol]["invalid_timestamp_count"] += 1
+                    continue
                 if candle.get("complete") is not True:
-                    raise ValueError("broker returned an incomplete candle")
+                    quality[symbol]["incomplete_candle_count"] += 1
+                    continue
+                if timestamp % PERIOD_SECONDS[period] != 0:
+                    quality[symbol]["timestamp_alignment_violation_count"] += 1
+                    continue
+                prices = [candle.get(key) for key in ("open", "high", "low", "close")]
+                if any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       or not __import__("math").isfinite(value) or value <= 0
+                       for value in prices):
+                    quality[symbol]["invalid_ohlc_count"] += 1
+                    continue
+                open_price, high, low, close = prices
+                if high < max(open_price, close, low) or low > min(open_price, close, high):
+                    quality[symbol]["invalid_ohlc_count"] += 1
+                    continue
+                if timestamp in by_timestamp[symbol]:
+                    quality[symbol]["duplicate_timestamp_observations"] += 1
                 by_timestamp[symbol][timestamp] = candle
 
             earliest = min(int(candle["timestamp"]) for candle in candles)
@@ -144,6 +173,13 @@ def fetch_demo_research_history(
             candles, period_seconds=PERIOD_SECONDS[period],
         )
         gaps = max(0, len(segments) - 1)
+        timestamps = sorted(by_timestamp[symbol])
+        expected_bar_count = (
+            (timestamps[-1] - timestamps[0]) // PERIOD_SECONDS[period] + 1
+            if timestamps else 0
+        )
+        observed_bar_count = len(timestamps)
+        missing_bar_count = max(0, expected_bar_count - observed_bar_count)
         output[symbol] = {
             "symbol": symbol, "timeframe": period,
             **symbol_metadata[symbol],
@@ -152,6 +188,12 @@ def fetch_demo_research_history(
             "segments": segments,
             "segment_lengths": [len(segment) for segment in segments],
             "gap_count": gaps, "contiguous": bool(candles) and gaps == 0,
+            "expected_bar_count": expected_bar_count,
+            "observed_bar_count": observed_bar_count,
+            "missing_bar_count": missing_bar_count,
+            "coverage_ratio": round(observed_bar_count / expected_bar_count, 6)
+                if expected_bar_count else 0.0,
+            "data_quality": quality[symbol],
             "errors": errors[symbol],
             "mode": "DEMO", "read_only": True,
             "research_only": True, "orders_submitted": False,
