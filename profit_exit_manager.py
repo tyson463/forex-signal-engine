@@ -40,7 +40,7 @@ def managed_position_snapshot(snapshot: dict) -> dict:
 
 
 def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl: dict | None = None):
-    """Exit on sustained adverse movement, one-hour stagnation, or combined profit."""
+    """Exit on sustained adverse movement, one-hour stagnation, or the verified profit floor."""
     if not isinstance(snapshot, dict) or snapshot.get("mode") != "DEMO":
         return {"action": "HOLD", "reason": "unverified_demo_snapshot"}
     positions = snapshot.get("open_positions")
@@ -172,6 +172,15 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
                     if target["peak_pnl"] > 0 else None
                 ),
                 "min_forward_progress":min_forward_progress}
+    if len(scored) == 1 and combined >= PROFIT_FLOOR:
+        target = scored[0]
+        return {
+            "action": "CLOSE_WEAKER", "position_id": target["position_id"],
+            "keep_position_id": None, "combined_pnl": combined,
+            "target_pnl": target["pnl"],
+            "exit_trigger": "COMBINED_PROFIT_TARGET",
+            "min_forward_progress": min_forward_progress,
+        }
     if len(scored) != 2 or combined < PROFIT_FLOOR:
         return {"action":"HOLD","reason":"no_risk_exit_and_profit_below_target","combined_pnl":combined}
     a,b=scored
