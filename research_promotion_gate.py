@@ -223,72 +223,151 @@ def rolling_purged_oos(rows, *, strategies=DEFAULT_STRATEGIES, folds=4,
 
 
 def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
-    """Select at most two candidates only when train and OOS pass in same folds.
+    """Select at most two DISTINCT strategies, each restricted to proven cells.
 
-    Candidate qualification is research-only. This does not grant execution
-    eligibility; every non-selected strategy remains in the research universe.
+    A cell is eligible only when training and OOS both qualify in the same
+    chronological fold, and the OOS familywise lower bound is positive with
+    profit factor > 1. Negative or unproven pairs/directions/regimes are never
+    included in a strategy's promotion allowlist. This remains research-only.
     """
     if max_promotions < 0 or max_promotions > 2:
         raise ValueError("max_promotions must be between 0 and 2")
     if min_passing_folds < 2:
         raise ValueError("min_passing_folds must be >= 2")
     folds = rolling_report.get("folds", [])
-    if len(folds) < min_passing_folds:
+    strategy_names = list(DEFAULT_STRATEGIES)
+    for fold in folds:
+        for collection in ("training_rankings", "out_of_sample_rankings"):
+            for row in fold.get(collection, []):
+                name = row.get("strategy")
+                if isinstance(name, str) and name and name not in strategy_names:
+                    strategy_names.append(name)
+
+    def empty_result(reason):
         return {
             "promotion_candidates": [], "promotion_candidate_count": 0,
-            "promotion_limit": max_promotions,
-            "reason": "INSUFFICIENT_ROLLING_FOLDS",
+            "promotion_limit": max_promotions, "strategy_rankings": [
+                {"strategy": name, "status": "INSUFFICIENT_EVIDENCE",
+                 "validated_cells": [], "validated_cell_count": 0}
+                for name in strategy_names
+            ],
+            "reason": reason,
             "all_other_strategies_retained_in_research": True,
             "research_only": True, "execution_enabled": False,
             "orders_submitted": False,
         }
+
+    if len(folds) < min_passing_folds:
+        return empty_result("INSUFFICIENT_ROLLING_FOLDS")
+
     paired = {}
     for fold in folds:
         train_qualified = {
             (r["symbol"], r["direction"], r["regime"], r["strategy"])
-            for r in fold["training_rankings"]
-            if r["status"] == "EVIDENCE_QUALIFIED"
+            for r in fold.get("training_rankings", [])
+            if r.get("status") == "EVIDENCE_QUALIFIED"
         }
-        for row in fold["out_of_sample_rankings"]:
-            key = (row["symbol"], row["direction"], row["regime"], row["strategy"])
-            lower = row.get("uncertainty", {}).get("familywise_lower_r")
-            expectancy = row.get("expectancy_r")
-            passed = (key in train_qualified
-                      and row["status"] == "EVIDENCE_QUALIFIED"
-                      and lower is not None and lower > 0
-                      and isinstance(expectancy, (int, float))
-                      and row.get("profit_factor") not in (None, 0))
-            paired.setdefault(key, []).append({
+        oos_by_key = {
+            (r["symbol"], r["direction"], r["regime"], r["strategy"]): r
+            for r in fold.get("out_of_sample_rankings", [])
+        }
+        for key in oos_by_key:
+            paired.setdefault(key, [])
+        for key in list(paired):
+            row = oos_by_key.get(key)
+            lower = (row.get("uncertainty", {}).get("familywise_lower_r")
+                     if row else None)
+            expectancy = row.get("expectancy_r") if row else None
+            pf = row.get("profit_factor") if row else None
+            pf_passes = (isinstance(pf, (int, float)) and not isinstance(pf, bool)
+                         and isfinite(float(pf)) and float(pf) > 1)
+            passed = (
+                row is not None and key in train_qualified
+                and row.get("status") == "EVIDENCE_QUALIFIED"
+                and isinstance(lower, (int, float)) and not isinstance(lower, bool)
+                and isfinite(float(lower)) and float(lower) > 0
+                and isinstance(expectancy, (int, float)) and not isinstance(expectancy, bool)
+                and isfinite(float(expectancy)) and float(expectancy) > 0
+                and pf_passes
+            )
+            paired[key].append({
                 "passed": passed,
-                "expectancy": expectancy,
-                "lower": lower,
+                "expectancy": float(expectancy) if isinstance(expectancy, (int, float)) else None,
+                "lower": float(lower) if isinstance(lower, (int, float)) else None,
+                "profit_factor": float(pf) if pf_passes else None,
+                "sample_count": row.get("sample_count") if row else 0,
+                "independent_group_count": row.get("independent_group_count") if row else 0,
             })
-    candidates = []
+
+    cells_by_strategy = {name: [] for name in strategy_names}
     for key, checks in paired.items():
         passed = [x for x in checks if x["passed"]]
         if len(passed) < min_passing_folds:
             continue
-        candidates.append({
+        cells_by_strategy.setdefault(key[3], []).append({
             "symbol": key[0], "direction": key[1], "regime": key[2],
             "strategy": key[3], "passing_oos_folds": len(passed),
-            "tested_oos_folds": len(checks),
+            "tested_oos_folds": len(folds),
             "mean_passing_oos_expectancy_r": round(
                 sum(x["expectancy"] for x in passed) / len(passed), 6),
             "worst_passing_oos_lower_bound_r": round(
                 min(x["lower"] for x in passed), 6),
-            "status": "PROMOTION_CANDIDATE",
+            "mean_passing_oos_profit_factor": round(
+                sum(x["profit_factor"] for x in passed) / len(passed), 6),
+            "minimum_passing_oos_sample_count": min(
+                (x["sample_count"] or 0) for x in passed),
+            "minimum_passing_oos_independent_groups": min(
+                (x["independent_group_count"] or 0) for x in passed),
+            "status": "PAIR_CELL_QUALIFIED",
         })
-    candidates.sort(key=lambda r: (
-        -r["passing_oos_folds"],
-        -r["worst_passing_oos_lower_bound_r"],
-        -r["mean_passing_oos_expectancy_r"],
-        r["symbol"], r["direction"], r["regime"], r["strategy"],
+
+    strategy_rankings = []
+    for name in strategy_names:
+        cells = sorted(cells_by_strategy.get(name, []), key=lambda r: (
+            -r["passing_oos_folds"],
+            -r["worst_passing_oos_lower_bound_r"],
+            -r["mean_passing_oos_expectancy_r"],
+            r["symbol"], r["direction"], r["regime"],
+        ))
+        if cells:
+            strategy_rankings.append({
+                "strategy": name, "status": "STRATEGY_PROMOTION_CANDIDATE",
+                "validated_cells": cells, "validated_cell_count": len(cells),
+                "distinct_validated_pairs": len({c["symbol"] for c in cells}),
+                "total_passing_oos_folds": sum(c["passing_oos_folds"] for c in cells),
+                "worst_validated_cell_lower_bound_r": min(
+                    c["worst_passing_oos_lower_bound_r"] for c in cells),
+                "mean_validated_cell_expectancy_r": round(
+                    sum(c["mean_passing_oos_expectancy_r"] for c in cells) / len(cells), 6),
+                "negative_or_unvalidated_pairs_excluded": True,
+            })
+        else:
+            strategy_rankings.append({
+                "strategy": name, "status": "NOT_QUALIFIED",
+                "validated_cells": [], "validated_cell_count": 0,
+                "distinct_validated_pairs": 0,
+                "negative_or_unvalidated_pairs_excluded": True,
+            })
+
+    eligible = [r for r in strategy_rankings
+                if r["status"] == "STRATEGY_PROMOTION_CANDIDATE"]
+    eligible.sort(key=lambda r: (
+        -r["validated_cell_count"],
+        -r["distinct_validated_pairs"],
+        -r["total_passing_oos_folds"],
+        -r["worst_validated_cell_lower_bound_r"],
+        -r["mean_validated_cell_expectancy_r"],
+        r["strategy"],
     ))
-    selected = candidates[:max_promotions]
+    selected = eligible[:max_promotions]
     return {
         "promotion_candidates": selected,
         "promotion_candidate_count": len(selected),
         "promotion_limit": max_promotions,
+        "strategy_rankings": strategy_rankings,
+        "selection_unit": "distinct_strategy",
+        "promotion_scope": "only_listed_symbol_direction_regime_cells",
+        "negative_or_unvalidated_pairs_excluded": True,
         "all_other_strategies_retained_in_research": True,
         "research_only": True, "execution_enabled": False,
         "orders_submitted": False,
