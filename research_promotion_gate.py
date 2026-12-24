@@ -76,8 +76,11 @@ def _metrics(rows, *, comparisons, alpha):
     z = NormalDist().inv_cdf(1 - tail)
     lower = expectancy - z * se if se is not None else None
     upper = expectancy + z * se if se is not None else None
-    gains = sum(v for v in cluster_values if v > 0)
-    losses = -sum(v for v in cluster_values if v < 0)
+    # Profit factor is trade-level gross gains / gross losses; expectancy
+    # and its uncertainty remain group-weighted to avoid pseudo-replication.
+    trade_values = [row["net_r"] for row in rows]
+    gains = sum(v for v in trade_values if v > 0)
+    losses = -sum(v for v in trade_values if v < 0)
     return {
         "sample_count": samples,
         "independent_group_count": n,
@@ -220,43 +223,65 @@ def rolling_purged_oos(rows, *, strategies=DEFAULT_STRATEGIES, folds=4,
 
 
 def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
-    """Select at most two research candidates; never enables execution.
+    """Select at most two candidates only when train and OOS pass in same folds.
 
-    A cell must be evidence-qualified in the training ranking and independently
-    show positive, adequately sampled OOS expectancy in the required number of
-    rolling windows. All other strategies/cells remain in research.
+    Candidate qualification is research-only. This does not grant execution
+    eligibility; every non-selected strategy remains in the research universe.
     """
     if max_promotions < 0 or max_promotions > 2:
         raise ValueError("max_promotions must be between 0 and 2")
+    if min_passing_folds < 2:
+        raise ValueError("min_passing_folds must be >= 2")
     folds = rolling_report.get("folds", [])
-    evidence = {}
+    if len(folds) < min_passing_folds:
+        return {
+            "promotion_candidates": [], "promotion_candidate_count": 0,
+            "promotion_limit": max_promotions,
+            "reason": "INSUFFICIENT_ROLLING_FOLDS",
+            "all_other_strategies_retained_in_research": True,
+            "research_only": True, "execution_enabled": False,
+            "orders_submitted": False,
+        }
+    paired = {}
     for fold in folds:
-        for row in fold["training_rankings"]:
-            if row["status"] == "EVIDENCE_QUALIFIED":
-                key = (row["symbol"], row["direction"], row["regime"], row["strategy"])
-                evidence[key] = True
-    outcomes = {}
-    for fold in folds:
+        train_qualified = {
+            (r["symbol"], r["direction"], r["regime"], r["strategy"])
+            for r in fold["training_rankings"]
+            if r["status"] == "EVIDENCE_QUALIFIED"
+        }
         for row in fold["out_of_sample_rankings"]:
             key = (row["symbol"], row["direction"], row["regime"], row["strategy"])
-            outcomes.setdefault(key, []).append(row)
-    candidates = []
-    for key, train_qualified in evidence.items():
-        tests = outcomes.get(key, [])
-        passed = sum(
-            r["status"] == "EVIDENCE_QUALIFIED"
-            and r["uncertainty"]["familywise_lower_r"] is not None
-            and r["uncertainty"]["familywise_lower_r"] > 0
-            for r in tests
-        )
-        if train_qualified and passed >= min_passing_folds:
-            candidates.append({
-                "symbol": key[0], "direction": key[1], "regime": key[2],
-                "strategy": key[3], "passing_oos_folds": passed,
-                "tested_oos_folds": len(tests), "status": "PROMOTION_CANDIDATE",
+            lower = row.get("uncertainty", {}).get("familywise_lower_r")
+            passed = (key in train_qualified
+                      and row["status"] == "EVIDENCE_QUALIFIED"
+                      and lower is not None and lower > 0
+                      and row.get("profit_factor") not in (None, 0))
+            paired.setdefault(key, []).append({
+                "passed": passed,
+                "expectancy": row.get("expectancy_r"),
+                "lower": lower,
             })
-    candidates.sort(key=lambda r: (-r["passing_oos_folds"], r["symbol"],
-                                   r["direction"], r["regime"], r["strategy"]))
+    candidates = []
+    for key, checks in paired.items():
+        passed = [x for x in checks if x["passed"]]
+        if len(passed) < min_passing_folds:
+            continue
+        candidates.append({
+            "symbol": key[0], "direction": key[1], "regime": key[2],
+            "strategy": key[3], "passing_oos_folds": len(passed),
+            "tested_oos_folds": len(checks),
+            "mean_passing_oos_expectancy_r": round(
+                sum(x["expectancy"] for x in passed) / len(passed), 6),
+            "worst_passing_oos_lower_bound_r": round(
+                min(x["lower"] for x in passed), 6),
+            "status": "PROMOTION_CANDIDATE",
+        })
+    candidates.sort(key=lambda r: (
+        -r["passing_oos_folds"],
+        -r["worst_passing_oos_lower_bound_r"],
+        -r["mean_passing_oos_expectancy_r"],
+        r["symbol"], r["direction"], r["regime"], r["strategy"],
+    ))
     selected = candidates[:max_promotions]
     return {
         "promotion_candidates": selected,
