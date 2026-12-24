@@ -171,3 +171,26 @@ def test_profit_factor_must_be_greater_than_one():
         })
     result = promotion_gate({"folds": folds})
     assert result["promotion_candidates"] == []
+
+
+
+def test_infinite_profit_factor_is_valid_when_oos_lower_bound_is_positive():
+    folds = []
+    for _ in range(3):
+        folds.append({
+            "training_rankings": [{
+                "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                "strategy": "atr_extension_snapback", "status": "EVIDENCE_QUALIFIED",
+            }],
+            "out_of_sample_rankings": [{
+                "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                "strategy": "atr_extension_snapback", "status": "EVIDENCE_QUALIFIED",
+                "expectancy_r": 0.2, "profit_factor": "INF",
+                "uncertainty": {"familywise_lower_r": 0.1},
+            }],
+        })
+    result = promotion_gate({"folds": folds})
+    assert len(result["promotion_candidates"]) == 1
+    assert result["promotion_candidates"][0]["validated_cells"][0][
+        "profit_factor_passed_all_folds"
+    ] is True
