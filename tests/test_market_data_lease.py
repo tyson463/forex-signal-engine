@@ -159,14 +159,15 @@ def test_research_market_data_lease_wait_can_abort_when_runtime_paused(monkeypat
 
 
 def test_m1_request_claim_recovers_only_after_market_data_lease_expires(monkeypatch):
-    connection = _Connection(responses=[None, None, (17, 1), (17, 2)])
+    connection = _Connection(responses=[None, None, None, (17, 1), (17, 2)])
     monkeypatch.setattr(app, "_connect", lambda: connection)
 
     assert app._claim_m1_scan_request() == (17, 2)
-    assert len(connection.calls) == 4
-    stale_sql, _ = connection.calls[1]
-    queued_sql, _ = connection.calls[2]
-    claim_sql, _ = connection.calls[3]
+    assert len(connection.calls) == 5
+    assert "pg_advisory_xact_lock" in connection.calls[0][0]
+    stale_sql, _ = connection.calls[2]
+    queued_sql, _ = connection.calls[3]
+    claim_sql, _ = connection.calls[4]
     assert "started_at < NOW() - INTERVAL '5 minutes'" in stale_sql
     assert "NOT EXISTS" in stale_sql
     assert "market_data_scan_leases" in stale_sql
@@ -181,7 +182,8 @@ def test_m1_request_retry_is_coalesced_when_another_request_is_pending(monkeypat
     monkeypatch.setattr(app, "_connect", lambda: connection)
 
     app._finish_m1_scan_request(17, error_code="yielded_to_research", retry=True)
-    sql, params = connection.calls[0]
+    assert "pg_advisory_xact_lock" in connection.calls[0][0]
+    sql, params = connection.calls[1]
     assert "retry_coalesced_into_pending_request" in sql
     assert "queued.id <> request.id" in sql
     assert params == ("yielded_to_research", 17)
