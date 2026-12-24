@@ -279,8 +279,10 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
                      if row else None)
             expectancy = row.get("expectancy_r") if row else None
             pf = row.get("profit_factor") if row else None
-            pf_passes = (isinstance(pf, (int, float)) and not isinstance(pf, bool)
-                         and isfinite(float(pf)) and float(pf) > 1)
+            pf_passes = (pf == "INF" or (
+                isinstance(pf, (int, float)) and not isinstance(pf, bool)
+                and isfinite(float(pf)) and float(pf) > 1
+            ))
             passed = (
                 row is not None and key in train_qualified
                 and row.get("status") == "EVIDENCE_QUALIFIED"
@@ -294,7 +296,7 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
                 "passed": passed,
                 "expectancy": float(expectancy) if isinstance(expectancy, (int, float)) else None,
                 "lower": float(lower) if isinstance(lower, (int, float)) else None,
-                "profit_factor": float(pf) if pf_passes else None,
+                "profit_factor": ("INF" if pf == "INF" else float(pf)) if pf_passes else None,
                 "sample_count": row.get("sample_count") if row else 0,
                 "independent_group_count": row.get("independent_group_count") if row else 0,
             })
@@ -312,8 +314,8 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
                 sum(x["expectancy"] for x in passed) / len(passed), 6),
             "worst_passing_oos_lower_bound_r": round(
                 min(x["lower"] for x in passed), 6),
-            "mean_passing_oos_profit_factor": round(
-                sum(x["profit_factor"] for x in passed) / len(passed), 6),
+            "profit_factor_passed_all_folds": all(
+                x["profit_factor"] is not None for x in passed),
             "minimum_passing_oos_sample_count": min(
                 (x["sample_count"] or 0) for x in passed),
             "minimum_passing_oos_independent_groups": min(
