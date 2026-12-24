@@ -822,3 +822,156 @@ def fetch_demo_historical_quote_history(
         return result.result(timeout=overall_timeout + 5.0)
     except FutureTimeout as exc:
         raise CTraderAuthError("cTrader DEMO historical quote-history request timed out.") from exc
+
+
+
+def fetch_demo_historical_quote_history_resumable(
+    *, client_id: str, client_secret: str, access_token: str,
+    account_id: int, symbol_id: int, digits: int, pip_size: float,
+    from_timestamp_ms: int, to_timestamp_ms: int,
+    timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
+    max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
+    max_quote_age_ms: int = 1000,
+    window_size_ms: int = MAX_TICK_WINDOW_MS,
+    page_checkpoint=None, resume_state=None,
+):
+    """Fetch quote history one authenticated page at a time, checkpointing between connections.
+
+    Unlike the single-connection collector, this function releases the cTrader
+    connection lock after every BID/ASK page. A caller can therefore yield its
+    market-data lease to the M1 scanner at each durable page boundary.
+    """
+    from math import isfinite
+
+    if not all((client_id, client_secret, access_token)):
+        raise CTraderAuthError("cTrader application credentials and access token are required.")
+    if timeout <= 0 or timeout > 60:
+        raise CTraderAuthError("Historical tick timeout must be between 0 and 60 seconds.")
+    if isinstance(symbol_id, bool) or not isinstance(symbol_id, int) or symbol_id <= 0:
+        raise CTraderAuthError("A positive broker symbol ID is required.")
+    if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10:
+        raise CTraderAuthError("Broker price precision must be between zero and ten digits.")
+    if (isinstance(pip_size, bool) or not isinstance(pip_size, (int, float))
+            or not isfinite(float(pip_size)) or pip_size <= 0):
+        raise CTraderAuthError("A valid positive instrument pip size is required.")
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (from_timestamp_ms, to_timestamp_ms)):
+        raise CTraderAuthError("Historical tick bounds must be UTC millisecond integers.")
+    if (from_timestamp_ms < 0 or to_timestamp_ms <= from_timestamp_ms
+            or to_timestamp_ms > MAX_TO_TIMESTAMP_MS
+            or to_timestamp_ms - from_timestamp_ms > 31 * 24 * 60 * 60 * 1000):
+        raise CTraderAuthError("Historical tick range must be valid and no longer than 31 days.")
+    if not 0 <= max_quote_age_ms <= 60000:
+        raise CTraderAuthError("Quote alignment age must be between zero and 60000 milliseconds.")
+    if (isinstance(max_pages_per_quote_window, bool)
+            or not isinstance(max_pages_per_quote_window, int)
+            or not 1 <= max_pages_per_quote_window <= 32):
+        raise CTraderAuthError("Per-window page limit must be between 1 and 32.")
+    if (isinstance(max_total_pages, bool) or not isinstance(max_total_pages, int)
+            or not 2 <= max_total_pages <= 256):
+        raise CTraderAuthError("Total page limit must be between 2 and 256.")
+    if (isinstance(window_size_ms, bool) or not isinstance(window_size_ms, int)
+            or not 1 <= window_size_ms <= MAX_TICK_WINDOW_MS):
+        raise CTraderAuthError("Historical quote window size must be between 1 millisecond and seven days.")
+
+    accounts = _resolve_authorized_accounts(
+        client_id=client_id, client_secret=client_secret, access_token=access_token,
+        account_id=account_id, timeout=timeout, authorized_accounts=authorized_accounts,
+    )
+    windows = split_tick_windows(from_timestamp_ms, to_timestamp_ms, window_size_ms)
+    identity = {
+        "account_id": account_id, "symbol_id": symbol_id, "digits": digits,
+        "from_timestamp_ms": from_timestamp_ms, "to_timestamp_ms": to_timestamp_ms,
+        "window_size_ms": window_size_ms,
+        "max_pages_per_quote_window": max_pages_per_quote_window,
+        "max_total_pages": max_total_pages,
+    }
+    state = {
+        **identity, "window_index": 0, "side_index": 0, "cursor": None,
+        "page_count": 0, "total_pages": 0, "bid_ticks": [], "ask_ticks": [],
+    }
+    if resume_state is not None:
+        if not isinstance(resume_state, dict) or any(resume_state.get(k) != v for k, v in identity.items()):
+            raise CTraderAuthError("Saved historical quote checkpoint does not match this request.")
+        state.update(resume_state)
+        for key in ("window_index", "side_index", "page_count", "total_pages"):
+            value = state.get(key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise CTraderAuthError("Saved historical quote checkpoint has invalid pagination state.")
+        if (state["window_index"] > len(windows) or state["side_index"] not in (0, 1)
+                or state["total_pages"] > max_total_pages
+                or state["page_count"] > max_pages_per_quote_window):
+            raise CTraderAuthError("Saved historical quote checkpoint exceeds pagination limits.")
+        for key in ("bid_ticks", "ask_ticks"):
+            if not isinstance(state.get(key), list):
+                raise CTraderAuthError("Saved historical quote checkpoint has invalid tick data.")
+
+    sides = ("BID", "ASK")
+    while state["window_index"] < len(windows):
+        window_start, window_end = windows[state["window_index"]]
+        side = sides[state["side_index"]]
+        if state["cursor"] is None:
+            state["cursor"] = window_end
+            state["page_count"] = 0
+        if state["total_pages"] >= max_total_pages:
+            raise CTraderAuthError("Historical tick request reached its total page safety limit; no partial result returned.")
+        page = fetch_demo_historical_tick_page(
+            client_id=client_id, client_secret=client_secret, access_token=access_token,
+            account_id=account_id, symbol_id=symbol_id, quote_type=side,
+            from_timestamp_ms=window_start, to_timestamp_ms=state["cursor"],
+            digits=digits, timeout=timeout, authorized_accounts=accounts,
+        )
+        if (page.get("mode") != "DEMO" or page.get("account_id") != account_id
+                or page.get("read_only") is not True or page.get("orders_submitted") is not False
+                or page.get("quote_type") != side):
+            raise CTraderAuthError("Historical tick page was not verified as read-only DEMO data.")
+        ticks = page.get("ticks")
+        if not isinstance(ticks, list):
+            raise CTraderAuthError("Historical tick page omitted decoded ticks.")
+        existing = {row[0]: row[1] for row in state[f"{side.lower()}_ticks"]}
+        for tick in ticks:
+            timestamp, price = tick.get("timestamp_ms"), tick.get("price")
+            if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
+                    or not window_start <= timestamp <= state["cursor"]
+                    or isinstance(price, bool) or not isinstance(price, (int, float))
+                    or not isfinite(float(price)) or price <= 0):
+                raise CTraderAuthError("Historical tick fell outside its requested time window or had an invalid price.")
+            if timestamp in existing and existing[timestamp] != float(price):
+                raise CTraderAuthError("Overlapping historical tick pages disagreed at an inclusive boundary.")
+            existing[timestamp] = float(price)
+        state[f"{side.lower()}_ticks"] = [[ts, price] for ts, price in sorted(existing.items())]
+        state["page_count"] += 1
+        state["total_pages"] += 1
+        next_cursor = next_tick_page_to_timestamp(
+            state["cursor"], ticks, has_more=page["has_more"],
+        )
+        if next_cursor is None or next_cursor <= window_start:
+            state["cursor"] = None
+            state["page_count"] = 0
+            if state["side_index"] == 0:
+                state["side_index"] = 1
+            else:
+                state["side_index"] = 0
+                state["window_index"] += 1
+        else:
+            if state["page_count"] >= max_pages_per_quote_window:
+                raise CTraderAuthError("Historical tick request exceeded its per-window page limit; no partial result returned.")
+            state["cursor"] = next_cursor
+        if page_checkpoint is not None:
+            page_checkpoint(dict(state))
+
+    bid_prices = {int(ts): float(price) for ts, price in state["bid_ticks"]}
+    ask_prices = {int(ts): float(price) for ts, price in state["ask_ticks"]}
+    distribution = summarize_bid_ask_tick_maps(
+        bid_prices, ask_prices, pip_size=float(pip_size),
+        max_quote_age_ms=max_quote_age_ms,
+    )
+    return {
+        "mode": "DEMO", "account_id": account_id,
+        "account_classification_confirmed": True, "read_only": True,
+        "orders_submitted": False, "symbol_id": symbol_id, "digits": digits,
+        "from_timestamp_ms": from_timestamp_ms, "to_timestamp_ms": to_timestamp_ms,
+        "page_count": state["total_pages"], "bid_count": len(bid_prices),
+        "ask_count": len(ask_prices),
+        "paired_quote_count": distribution["overall"]["sample_count"],
+        "spread_distribution": distribution, "complete": True,
+    }
