@@ -252,13 +252,15 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
         for row in fold["out_of_sample_rankings"]:
             key = (row["symbol"], row["direction"], row["regime"], row["strategy"])
             lower = row.get("uncertainty", {}).get("familywise_lower_r")
+            expectancy = row.get("expectancy_r")
             passed = (key in train_qualified
                       and row["status"] == "EVIDENCE_QUALIFIED"
                       and lower is not None and lower > 0
+                      and isinstance(expectancy, (int, float))
                       and row.get("profit_factor") not in (None, 0))
             paired.setdefault(key, []).append({
                 "passed": passed,
-                "expectancy": row.get("expectancy_r"),
+                "expectancy": expectancy,
                 "lower": lower,
             })
     candidates = []
