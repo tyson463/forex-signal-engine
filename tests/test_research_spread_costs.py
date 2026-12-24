@@ -4,7 +4,10 @@ from research_spread_costs import collect_empirical_spread_costs
 def _history_item():
     return {
         "symbol_id": 12, "digits": 5,
-        "candles": [{"timestamp": 1_800_000_000}, {"timestamp": 1_800_000_900}],
+        "candles": [
+            {"timestamp": 1_800_000_000, "low": 1.0500, "high": 1.0600},
+            {"timestamp": 1_800_000_900, "low": 1.0550, "high": 1.0700},
+        ],
     }
 
 
@@ -31,11 +34,14 @@ def test_spread_costs_use_verified_historical_p90_and_preserve_session_profile()
     assert result["spreads_pips"] == {"EURUSD": 1.4}
     assert result["spreads_pips_by_utc_hour"] == {"EURUSD": {7: 1.0}}
     assert result["reports"]["EURUSD"]["paired_quote_count"] == 650
+    assert result["reports"]["EURUSD"]["price_out_of_range_tick_count"] == 0
     assert result["reports"]["EURUSD"]["zero_spread_quote_count"] == 120
     assert result["reports"]["EURUSD"]["by_utc_hour"]["7"]["p90"] == 1.0
     assert result["reports"]["EURUSD"]["sample_window_days"] == 3
     assert calls[0]["symbol_id"] == 12
     assert calls[0]["digits"] == 5
+    assert calls[0]["reference_price_min"] == 1.05
+    assert calls[0]["reference_price_max"] == 1.07
     assert calls[0]["max_pages_per_quote_window"] == 32
     assert calls[0]["max_total_pages"] == 128
     assert calls[0]["window_size_ms"] == 24 * 60 * 60 * 1000

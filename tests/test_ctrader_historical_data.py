@@ -292,3 +292,64 @@ def test_resumable_quote_history_restores_page_checkpoint_without_refetch(monkey
     assert result["complete"] is True
     assert result["page_count"] == 3
     assert calls == [("BID", 1500), ("ASK", 2000)]
+
+
+def test_resumable_quote_history_filters_impossible_prices_and_cleans_saved_checkpoint(monkeypatch):
+    from ctrader_historical_data import fetch_demo_historical_quote_history_resumable
+
+    monkeypatch.setattr(
+        "ctrader_historical_data._resolve_authorized_accounts",
+        lambda **kwargs: [{"ctidTraderAccountId": 123, "isLive": False}],
+    )
+    def page_fetcher(**kwargs):
+        side = kwargs["quote_type"]
+        valid_price = 1.1000 if side == "BID" else 1.1002
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "quote_type": side, "has_more": False,
+            "ticks": [
+                {"timestamp_ms": 1500, "price": valid_price},
+                {"timestamp_ms": 1600, "price": 0.00001},
+            ],
+        }
+    monkeypatch.setattr(
+        "ctrader_historical_data.fetch_demo_historical_tick_page", page_fetcher,
+    )
+    result = fetch_demo_historical_quote_history_resumable(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbol_id=12, digits=5, pip_size=0.0001,
+        from_timestamp_ms=1000, to_timestamp_ms=2000, window_size_ms=10000,
+        reference_price_min=1.0, reference_price_max=1.2,
+    )
+    assert result["paired_quote_count"] == 1
+    assert result["bid_count"] == 1
+    assert result["ask_count"] == 1
+    assert result["price_out_of_range_tick_count"] == 2
+
+
+def test_resumable_quote_history_sanitizes_legacy_checkpoint_before_pairing(monkeypatch):
+    from ctrader_historical_data import fetch_demo_historical_quote_history_resumable
+
+    monkeypatch.setattr(
+        "ctrader_historical_data._resolve_authorized_accounts",
+        lambda **kwargs: [{"ctidTraderAccountId": 123, "isLive": False}],
+    )
+    saved = {
+        "account_id": 123, "symbol_id": 12, "digits": 5,
+        "from_timestamp_ms": 1000, "to_timestamp_ms": 2000,
+        "window_size_ms": 10000, "pip_size": 0.0001,
+        "max_quote_age_ms": 1000, "max_pages_per_quote_window": 12,
+        "max_total_pages": 128, "window_index": 1, "side_index": 0,
+        "cursor": None, "page_count": 0, "total_pages": 4,
+        "bid_ticks": [[1500, 0.00001], [1600, 1.1000]],
+        "ask_ticks": [[1500, 0.00001], [1600, 1.1002]],
+    }
+    result = fetch_demo_historical_quote_history_resumable(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbol_id=12, digits=5, pip_size=0.0001,
+        from_timestamp_ms=1000, to_timestamp_ms=2000, window_size_ms=10000,
+        reference_price_min=1.0, reference_price_max=1.2,
+        resume_state=saved,
+    )
+    assert result["paired_quote_count"] == 1
+    assert result["price_out_of_range_tick_count"] == 2
