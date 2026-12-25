@@ -942,3 +942,47 @@ def test_conditional_strategy_shadow_persists_confirmation_state(monkeypatch):
     event_write = next(item for item in statements
                        if "INSERT INTO conditional_strategy_shadow_events" in item[0])
     assert event_write[1][1] == "HOLD_CANDIDATE"
+
+
+def test_conditional_strategy_shadow_read_endpoint_returns_cell_history(monkeypatch):
+    from contextlib import contextmanager
+    from datetime import datetime, timezone
+    import app as app_module
+
+    assignment = {"strategy": "ema_pullback", "strategy_version": "v3"}
+    switch_state = {"pending_challenger": None, "consecutive_confirmations": 0}
+    observed_at = datetime(2026, 12, 25, tzinfo=timezone.utc)
+    statements = []
+    class Result:
+        def __init__(self, row=None, rows=None): self.row, self.rows = row, rows or []
+        def fetchone(self): return self.row
+        def fetchall(self): return self.rows
+    class Connection:
+        def execute(self, query, params=None):
+            statements.append((" ".join(query.split()), params))
+            if "FROM conditional_strategy_shadow_assignments" in query:
+                return Result((assignment, switch_state, observed_at))
+            return Result(rows=[(7, observed_at, "PROPOSE_SWITCH", "QUALIFIED_CHALLENGER_CLEARS_MARGIN",
+                                "ema_pullback", "v3", "ema_pullback", "v2",
+                                "wf-calibration-test", {"research_only": True})])
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+
+    result = app_module.get_conditional_strategy_shadow_state(
+        symbol="eurusd", direction="BUY", regime="TREND",
+        market_session="LONDON", exit_profile="FIXED_1_5R",
+        x_start_key="valid",
+    )
+
+    assert result["assignment"] == assignment
+    assert result["switch_state"] == switch_state
+    assert result["events"][0]["event_id"] == 7
+    assert result["events"][0]["decision_status"] == "PROPOSE_SWITCH"
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+    assert len(statements) == 2
