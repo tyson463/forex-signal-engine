@@ -9,6 +9,7 @@ import logging
 import os
 import threading
 import time
+from math import isfinite
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -712,16 +713,26 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
 
 
-def _position_has_verified_protection(position):
-    """Require positive broker-reported stop-loss AND take-profit values."""
+def _position_has_verified_stop_loss(position):
+    """Require a finite, positive broker-reported stop-loss price."""
     if not isinstance(position, dict):
         return False
     try:
-        stop_loss = float(position.get("stop_loss") or 0)
-        take_profit = float(position.get("take_profit") or 0)
-    except (TypeError, ValueError):
+        stop_loss = float(position.get("stop_loss"))
+    except (TypeError, ValueError, OverflowError):
         return False
-    return stop_loss > 0 and take_profit > 0
+    return isfinite(stop_loss) and stop_loss > 0
+
+
+def _position_has_verified_protection(position):
+    """Require finite, positive broker-reported stop-loss AND take-profit values."""
+    if not _position_has_verified_stop_loss(position):
+        return False
+    try:
+        take_profit = float(position.get("take_profit"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return isfinite(take_profit) and take_profit > 0
 
 
 def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
@@ -4412,7 +4423,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             keeper = by_id.get(int(decision["keep_position_id"])) if decision.get("keep_position_id") is not None else None
             if (not target or (decision.get("keep_position_id") is not None and not keeper)
                     or not target.get("volume_protocol_units")
-                    or (keeper is not None and (keeper.get("stop_loss") is None or keeper.get("take_profit") is None))):
+                    or (keeper is not None and not _position_has_verified_protection(keeper))):
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_HELD", "account_id": account_id,
                     "reason": "position_volume_or_retained_protection_unverified",
@@ -4436,7 +4447,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             )
             protection_gate_failed = (
                 decision.get("exit_trigger") == "MISSING_BROKER_STOP_LOSS"
-                and (fresh_target is None or fresh_target.get("stop_loss") is None or float(fresh_target.get("stop_loss")) <= 0)
+                and not _position_has_verified_stop_loss(fresh_target)
             )
             expected_keeper_id = decision.get("keep_position_id")
             keeper_state_invalid = (
