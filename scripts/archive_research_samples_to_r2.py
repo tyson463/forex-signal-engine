@@ -60,8 +60,11 @@ def main() -> int:
     if args.apply and not archive_configured():
         parser.error("All R2 environment variables must be configured before --apply.")
 
-    totals = {"jobs": 0, "rows": 0, "chunks": 0, "compressed_bytes_estimate": 0}
+    totals = {"jobs": 0, "rows": 0, "chunks": 0,
+              "uncompressed_bytes_estimate": 0, "compressed_bytes_estimate": 0}
     with psycopg.connect(database_url) as conn:
+        if not args.apply:
+            conn.execute("SET TRANSACTION READ ONLY")
         exists = conn.execute(
             "SELECT to_regclass('public.research_supervised_sample_archive_chunks')"
         ).fetchone()[0] is not None
@@ -113,6 +116,7 @@ def main() -> int:
             ).fetchone()[0]
             job_chunks = 0
             job_bytes = 0
+            job_uncompressed_bytes = 0
             with conn.cursor(name=f"archive_{str(job_id)[:24]}") as cursor:
                 cursor.execute(SELECT_SQL, (job_id,))
                 chunk_index = 0
@@ -142,12 +146,16 @@ def main() -> int:
                               manifest["row_count"], manifest["uncompressed_bytes"],
                               manifest["compressed_bytes"], manifest["sha256"]))
                         size = manifest["compressed_bytes"]
+                        raw_size = manifest["uncompressed_bytes"]
                     else:
                         # The dry-run estimate uses the same deterministic encoder without provider writes.
                         from research_sample_archive import _encode_rows
-                        size = _encode_rows(str(job_id), samples, chunk_index=chunk_index,
-                                            start_offset=offset)["compressed_bytes"]
+                        encoded = _encode_rows(str(job_id), samples, chunk_index=chunk_index,
+                                               start_offset=offset)
+                        size = encoded["compressed_bytes"]
+                        raw_size = encoded["uncompressed_bytes"]
                     job_bytes += size
+                    job_uncompressed_bytes += raw_size
                     job_chunks += 1
                     offset += len(samples)
                     chunk_index += 1
@@ -165,9 +173,12 @@ def main() -> int:
             totals["rows"] += total_rows
             totals["chunks"] += job_chunks
             totals["compressed_bytes_estimate"] += job_bytes
+            totals["uncompressed_bytes_estimate"] += job_uncompressed_bytes
             print(json.dumps({"job_id": str(job_id),
                 "status": "archived_and_verified" if args.apply else "dry_run",
-                "rows": total_rows, "chunks": job_chunks, "compressed_bytes": job_bytes}))
+                "rows": total_rows, "chunks": job_chunks,
+                "uncompressed_bytes": job_uncompressed_bytes, "compressed_bytes": job_bytes,
+                "compression_ratio": round(job_uncompressed_bytes / job_bytes, 3) if job_bytes else None}))
 
     print(json.dumps({"status": "complete", "mode": "apply" if args.apply else "dry_run",
         **totals, "source_rows_deleted": 0}))
