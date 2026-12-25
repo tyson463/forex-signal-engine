@@ -255,6 +255,9 @@ def fresh_exit_still_valid(decision: dict, *, fresh_target_pnl: float, fresh_com
         if not all(isfinite(value) for value in (target_pnl, combined_pnl, progress)) or progress < 0:
             return False
         trigger = decision.get("exit_trigger")
+        if trigger == "MISSING_BROKER_STOP_LOSS":
+            # The caller separately verifies the broker still reports no SL.
+            return True
         if trigger == "HARD_COMBINED_LOSS_LIMIT":
             return combined_pnl <= float(decision.get("max_combined_loss", MAX_COMBINED_UNREALIZED_LOSS))
         if trigger == "LOSS_NOT_RECOVERING":
