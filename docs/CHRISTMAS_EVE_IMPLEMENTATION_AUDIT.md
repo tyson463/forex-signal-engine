@@ -25,6 +25,20 @@ Do not rebuild this feature. Audit its implementation and connect it to the new 
 
 The three research-only families `satan_displacement_retest`, `satan_trend_acceleration`, and `satan_failed_break_reclaim` are already present in `candidate_generator.py`, independently versioned as `candidate-generator-version:family:0.1`, and covered by tests asserting `research_only=true`, `execution_enabled=false`, and `orders_submitted=false`. No matching SATAN names were found in the inspected `strategy_observations` or `strategy_lifecycle_inventory` tables at audit time, so persisted evaluation outcomes and promotion records are not yet evidenced there. Preserve these families in the lab; no broker routing or promotion.
 
+## 1B. Conditional Strategy Orchestration & Switching Layer — explicit gap
+
+The consolidated programme now specifies a dedicated conditional strategy orchestrator. **This layer is not yet implemented in the runtime.** Existing specialist discovery, pair/direction/regime evaluation and promotion allowlists are building blocks, but they do not by themselves provide a live decision controller that switches strategy assignments as conditions change.
+
+Required implementation stages:
+1. Build timestamp-aligned regime/context snapshots and confidence, including an `UNCERTAIN` outcome.
+2. Resolve eligibility strictly by strategy version × pair × BUY/SELL × regime (and session where evidence supports it).
+3. Select among eligible specialists using independent net-of-cost evidence, sample sufficiency, drawdown and current context fit.
+4. Add a hysteretic switch controller with walk-forward-calibrated confirmation, switching margin and minimum dwell/cooldown; do not hardcode arbitrary thresholds.
+5. Record incumbent, candidates, reasons, trigger conditions, switch events, assignment lifecycle and downstream trade outcomes.
+6. Replay the router against fixed-strategy and no-switch baselines before any DEMO routing.
+
+Until these stages are implemented, tested and explicitly approved for DEMO rollout, the existing execution path remains unchanged. The orchestrator must never override risk gates, force a trade, reduce trade flow by arbitrary filtering, or route research-only/unverified/negative cells.
+
 ## 2. Active M15 research run
 
 Job `7bd78cfdb238479cb4f44a99b9aab733` originally paused at its one-hour work-slice boundary, then was re-queued from its durable checkpoints. Latest check: **running**, progress `history_page:AUDUSD:11`, requested pages 12, attempts 1, interruptions 0, fresh heartbeat. It has yielded the shared lease to active M1 work and waits for M1 to finish before continuing. Durable candle checkpoints are present for all seven major pairs.
