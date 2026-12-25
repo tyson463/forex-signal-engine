@@ -1057,3 +1057,44 @@ def test_shadow_decision_event_schema_is_append_only(monkeypatch):
                for q in statements)
     trigger = next(q for q in statements if "CREATE TRIGGER conditional_strategy_shadow_events_immutable" in q)
     assert "BEFORE UPDATE OR DELETE" in trigger
+
+
+def test_conditional_strategy_shadow_rejects_unfinished_research_job(monkeypatch):
+    from contextlib import contextmanager
+    from fastapi import HTTPException
+    import app as app_module
+
+    statements = []
+    class Result:
+        def fetchone(self): return ("running", None, None)
+    class Connection:
+        def execute(self, query, params=None):
+            statements.append(" ".join(query.split()))
+            return Result()
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    monkeypatch.setattr(app_module, "_research_runs_paused", lambda: False)
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+
+    with pytest.raises(HTTPException) as error:
+        app_module.record_conditional_strategy_shadow_decision(
+            payload={
+                "research_job_id": "still-running",
+                "context": {
+                    "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                    "session": "LONDON", "exit_profile": "FIXED_1_5R",
+                },
+                "candidates": [{"strategy": "untrusted-candidate"}],
+                "config": {},
+            },
+            x_start_key="valid",
+        )
+
+    assert error.value.status_code == 409
+    assert len(statements) == 1
+    assert "FROM research_tournament_jobs" in statements[0]
