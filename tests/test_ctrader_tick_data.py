@@ -259,3 +259,23 @@ def test_streaming_spread_summary_counts_event_before_first_opposite_quote():
     assert result["data_quality"]["quote_event_count"] == 2
     assert result["data_quality"]["stale_or_unmatched_event_count"] == 1
     assert result["data_quality"]["positive_spread_quote_count"] == 1
+
+
+def test_historical_spread_estimators_exclude_impossible_major_fx_outliers():
+    from ctrader_tick_data import summarize_spread_distribution
+
+    bids = {1000: 1.1000, 2000: 1.1000}
+    asks = {1000: 2.37583, 2000: 1.1002}
+    streaming = summarize_bid_ask_tick_maps(
+        bids, asks, pip_size=0.0001, max_quote_age_ms=100,
+    )
+    assert streaming["overall"]["sample_count"] == 1
+    assert streaming["overall"]["p90"] == pytest.approx(2.0)
+    assert streaming["data_quality"]["implausible_spread_quote_count"] == 1
+
+    materialized = summarize_spread_distribution([
+        {"timestamp_ms": 1000, "spread_pips": 12758.3},
+        {"timestamp_ms": 2000, "spread_pips": 2.0},
+    ])
+    assert materialized["overall"]["sample_count"] == 1
+    assert materialized["overall"]["p90"] == pytest.approx(2.0)
