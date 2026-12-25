@@ -1997,7 +1997,7 @@ def _attach_research_session_to_job(job_id: str) -> None:
         conn.execute("""
             WITH candidate AS (
                 SELECT session_id FROM research_tournament_sessions
-                WHERE status IN ('accepted','resume_queued','interrupted')
+                WHERE status IN ('registered','accepted','resume_queued','interrupted')
                   AND (job_id IS NULL OR job_id=%s)
                 ORDER BY requested_at ASC
                 LIMIT 1
@@ -2549,8 +2549,7 @@ def set_research_control(
             "research_only": True, "execution_enabled": False, "orders_submitted": False}
 
 
-@app.post("/research/tournament", status_code=202)
-@app.post("/research/sessions/register")
+@app.post("/research/sessions/register", status_code=202)
 def register_research_session(
     x_start_key: str | None = Header(default=None),
     x_research_session_id: str | None = Header(default=None),
@@ -2600,6 +2599,7 @@ def register_research_session(
     }
 
 
+@app.post("/research/tournament", status_code=202)
 def start_research_tournament(
     timeframe: str = Query(default="M15", pattern="^(M15|H1)$"),
     pages: int = Query(default=12, ge=1, le=12),
