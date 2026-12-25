@@ -16,6 +16,31 @@ import psycopg
 PREFIX = "research-supervised-samples/"
 
 
+def reconcile_objects(s3, *, bucket: str, referenced: set[str],
+                      grace_hours: float, apply: bool = False) -> dict:
+    if grace_hours < 1:
+        raise ValueError("grace_hours must be at least 1 hour")
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=grace_hours)
+    scanned = 0
+    candidates = []
+    paginator = s3.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket, Prefix=PREFIX):
+        for item in page.get("Contents", []):
+            scanned += 1
+            key = item["Key"]
+            if key not in referenced and item["LastModified"] < cutoff:
+                candidates.append({"key": key, "size": int(item.get("Size", 0)),
+                                   "last_modified": item["LastModified"].isoformat()})
+    deleted = 0
+    if apply:
+        for item in candidates:
+            s3.delete_object(Bucket=bucket, Key=item["key"])
+            deleted += 1
+    return {
+        **result,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true",
@@ -53,24 +78,10 @@ def main() -> int:
             ).fetchall()
         }
 
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=args.grace_hours)
-    paginator = s3.get_paginator("list_objects_v2")
-    scanned = 0
-    candidates = []
-    for page in paginator.paginate(Bucket=bucket, Prefix=PREFIX):
-        for item in page.get("Contents", []):
-            scanned += 1
-            key = item["Key"]
-            modified = item["LastModified"]
-            if key not in referenced and modified < cutoff:
-                candidates.append({"key": key, "size": int(item.get("Size", 0)),
-                                   "last_modified": modified.isoformat()})
-
-    deleted = 0
-    if args.apply:
-        for item in candidates:
-            s3.delete_object(Bucket=bucket, Key=item["key"])
-            deleted += 1
+    result = reconcile_objects(
+        s3, bucket=bucket, referenced=referenced,
+        grace_hours=args.grace_hours, apply=args.apply,
+    )
 
     print(json.dumps({
         "status": "complete", "mode": "apply" if args.apply else "dry_run",
