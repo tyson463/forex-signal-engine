@@ -71,7 +71,7 @@ def _empty_metrics():
         "swap_total": 0.0,
         "conversion_fee_total": 0.0,
         "gross_pnl_unavailable": 0,
-        "cost_components_missing": 0,
+        "missing_cost_component_values": 0,
         "net_realized_pnl": 0.0,
         "rejected_intents": 0,
         "aborted_intents": 0,
@@ -168,8 +168,8 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
                         for source_key, target_key in cost_values:
                             cost_value = _finite_number(details.get(source_key))
                             if cost_value is None:
-                                metrics["cost_components_missing"] += 1
-                                totals["cost_components_missing"] += 1
+                                metrics["missing_cost_component_values"] += 1
+                                totals["missing_cost_component_values"] += 1
                             else:
                                 metrics[target_key] += cost_value
                                 totals[target_key] += cost_value
