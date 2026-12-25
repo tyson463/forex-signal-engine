@@ -667,3 +667,113 @@ def test_research_queue_claim_does_not_spin_while_m1_has_priority(monkeypatch):
     assert "status IN ('queued','running')" in query
     assert "market_data_scan_leases" in query
     assert "lease_until > NOW()" in query
+
+
+def test_daily_research_session_quota_counts_only_measured_worker_time(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    class Result:
+        def __init__(self, rows): self.rows = rows
+        def fetchall(self): return self.rows
+
+    class Connection:
+        def __init__(self): self.calls = 0
+        def execute(self, query, params=None):
+            self.calls += 1
+            if self.calls == 1:
+                return Result([
+                    ("completed", 1, 3600.0, 1),
+                    ("monitor_only", 1, 0.0, 0),
+                    ("resume_queued", 1, 0.0, 0),
+                    ("interrupted", 1, 300.0, 1),
+                ])
+            return Result([])
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    report = app_module.get_research_sessions_daily(x_start_key="valid")
+
+    assert report["daily_quota"] == 10
+    assert report["sessions_with_actual_work"] == 2
+    assert report["quota_remaining"] == 8
+    assert report["totals_by_status"]["monitor_only"]["sessions_with_work"] == 0
+    assert report["totals_by_status"]["resume_queued"]["sessions_with_work"] == 0
+    assert report["research_only"] is True
+    assert report["execution_enabled"] is False
+    assert report["orders_submitted"] is False
+
+
+def test_scheduled_running_job_is_recorded_as_monitor_only_not_work(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    statements = []
+    class Result:
+        def fetchone(self):
+            return ("active-job", "running", "M15", 12)
+
+    class Connection:
+        def execute(self, query, params=None):
+            statements.append((" ".join(query.split()), params))
+            if "SELECT job_id,status,timeframe,pages FROM research_tournament_jobs" in query:
+                return Result()
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    monkeypatch.setattr(app_module, "_research_runs_paused", lambda: False)
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+
+    result = app_module.start_research_tournament(
+        timeframe="M15", pages=12, x_start_key="valid",
+        x_research_session_id="123456:1",
+        x_research_session_attempt="1",
+        x_research_schedule_cron="0 2 * * *",
+    )
+
+    assert result["job_id"] == "active-job"
+    insert = next((query, params) for query, params in statements
+                  if "INSERT INTO research_tournament_sessions" in query)
+    assert "'monitor_only' ELSE 'resume_queued' END" in insert[0]
+    assert insert[1] == ("123456:1", "123456", 1, "0 2 * * *",
+                         "active-job", "running", "0 2 * * *")
+
+
+def test_research_session_recovery_and_resume_preserve_actual_work(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    captured = []
+    class Result:
+        def fetchone(self): return None
+    class Connection:
+        def execute(self, query, params=None):
+            captured.append(" ".join(query.split()))
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    app_module._recover_research_queue_jobs()
+    app_module._attach_research_session_to_job("job-1")
+
+    recovery = next(query for query in captured
+                    if "UPDATE research_tournament_sessions AS session" in query)
+    attach = next(query for query in captured
+                  if "WITH candidate AS" in query)
+    assert "work_seconds = work_seconds +" in recovery
+    assert "status=CASE WHEN job.status='queued' THEN 'interrupted' ELSE 'failed' END" in recovery
+    assert "'accepted','resume_queued','interrupted'" in attach
+    assert "work_started_at=NOW()" in attach
