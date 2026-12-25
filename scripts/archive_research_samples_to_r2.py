@@ -70,11 +70,15 @@ def main() -> int:
             exists = True
         if exists:
             query = """
-                SELECT s.job_id FROM research_supervised_samples s
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM research_supervised_sample_archive_chunks c WHERE c.job_id=s.job_id
-                )
-                GROUP BY s.job_id ORDER BY s.job_id
+                SELECT s.job_id
+                FROM research_supervised_samples s
+                GROUP BY s.job_id
+                HAVING COUNT(*) <> COALESCE((
+                    SELECT SUM(c.row_count)
+                    FROM research_supervised_sample_archive_chunks c
+                    WHERE c.job_id=s.job_id
+                ), 0)
+                ORDER BY s.job_id
             """
         else:
             query = "SELECT DISTINCT job_id FROM research_supervised_samples ORDER BY job_id"
@@ -135,7 +139,8 @@ def main() -> int:
                     SELECT COALESCE(SUM(row_count),0), COUNT(*)
                     FROM research_supervised_sample_archive_chunks WHERE job_id=%s
                 """, (job_id,)).fetchone()
-                if int(stored[0]) != int(total_rows) or int(stored[1]) != job_chunks:
+                expected_chunks = (int(total_rows) + args.chunk_size - 1) // args.chunk_size
+                if int(stored[0]) != int(total_rows) or int(stored[1]) != expected_chunks:
                     raise RuntimeError(f"Chunk manifest verification failed for job {job_id}")
             totals["jobs"] += 1
             totals["rows"] += total_rows
