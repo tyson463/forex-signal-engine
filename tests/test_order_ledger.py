@@ -146,12 +146,19 @@ class TransitionConnection:
     def __init__(self, state="PREPARED"):
         self.state = state
         self.update_params = None
+        self.event_params = None
 
     def execute(self, sql, params):
-        if sql.lstrip().startswith("SELECT state"):
+        normalized = sql.lstrip().upper()
+        if normalized.startswith("SELECT STATE"):
             return TransitionCursor((self.state,))
-        self.update_params = params
-        return TransitionCursor(None)
+        if normalized.startswith("UPDATE DEMO_ORDER_INTENTS"):
+            self.update_params = params
+            return TransitionCursor((456,))
+        if normalized.startswith("INSERT INTO DEMO_ORDER_DECISION_EVENTS"):
+            self.event_params = params
+            return TransitionCursor(None)
+        raise AssertionError(f"Unexpected SQL in transition test: {sql[:80]}")
 
 
 def test_aborted_intent_persists_stable_stale_quote_reason_and_stage():
@@ -171,6 +178,11 @@ def test_aborted_intent_persists_stable_stale_quote_reason_and_stage():
     assert payload["reason_code"] == "STALE_EXECUTABLE_QUOTE"
     assert payload["rejection_stage"] == "quote_validation"
     assert payload["reason"] == "Fresh executable bid or ask is stale."
+    assert conn.event_params[0:7] == (
+        7, 456, "FSE-test", "PREPARED", "ABORTED",
+        "STALE_EXECUTABLE_QUOTE", "quote_validation",
+    )
+    assert '"orders_submitted": false' in conn.event_params[7]
 
 
 def test_rejected_intent_with_missing_reason_is_explicitly_unclassified():
