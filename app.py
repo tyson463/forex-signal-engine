@@ -62,7 +62,7 @@ from research_history import fetch_demo_research_history
 from research_pipeline import run_research_tournament
 from research_spread_costs import collect_empirical_spread_costs
 from satan_outcome_store import ensure_satan_outcome_schema, record_satan_outcome
-from rejection_events import ensure_rejection_event_schema
+from rejection_events import ensure_rejection_event_schema, record_rejection_event
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -2355,6 +2355,17 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 WHERE job_id=%s
             """, (json.dumps(summary, allow_nan=False), job_id))
     except ResearchPaused as exc:
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn, event_key=f"research-job-paused:{job_id}:{str(exc)[:60]}",
+                    stage="SYSTEM", reason_code="RESEARCH_PAUSED",
+                    source_component="research_tournament_job", event_status="BLOCKED",
+                    correlation_id=job_id, reason_detail=str(exc),
+                    context={"timeframe": timeframe, "pages": pages, "research_only": True},
+                )
+        except Exception:
+            logger.exception("Could not persist research pause event; job_id=%s", job_id)
         # Pausing is not a failed attempt: retain the same durable job for resume.
         # The exact pause reason distinguishes an operator pause from the one-hour work-slice limit.
         try:
@@ -2376,6 +2387,17 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         except Exception:
             logger.exception("Could not requeue paused research job; job_id=%s", job_id)
     except Exception as exc:
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn, event_key=f"research-job-failed:{job_id}:{type(exc).__name__}",
+                    stage="SYSTEM", reason_code=type(exc).__name__.upper()[:80],
+                    source_component="research_tournament_job", event_status="FAILED",
+                    correlation_id=job_id, reason_detail=str(exc)[:1000],
+                    context={"timeframe": timeframe, "pages": pages, "research_only": True},
+                )
+        except Exception:
+            logger.exception("Could not persist research failure event; job_id=%s", job_id)
         logger.exception("Research tournament job failed; job_id=%s", job_id)
         error_code = type(exc).__name__[:80]
         try:
