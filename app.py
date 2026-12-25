@@ -4156,9 +4156,37 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             "live_trading_enabled": False, "profit_manager": decision,
             **result,
         }
-    except HTTPException:
+    except HTTPException as exc:
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn,
+                    event_key=f"autonomous-tick-http:{uuid4().hex}",
+                    stage="ACCOUNT", reason_code=f"AUTONOMOUS_TICK_HTTP_{exc.status_code}",
+                    source_component="ctrader_autonomous_demo_tick",
+                    event_status="BLOCKED",
+                    account_id=locals().get("account_id"),
+                    reason_detail=str(exc.detail)[:1000],
+                    context={"http_status": exc.status_code, "orders_submitted": False},
+                )
+        except Exception:
+            logger.exception("Could not persist autonomous tick HTTP block")
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn,
+                    event_key=f"autonomous-tick-failed:{uuid4().hex}",
+                    stage="SYSTEM", reason_code=type(exc).__name__.upper()[:80],
+                    source_component="ctrader_autonomous_demo_tick",
+                    event_status="FAILED",
+                    account_id=locals().get("account_id"),
+                    reason_detail=str(exc)[:1000],
+                    context={"orders_submitted": False, "failed_closed": True},
+                )
+        except Exception:
+            logger.exception("Could not persist autonomous tick failure")
         logger.exception("Autonomous DEMO tick failed closed; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Autonomous DEMO tick failed closed.") from exc
 
