@@ -1,6 +1,6 @@
 import pytest
 
-from conditional_strategy_orchestrator import (\n    evaluate_strategy_switch, normalize_validated_specialist,\n    replay_conditional_strategy_switching,\n)
+from conditional_strategy_orchestrator import evaluate_strategy_switch, normalize_validated_specialist, replay_conditional_strategy_switching
 
 
 CONFIG = {
