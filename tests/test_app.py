@@ -1,3 +1,4 @@
+import pytest
 from cryptography.fernet import Fernet
 
 from app import _cipher, _state_hash, health
