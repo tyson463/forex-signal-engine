@@ -842,7 +842,7 @@ def test_scheduled_session_registration_is_idempotent_and_not_work(monkeypatch):
     assert insert[1] == ("123456:1", "123456", 1, "0 2 * * *", "registered", "0 2 * * *")
 
 
-def _completed_specialist_job_row(validation_rows, *, switching_evidence_status="ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY"):
+def _completed_specialist_job_row(validation_rows, *, switching_evidence_status="ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY", paired_count=40, switch_count=5, independent_clusters=40):
     from datetime import datetime, timezone
     replay_hash = "independent-replay-validation-hash"
     return (
@@ -867,9 +867,17 @@ def _completed_specialist_job_row(validation_rows, *, switching_evidence_status=
                 "research_review_eligible": switching_evidence_status == "ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY",
                 "promotion_eligible": False,
                 "validation_data_hash": replay_hash,
+                "independent_replay_cluster_count": independent_clusters,
+                "switch_count": switch_count,
+                "paired_opportunity_comparison": {"count": paired_count},
+                "minimum_evidence_requirements": {
+                    "independent_replay_clusters": 30,
+                    "paired_opportunities": 30,
+                    "switch_events": 5,
+                },
                 "policy_config": {
                     "walk_forward_verified": True,
-                    "calibration_id": "independent-switch-replay-v1:independent",
+                    "calibration_id": f"independent-switch-replay-v1:{replay_hash[:16]}",
                     "validation_data_hash": replay_hash,
                     "switch_margin_r": 0.05,
                     "minimum_dwell_seconds": 900,
