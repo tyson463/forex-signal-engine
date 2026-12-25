@@ -147,7 +147,7 @@ RESEARCH_RUN_BUDGET_SECONDS = 60 * 60
 
 def _acquire_market_data_lease(
     owner_id: str, *, wait_seconds: float = 0, yield_to_research: bool = False,
-    abort_if=None,
+    yield_to_m1: bool = False, abort_if=None,
 ) -> bool:
     """Atomically acquire the shared lease; optional abort callback supports runtime pause."""
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
@@ -164,7 +164,9 @@ def _acquire_market_data_lease(
                         lock_key, owner_id, acquired_at, heartbeat_at, lease_until
                     )
                     SELECT %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
-                    WHERE NOT EXISTS (
+                    WHERE EXISTS (
+                        SELECT 1 FROM m1_scan_requests WHERE status IN ('queued','running')
+                    ) OR NOT EXISTS (
                         SELECT 1 FROM research_tournament_jobs
                         WHERE EXISTS (
                             SELECT 1 FROM research_runtime_control
@@ -182,7 +184,9 @@ def _acquire_market_data_lease(
                         heartbeat_at=NOW(),
                         lease_until=NOW() + (%s * INTERVAL '1 second')
                     WHERE market_data_scan_leases.lease_until <= NOW()
-                      AND NOT EXISTS (
+                      AND (
+                          EXISTS (SELECT 1 FROM m1_scan_requests WHERE status IN ('queued','running'))
+                          OR NOT EXISTS (
                           SELECT 1 FROM research_tournament_jobs
                           WHERE EXISTS (
                               SELECT 1 FROM research_runtime_control
@@ -193,6 +197,35 @@ def _acquire_market_data_lease(
                                 OR (status='running' AND market_data_released_at IS NULL
                                     AND updated_at >= NOW() - INTERVAL '5 minutes')
                             )
+                          )
+                      )
+                    RETURNING owner_id
+                """, (
+                    MARKET_DATA_SCAN_LOCK_KEY, owner_id,
+                    MARKET_DATA_LEASE_SECONDS, MARKET_DATA_LEASE_SECONDS,
+                )).fetchone()
+            elif yield_to_m1:
+                # Research may reacquire only when no M1 request is queued or running.
+                # This closes the grace-period race where M1 was waiting behind
+                # the profit manager while research reacquired the shared lease.
+                row = conn.execute("""
+                    INSERT INTO market_data_scan_leases (
+                        lock_key, owner_id, acquired_at, heartbeat_at, lease_until
+                    )
+                    SELECT %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM m1_scan_requests
+                        WHERE status IN ('queued','running')
+                    )
+                    ON CONFLICT (lock_key) DO UPDATE
+                    SET owner_id=EXCLUDED.owner_id,
+                        acquired_at=NOW(),
+                        heartbeat_at=NOW(),
+                        lease_until=NOW() + (%s * INTERVAL '1 second')
+                    WHERE market_data_scan_leases.lease_until <= NOW()
+                      AND NOT EXISTS (
+                          SELECT 1 FROM m1_scan_requests
+                          WHERE status IN ('queued','running')
                       )
                     RETURNING owner_id
                 """, (
@@ -2094,6 +2127,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         if not _acquire_market_data_lease(
             market_data_lease_owner,
             wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            yield_to_m1=True,
             abort_if=lambda: not _research_runs_enabled(),
         ):
             raise RuntimeError("research_market_data_lock_wait_timeout")
@@ -2130,6 +2164,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         _assert_research_enabled(job_id, "before_market_data_lease")
         if not _acquire_market_data_lease(
             market_data_lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            yield_to_m1=True,
             abort_if=lambda: not _research_runs_enabled(),
         ):
             raise RuntimeError("research_market_data_lock_wait_timeout")
