@@ -76,3 +76,33 @@ def test_ignores_non_execution_deals():
         commission=-5, moneyDigits=2,
     )
     assert aggregate_position_deal_pnl([pending]) == {}
+
+
+
+def test_missing_deal_commission_is_unknown_not_zero():
+    entry = ProtoLike(dealId=50, positionId=705, dealStatus=2)
+    close_detail = ProtoLike(
+        positionId=705, closedVolume=100,
+        grossProfit=100, swap=0, pnlConversionFee=0, moneyDigits=2,
+    )
+    close = ProtoLike(
+        dealId=51, positionId=705, dealStatus=2, moneyDigits=2,
+        commission=0, closePositionDetail=close_detail,
+    )
+    result = aggregate_position_deal_pnl([entry, close])[705]
+    assert result["status"] == "INCOMPLETE"
+    assert result["net_profit"] is None
+    assert "deal_commission_missing" in result["errors"]
+
+
+def test_missing_swap_or_conversion_fee_prevents_verified_net():
+    entry = ProtoLike(dealId=60, positionId=706, dealStatus=2,
+                      commission=0, moneyDigits=2)
+    detail = ProtoLike(
+        positionId=706, closedVolume=100, grossProfit=100, moneyDigits=2,
+    )
+    close = ProtoLike(dealId=61, positionId=706, dealStatus=2,
+                      commission=0, moneyDigits=2, closePositionDetail=detail)
+    result = aggregate_position_deal_pnl([entry, close])[706]
+    assert result["status"] == "INCOMPLETE"
+    assert result["net_profit"] is None
