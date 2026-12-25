@@ -11,6 +11,7 @@ from ctrader_daily_loss import fetch_demo_daily_history, summarise_daily_loss, n
 from ctrader_spot_prices import fetch_demo_spot_prices
 from ctrader_conversion_quotes import fetch_demo_conversion_quotes
 from ctrader_auth import CTraderAuthError, select_demo_account
+from execution_slippage import measure_fill_slippage
 from ctrader_execution_verify import (
     verify_demo_execution_event, verify_demo_reconciled_position,
     ExecutionVerificationError,
@@ -413,6 +414,20 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                 pass
             if isinstance(value, dict) and execution_quote_evidence is not None:
                 value = {**value, "execution_quote_evidence": execution_quote_evidence}
+                if value.get("status") == "FILLED_AND_PROTECTED" and value.get("entry_price") is not None:
+                    try:
+                        value["fill_slippage"] = measure_fill_slippage(
+                            quote_evidence=execution_quote_evidence,
+                            actual_fill_price=float(value["entry_price"]),
+                        )
+                        value["execution_quote_evidence"] = {
+                            **execution_quote_evidence, "slippage_status": "MEASURED",
+                        }
+                    except (TypeError, ValueError):
+                        value["fill_slippage"] = {
+                            "status": "UNAVAILABLE",
+                            "reason": "broker_fill_or_reference_quote_invalid",
+                        }
             result.set_result(value)
 
         def fail_transport(_failure):
