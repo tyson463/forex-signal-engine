@@ -53,11 +53,11 @@ jobs:
             session_headers+=(--header "X-Research-Session-Attempt: ${GITHUB_RUN_ATTEMPT}")
             session_headers+=(--header "X-Research-Schedule-Cron: ${SCHEDULE_CRON}")
             register_file="$(mktemp)"
-            register_code="$(curl --silent --show-error --max-time 20 \\
-              --output "${register_file}" --write-out "%{http_code}" \\
-              --request POST \\
-              --header "X-Start-Key: ${OAUTH_START_KEY}" \\
-              "${session_headers[@]}" \\
+            register_code="$(curl --silent --show-error --max-time 20 \
+              --output "${register_file}" --write-out "%{http_code}" \
+              --request POST \
+              --header "X-Start-Key: ${OAUTH_START_KEY}" \
+              "${session_headers[@]}" \
               "${base}/research/sessions/register")"
             if [ "${register_code}" != "202" ]; then
               echo "::error::Could not register scheduled research session (HTTP ${register_code})."
