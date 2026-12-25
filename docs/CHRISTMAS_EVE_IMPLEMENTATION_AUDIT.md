@@ -518,3 +518,6 @@ Tests update the authoritative completed-job fixture and assert that caller-supp
 ## 31. Server-side verification of switching replay counts
 
 The shadow-assignment boundary now rechecks the raw independent replay counts (independent clusters, paired opportunities, and actual switch events) against fixed engine minimums of 30/30/5, rather than trusting report-declared minimums or its `evidence_status` string. It also verifies that the replay calibration ID is derived from the replay validation-data hash. Regression coverage includes a forged report that claims eligibility while declaring weaker 1/1/1 minimums and containing too few paired opportunities; the endpoint must reject it before any assignment write.
+
+
+CI run 2026 passed **856 tests, 5 warnings**, container build, and startup plus `/health` HTTP 200 smoke test for the fixed 30/30/5 replay-count gate and spoofed-minimum regression test. The smoke-test environment reported DEMO and `live_trading_enabled=false`.
