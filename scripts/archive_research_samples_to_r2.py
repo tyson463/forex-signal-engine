@@ -196,8 +196,16 @@ def main() -> int:
                   "compression_ratio": round(job_uncompressed_bytes / job_bytes, 3) if job_bytes else None}))
 
     except Exception as original_error:
-        if args.apply and uploaded_object_keys:
-            orphaned = delete_archive_objects(uploaded_object_keys)
+        if args.apply:
+            orphaned = list(getattr(original_error, "orphan_object_keys", []))
+            if uploaded_object_keys:
+                try:
+                    orphaned.extend(delete_archive_objects(uploaded_object_keys))
+                except Exception:
+                    # Preserve the original database/upload error; reconciliation
+                    # will identify any remaining objects against committed manifests.
+                    orphaned.extend(uploaded_object_keys)
+            orphaned = list(dict.fromkeys(orphaned))
             if orphaned:
                 print(json.dumps({
                     "status": "cleanup_incomplete",
