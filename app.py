@@ -1861,6 +1861,31 @@ def _recover_research_queue_jobs() -> None:
                     AND newer.status IN ('queued','starting','running','completed')
               )
         """)
+        # A work-budget pause is a safe checkpoint, not a terminal state.
+        # Requeue it only when research is enabled and no newer job supersedes it.
+        # The queue claim remains atomic, and the history/spread JSON checkpoints
+        # are deliberately left untouched for the next bounded execution slice.
+        conn.execute("""
+            UPDATE research_tournament_jobs AS paused
+            SET status='queued', error_code=NULL,
+                progress_stage='budget_checkpoint_requeued',
+                heartbeat_at=NULL, updated_at=NOW()
+            WHERE paused.status='paused'
+              AND paused.error_code='research_run_budget_reached'
+              AND EXISTS (
+                  SELECT 1 FROM research_runtime_control AS control
+                  WHERE control.id=1 AND control.enabled=TRUE
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM research_tournament_jobs AS active
+                  WHERE active.status IN ('starting','running')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM research_tournament_jobs AS newer
+                  WHERE newer.created_at > paused.created_at
+                    AND newer.status IN ('queued','starting','running','completed')
+              )
+        """)
 
 
 class ResearchPaused(Exception):
@@ -2415,16 +2440,15 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                     SET status=CASE WHEN %s THEN 'paused' ELSE 'queued' END,
                         attempts=GREATEST(attempts-1, 0),
                         market_data_released_at=NULL, error_code=%s,
-                        history_checkpoint_json=CASE WHEN %s THEN '{}'::jsonb ELSE history_checkpoint_json END,
-                        spread_checkpoint_json=CASE WHEN %s THEN '{}'::jsonb ELSE spread_checkpoint_json END,
-                        progress_stage=CASE WHEN %s THEN 'budget_paused' ELSE 'paused' END,
+                        -- Freshness deferrals retain completed history/spread pages.
+                        -- The live-edge probe gates execution; it does not invalidate
+                        -- already persisted historical candles or quote cursors.
+                        progress_stage=CASE WHEN %s THEN 'budget_paused' ELSE 'freshness_deferred' END,
                         heartbeat_at=NULL, updated_at=NOW()
                     WHERE job_id=%s AND status IN ('starting','running')
                 """, (
                     str(exc) == "research_run_budget_reached",
                     "m15_market_data_not_fresh" if str(exc) == "m15_market_data_not_fresh" else str(exc)[:80],
-                    str(exc) == "m15_market_data_not_fresh",
-                    str(exc) == "m15_market_data_not_fresh",
                     str(exc) == "research_run_budget_reached",
                     job_id,
                 ))
