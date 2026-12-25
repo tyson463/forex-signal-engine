@@ -1,6 +1,6 @@
 import pytest
 
-from conditional_strategy_orchestrator import evaluate_strategy_switch, normalize_validated_specialist
+from conditional_strategy_orchestrator import (\n    evaluate_strategy_switch, normalize_validated_specialist,\n    replay_conditional_strategy_switching,\n)
 
 
 CONFIG = {
@@ -184,3 +184,73 @@ def test_negative_switch_calibration_values_are_rejected():
             context=CONTEXT, candidates=[], now=NOW,
             config={**CONFIG, "switch_margin_r": -0.1},
         )
+
+
+
+def replay_event(index, timestamp, candidates, a_result=0.1, b_result=0.3):
+    return {
+        "opportunity_id": f"opp-{index}",
+        "timestamp": timestamp,
+        "context": CONTEXT,
+        "candidates": candidates,
+        "outcomes": [
+            {"strategy": "specialist-a", "strategy_version": "v1", "net_r": a_result},
+            {"strategy": "specialist-b", "strategy_version": "v1", "net_r": b_result},
+        ],
+    }
+
+
+def test_chronological_replay_compares_switching_with_no_switch_and_fixed_baselines():
+    a = candidate("specialist-a", 0.12, 0.25)
+    a_incumbent = candidate("specialist-a", 0.10, 0.20)
+    b_challenger = candidate("specialist-b", 0.20, 0.30)
+    b_incumbent = candidate("specialist-b", 0.20, 0.30)
+    events = [
+        replay_event(1, NOW, [a]),
+        replay_event(2, NOW + 1, [a]),
+        replay_event(3, NOW + 120, [a_incumbent, b_challenger]),
+        replay_event(4, NOW + 181, [a_incumbent, b_challenger]),
+        replay_event(5, NOW + 240, [a_incumbent, b_incumbent]),
+    ]
+    result = replay_conditional_strategy_switching(events, config=CONFIG)
+    assert result["initial_assignments"] == 1
+    assert result["switch_count"] == 1
+    assert result["no_switch_baseline"]["net_r"] == 0.3
+    assert result["switching_policy"]["net_r"] == 0.5
+    assert result["paired_opportunity_comparison"]["count"] == 3
+    assert result["paired_opportunity_comparison"]["mean_switch_minus_no_switch_r"] == pytest.approx(0.066667)
+    assert {row["strategy"] for row in result["fixed_strategy_baselines"]} == {
+        "specialist-a", "specialist-b",
+    }
+    assert result["orders_submitted"] is False
+    assert result["live_trading_enabled"] is False
+
+
+def test_replay_marks_worse_switches_and_never_treats_missing_outcomes_as_zero():
+    a = candidate("specialist-a", 0.12, 0.25)
+    a_incumbent = candidate("specialist-a", 0.10, 0.20)
+    b = candidate("specialist-b", 0.20, 0.30)
+    events = [
+        replay_event(1, NOW, [a], a_result=0.2, b_result=-0.1),
+        replay_event(2, NOW + 1, [a], a_result=0.2, b_result=-0.1),
+        replay_event(3, NOW + 120, [a_incumbent, b], a_result=0.2, b_result=-0.1),
+        replay_event(4, NOW + 181, [a_incumbent, b], a_result=0.2, b_result=-0.1),
+    ]
+    events[3]["outcomes"] = [
+        {"strategy": "specialist-a", "strategy_version": "v1", "net_r": 0.2},
+    ]
+    result = replay_conditional_strategy_switching(events, config=CONFIG)
+    assert result["switch_count"] == 1
+    assert result["false_switch_count"] == 0
+    assert result["switching_policy"]["opportunities_with_observed_outcome"] == 2
+    assert result["paired_opportunity_comparison"]["count"] == 1
+
+
+def test_replay_rejects_duplicate_or_non_chronological_opportunities():
+    a = candidate("specialist-a", 0.12, 0.25)
+    events = [replay_event(1, NOW, [a]), replay_event(1, NOW + 1, [a])]
+    with pytest.raises(ValueError):
+        replay_conditional_strategy_switching(events, config=CONFIG)
+    events = [replay_event(1, NOW + 2, [a]), replay_event(2, NOW + 1, [a])]
+    with pytest.raises(ValueError):
+        replay_conditional_strategy_switching(events, config=CONFIG)
