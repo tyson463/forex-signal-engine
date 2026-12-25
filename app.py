@@ -2834,14 +2834,48 @@ def record_conditional_strategy_shadow_decision(
         raise HTTPException(status_code=409, detail="Completed job has no persisted specialist validation report.")
     switching_report = tournament_report.get("conditional_strategy_switching_replay")
     replay_policy = switching_report.get("policy_config") if isinstance(switching_report, dict) else None
+    replay_comparison = (
+        switching_report.get("paired_opportunity_comparison")
+        if isinstance(switching_report, dict) else None
+    )
+    replay_minimums = (
+        switching_report.get("minimum_evidence_requirements")
+        if isinstance(switching_report, dict) else None
+    )
+    replay_counts = {
+        "independent_replay_cluster_count": (
+            switching_report.get("independent_replay_cluster_count")
+            if isinstance(switching_report, dict) else None
+        ),
+        "paired_opportunities": replay_comparison.get("count")
+            if isinstance(replay_comparison, dict) else None,
+        "switch_events": switching_report.get("switch_count")
+            if isinstance(switching_report, dict) else None,
+    }
+    replay_count_gate = isinstance(replay_minimums, dict) and all(
+        isinstance(replay_counts[field], int)
+        and not isinstance(replay_counts[field], bool)
+        and isinstance(replay_minimums.get(minimum_field), int)
+        and not isinstance(replay_minimums.get(minimum_field), bool)
+        and replay_counts[field] >= replay_minimums[minimum_field] >= 1
+        for field, minimum_field in (
+            ("independent_replay_cluster_count", "independent_replay_clusters"),
+            ("paired_opportunities", "paired_opportunities"),
+            ("switch_events", "switch_events"),
+        )
+    )
+    replay_hash = switching_report.get("validation_data_hash") if isinstance(switching_report, dict) else None
     if (not isinstance(switching_report, dict)
             or switching_report.get("status") != "REPLAY_COMPLETED"
             or switching_report.get("evidence_status") != "ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY"
             or switching_report.get("research_review_eligible") is not True
             or switching_report.get("promotion_eligible") is not False
+            or not replay_count_gate
+            or not isinstance(replay_hash, str) or not replay_hash.strip()
             or not isinstance(replay_policy, dict)
             or replay_policy.get("walk_forward_verified") is not True
-            or replay_policy.get("validation_data_hash") != switching_report.get("validation_data_hash")):
+            or replay_policy.get("validation_data_hash") != replay_hash
+            or replay_policy.get("calibration_id") != f"independent-switch-replay-v1:{replay_hash[:16]}"):
         raise HTTPException(
             status_code=409,
             detail="Completed job lacks sufficient independent walk-forward switching replay calibration.",
