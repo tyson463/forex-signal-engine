@@ -22,6 +22,7 @@ from ctrader_session import (
     build_demo_reconcile_request, build_demo_cancel_order_request,
 )
 from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
+from ctrader_connection_lock import serialize_ctrader_connection
 
 
 class DemoExecutionError(RuntimeError):
@@ -868,6 +869,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         ) from exc
 
 
+@serialize_ctrader_connection
 def close_demo_position_for_profit(*, client_id, client_secret, access_token,
                                    account_id, target_position_id, target_volume,
                                    keep_position_id=None, expected_stop_loss=None,
