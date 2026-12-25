@@ -288,3 +288,7 @@ Every engine-owned open position must retain a broker-confirmed stop-loss. If a 
 The daily loss cap remains 1.50% of the Nairobi calendar-day starting balance. The risk calculation must use broker-reconciled realized PnL, current unrealized PnL and supported cashflows, and must fail closed if history or balance reconciliation is incomplete. Reaching the cap blocks new entries for the rest of that Nairobi day; the day window resets at Nairobi midnight. The daily-loss gate does not silently change position size or trade frequency and does not replace broker-side stop-loss protection for positions already open.
 
 This remains DEMO-only. No production deployment, database migration, strategy promotion or LIVE trading authorization is implied by this programme.
+
+### Exact broker protection validation
+
+Stop-loss and take-profit prices must be broker-confirmed, finite numeric values strictly greater than zero. Null, zero, negative, malformed, NaN and infinity are invalid. Apply the same rule to the position retained after a protective close and repeat the check on a fresh broker snapshot immediately before submitting a close. A position with missing or invalid stop-loss is not considered protected merely because another field is populated.
