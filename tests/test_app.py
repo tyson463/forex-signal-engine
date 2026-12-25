@@ -1128,3 +1128,26 @@ def test_position_stop_loss_must_be_finite_and_positive():
     assert not _position_has_verified_stop_loss({"stop_loss": float("inf")})
     assert not _position_has_verified_stop_loss({"stop_loss": float("nan")})
     assert not _position_has_verified_stop_loss({"stop_loss": "bad"})
+
+def test_reconciliation_advisory_lock_uses_autocommit_before_broker_io(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    observed = []
+    class Result:
+        def fetchone(self):
+            return (False,)
+    class Connection:
+        autocommit = False
+        def execute(self, query, params=None):
+            observed.append((query, self.autocommit))
+            return Result()
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    result = app_module._run_periodic_demo_order_reconciliation(123)
+    assert result["reason"] == "reconciliation_already_running"
+    assert observed[0][1] is True
+    assert "pg_try_advisory_lock" in observed[0][0]
