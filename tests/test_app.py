@@ -566,3 +566,56 @@ def test_startup_can_run_api_without_research_queue_worker(monkeypatch):
 
     assert calls == ["schema"]
 
+
+
+def test_research_samples_api_reads_chunk_archive_page(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    calls = []
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+        def fetchall(self):
+            return self.rows
+
+    class FakeConnection:
+        def execute(self, query, params=None):
+            normalized = " ".join(query.split())
+            calls.append(normalized)
+            if normalized.startswith("SELECT status FROM research_tournament_jobs"):
+                return Result([("completed",)])
+            if normalized.startswith("SELECT chunk_index,start_offset,object_key,row_count,sha256"):
+                return Result([(0, 0, "chunk-0.gz", 2, "digest")])
+            raise AssertionError(f"Unexpected query: {normalized}")
+
+    @contextmanager
+    def fake_connect():
+        yield FakeConnection()
+
+    archived_row = {
+        "sample_index": 7, "symbol": "EURUSD", "strategy": "trend_pullback",
+        "regime": "TREND", "direction": "BUY", "entry_timestamp": 100,
+        "label_end_timestamp": 200, "independence_group": "block-7",
+        "features": {"rsi14": 52.0}, "target": 1, "net_pips": 3.0,
+        "net_r": 0.5, "cluster_sample_weight": 1.0,
+    }
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    monkeypatch.setattr(
+        app_module, "load_archived_sample_page",
+        lambda manifests, offset, limit: [archived_row],
+    )
+
+    result = app_module.get_research_tournament_samples(
+        "job-archive", limit=1, offset=1, x_start_key="secret",
+    )
+
+    assert result["total_samples"] == 2
+    assert result["samples"] == [archived_row]
+    assert result["research_only"] is True
+    assert result["orders_submitted"] is False
+    assert not any("COUNT(*) FROM research_supervised_samples" in q for q in calls)
