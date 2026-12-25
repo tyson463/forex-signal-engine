@@ -1151,3 +1151,31 @@ def test_reconciliation_advisory_lock_uses_autocommit_before_broker_io(monkeypat
     assert result["reason"] == "reconciliation_already_running"
     assert observed[0][1] is True
     assert "pg_try_advisory_lock" in observed[0][0]
+
+def test_profit_manager_scan_gate_blocks_missing_stop_loss_intervention():
+    from app import _profit_manager_scan_gate
+
+    assert _profit_manager_scan_gate({
+        "mode": "DEMO", "status": "PROTECTION_INTERVENTION_REQUIRED",
+        "new_entries_allowed": False, "orders_submitted": False,
+    }) == "BLOCK"
+
+
+def test_profit_manager_scan_gate_allows_only_verified_monitor_or_exit_statuses():
+    from app import _profit_manager_scan_gate
+
+    assert _profit_manager_scan_gate({"status": "PROFIT_MANAGER_MONITORED"}) == "ALLOW_DEMO"
+    assert _profit_manager_scan_gate({
+        "status": "PROFIT_EXIT_CONFIRMED",
+        "result": {"status": "PROFIT_EXIT_CONFIRMED"},
+    }) == "ALLOW_DEMO"
+    assert _profit_manager_scan_gate({
+        "status": "RISK_EXIT_CONFIRMED",
+        "result": {"status": "RISK_EXIT_CONFIRMED"},
+    }) == "ALLOW_DEMO"
+    assert _profit_manager_scan_gate({
+        "status": "PROTECTION_INTERVENTION_REQUIRED",
+    }) == "BLOCK"
+    assert _profit_manager_scan_gate({"status": "PROFIT_EXIT_HELD"}) == "BLOCK"
+    assert _profit_manager_scan_gate({"status": "ERROR"}) == "BLOCK"
+    assert _profit_manager_scan_gate(None) == "BLOCK"
