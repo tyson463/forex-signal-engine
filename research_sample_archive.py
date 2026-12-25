@@ -146,10 +146,17 @@ def load_sample_page(chunks: list[dict[str, Any]], *, offset: int, limit: int,
     if offset < 0 or limit < 1:
         raise ValueError("offset must be non-negative and limit positive.")
     end = offset + limit
-    selected = sorted((c for c in chunks
+    ordered = sorted(chunks, key=lambda c: int(c["start_offset"]))
+    expected_manifest_offset = 0
+    for chunk in ordered:
+        start_offset = int(chunk["start_offset"])
+        row_count = int(chunk["row_count"])
+        if row_count < 1 or start_offset != expected_manifest_offset:
+            raise RuntimeError("Research archive chunk manifest has an overlap, gap, or invalid row count.")
+        expected_manifest_offset += row_count
+    selected = [c for c in ordered
         if int(c["start_offset"]) < end
-        and int(c["start_offset"]) + int(c["row_count"]) > offset),
-        key=lambda c: int(c["start_offset"]))
+        and int(c["start_offset"]) + int(c["row_count"]) > offset]
     expected = offset
     page: list[dict[str, Any]] = []
     if client is None and not archive_configured():
