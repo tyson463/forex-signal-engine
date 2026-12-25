@@ -9,8 +9,11 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 import psycopg
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from research_sample_archive import (
     archive_configured,
