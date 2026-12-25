@@ -152,15 +152,16 @@ def test_research_job_claim_is_atomic_and_uses_starting_state(monkeypatch):
 
 
 def test_research_queue_recovers_deploy_interrupted_jobs_separately_from_attempts(monkeypatch):
-    connection = _Connection(responses=[None, None, None])
+    connection = _Connection(responses=[None, None, None, None])
     monkeypatch.setattr(app, "_connect", lambda: connection)
 
     app._recover_research_queue_jobs()
 
-    assert len(connection.calls) == 3
+    assert len(connection.calls) == 4
     first_sql, _ = connection.calls[0]
     superseded_sql, _ = connection.calls[1]
     retry_sql, _ = connection.calls[2]
+    budget_resume_sql, _ = connection.calls[3]
     assert "status IN ('starting','running')" in first_sql
     assert "interruptions < 3" in first_sql
     assert "attempts < 3" not in first_sql
@@ -170,6 +171,11 @@ def test_research_queue_recovers_deploy_interrupted_jobs_separately_from_attempt
     assert "interruptions < 3" in retry_sql
     assert "attempts < 3" not in retry_sql
     assert "NOT EXISTS" in retry_sql
+    assert "paused.status='paused'" in budget_resume_sql
+    assert "paused.error_code='research_run_budget_reached'" in budget_resume_sql
+    assert "control.enabled=TRUE" in budget_resume_sql
+    assert "active.status IN ('starting','running')" in budget_resume_sql
+    assert "newer.status IN ('queued','starting','running','completed')" in budget_resume_sql
 
 
 def test_research_market_data_lease_wait_can_abort_when_runtime_paused(monkeypatch):
