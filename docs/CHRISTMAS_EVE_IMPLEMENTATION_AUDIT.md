@@ -494,3 +494,10 @@ The earlier CI run 1998 validated the pre-timer-fix branch head only. CI run 200
 Read-only Neon inspection at 2026-12-25 06:30 UTC confirmed that neither `research_tournament_sessions` nor `demo_order_decision_events` exists in the production public schema. Therefore the new event ledger and session accounting remain branch-only until the user explicitly authorizes merge/deployment and startup migration.
 
 The latest production research job remains M15 job `7bd78cfdb238479cb4f44a99b9aab733`, `paused / budget_paused`, `research_run_budget_reached`; no new M15 run has been started by this work. M1 request `1355` was running and request `1365` queued at the read time; the previous M1 request `1347` completed. The queue is still respecting M1 priority. No production rows were changed.
+
+
+## 28. Additional pre-intent operational rejection coverage
+
+The DEMO MTF route now also records credential and broker preflight failures that occur before order-intent reservation: missing cTrader credentials, expired access token, invalid/decryption/configuration credentials, broker contract lookup failures, and expected-margin lookup failures. These are classified by stable reason code and pipeline stage; exception text is reduced to the exception type so tokens or other credential material are not copied into the event. They are still not broker submissions and do not create order intents. A regression test checks that each classification is wired before `reserve_order_intent` and that the event helper does not persist access-token material.
+
+CI run 2009 is the fresh validation for this increment and is pending.
