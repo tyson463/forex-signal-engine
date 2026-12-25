@@ -246,3 +246,8 @@ The programme is not complete until:
 ### Shadow switching replay implementation status
 
 PR #177 now contains a standalone chronological replay harness alongside the pure shadow assignment controller. It compares the switching policy with a first-assignment no-switch baseline and per-strategy fixed baselines on the same opportunity records, reports paired net-R deltas, and keeps missing outcomes distinct from zero. CI has passed for the controller, adapter, replay tests, container build and health-startup smoke test. This does not complete the orchestration work: the caller still needs durable assignment/switch-event storage, a production adapter for real validated cell evidence, and independent walk-forward replay using real quote/cost-adjusted outcomes. No execution routing is enabled.
+
+
+#### M1 priority queue behaviour
+
+The draft implementation now checks M1 queued/running requests and active market-data leases before the research worker claims a job, as well as before initial and checkpoint lease acquisition. If M1 has priority, research yields at its safe checkpoint and returns to the durable queue; it does not wait for a long blocking lease timeout or repeatedly claim/requeue while M1 is active. Research resumes when the M1 queue and lease clear. This remains undeployed until PR review and explicit approval.
