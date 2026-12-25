@@ -55,6 +55,7 @@ from profit_exit_manager import (
     PROFIT_EXIT_SAMPLE_RETENTION_MS,
 )
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
+from strategy_performance_report import get_daily_strategy_performance, build_daily_strategy_performance
 from strategy_lifecycle_store import ensure_strategy_lifecycle_schema, list_strategy_lifecycle_inventory, list_strategy_lifecycle_events
 from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
@@ -4145,3 +4146,48 @@ def ctrader_dashboard_data(x_start_key: str | None = Header(default=None)):
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         logger.exception("Read-only dashboard snapshot failed; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="DEMO broker trade snapshot could not be verified.") from exc
+
+
+@app.get("/strategy/performance/daily")
+def strategy_performance_daily(
+    start_date: str | None = Query(default=None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$"),
+    end_date: str | None = Query(default=None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$"),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read-only per-strategy daily DEMO executions, realized PnL, and rejection reasons."""
+    _require_start_key(x_start_key)
+    nairobi = timezone(timedelta(hours=3))
+    today = datetime.now(nairobi).date()
+    try:
+        report_start = date.fromisoformat(start_date) if start_date else today - timedelta(days=29)
+        report_end = date.fromisoformat(end_date) if end_date else today
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Dates must use YYYY-MM-DD.") from exc
+    if report_start > report_end:
+        raise HTTPException(status_code=422, detail="start_date must be on or before end_date.")
+    if (report_end - report_start).days > 365:
+        raise HTTPException(status_code=422, detail="The report range cannot exceed 366 calendar days.")
+    try:
+        with _connect() as conn:
+            accounts = conn.execute(
+                "SELECT DISTINCT account_id FROM demo_order_intents ORDER BY account_id"
+            ).fetchall()
+            if not accounts:
+                return build_daily_strategy_performance(
+                    [], start_date=report_start, end_date=report_end,
+                )
+            if len(accounts) != 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Multiple account ledgers exist; account attribution must be resolved before reporting.",
+                )
+            account_id = int(accounts[0][0])
+            return get_daily_strategy_performance(
+                conn, account_id=account_id,
+                start_date=report_start, end_date=report_end,
+            )
+    except HTTPException:
+        raise
+    except (RuntimeError, ValueError, TypeError) as exc:
+        logger.exception("Daily strategy performance report failed; exception_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Daily strategy performance report is unavailable.") from exc
