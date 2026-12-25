@@ -82,7 +82,7 @@ class FakeManifestConnection:
     def execute(self, query):
         self.queries.append(" ".join(query.split()))
         if "to_regclass" in query:
-            return FakeQueryResult(self.tables)
+            return FakeQueryResult([self.tables])
         if "research_supervised_sample_archive_chunks" in query:
             return FakeQueryResult([(key,) for key in self.chunk_keys])
         if "research_supervised_sample_archives" in query:
