@@ -1245,3 +1245,23 @@ def test_preintent_event_dedupe_uses_candidate_identity_without_signal_key(monke
     assert recorded[0]["details"]["strategy_version"] == "alpha-v2"
     assert recorded[0]["details"]["side"] == "BUY"
     assert recorded[0]["details"]["market_regime"] == "RANGE"
+
+
+def test_credentials_and_broker_preflight_failures_are_recorded_before_intent_reservation():
+    import inspect
+    import app as app_module
+
+    source = inspect.getsource(app_module.ctrader_execute_demo_candidate)
+    reserve_at = source.index("reservation = reserve_order_intent")
+    required_codes = (
+        "CTRADER_CREDENTIALS_UNAVAILABLE",
+        "CTRADER_ACCESS_TOKEN_EXPIRED",
+        "CTRADER_CREDENTIALS_INVALID",
+        "BROKER_CONTRACT_FETCH_FAILED",
+        "EXPECTED_MARGIN_FETCH_FAILED",
+    )
+    for code in required_codes:
+        position = source.index(code)
+        assert position < reserve_at
+        assert "_record_preintent_block(" in source[max(0, position - 1200):position]
+    assert "access_token" not in source[source.index("def _record_preintent_block"):source.index("@app.post(\"/ctrader/execute-candidate\")")]
