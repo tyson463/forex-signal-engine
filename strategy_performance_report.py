@@ -75,6 +75,7 @@ def _empty_metrics():
         "net_realized_pnl": 0.0,
         "rejected_intents": 0,
         "aborted_intents": 0,
+        "preintent_blocked_decisions": 0,
         "rejection_reasons": {},
         "directional_assessment_samples": 0,
         "directional_agreements": 0,
@@ -111,7 +112,7 @@ def _record_directional_comparison(metrics, details, actual_side):
         metrics["directional_disagreements"] += 1
 
 
-def build_daily_strategy_performance(rows, *, start_date, end_date):
+def build_daily_strategy_performance(rows, *, start_date, end_date, decision_events=()):
     """Build Nairobi-day cohorts without confusing signals, orders, fills, or closes.
 
     Rows are (state, created_at, updated_at, result_json). Only broker-state
@@ -233,6 +234,25 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
             total_reasons = totals["rejection_reasons"]
             total_reasons[reason_key] = total_reasons.get(reason_key, 0) + 1
 
+    # Pre-intent blocks are separate from rejected/aborted order intents.
+    for event in decision_events:
+        if not isinstance(event, (tuple, list)) or len(event) < 4:
+            continue
+        event_at, reason_code, stage, raw_details = event[:4]
+        details = raw_details if isinstance(raw_details, dict) else {}
+        event_day = _day_key(_as_datetime(event_at))
+        if event_day is None or not start_date <= date.fromisoformat(event_day) <= end_date:
+            continue
+        key = _strategy_key(details)
+        metrics = _bucket(days, event_day, key)
+        metrics["preintent_blocked_decisions"] += 1
+        totals["preintent_blocked_decisions"] += 1
+        reason = str(details.get("reason") or details.get("status") or "Reason missing")[:240]
+        reason_key = (str(reason_code or "PREINTENT_REASON_UNCLASSIFIED"),
+                      str(stage or "pre_intent"), reason)
+        metrics["rejection_reasons"][reason_key] = metrics["rejection_reasons"].get(reason_key, 0) + 1
+        totals["rejection_reasons"][reason_key] = totals["rejection_reasons"].get(reason_key, 0) + 1
+
     output_days = []
     for day in sorted(days):
         strategy_rows = []
@@ -290,7 +310,7 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
             "realized_results": "Only CLOSED intents with complete broker reconciliation, confirmed close-deal volume, and realized P&L are counted. Wins/losses use broker net P&L; gross trading profit/loss and commission/swap/conversion-fee components are reported separately.",
             "daily_trade_count_date": "Nairobi-local intent creation date.",
             "daily_realized_pnl_date": "Nairobi-local broker P&L recorded date, falling back to intent update time.",
-            "rejections": "REJECTED and ABORTED intents are separate; missing legacy reasons remain explicitly unclassified.",
+            "rejections": "REJECTED and ABORTED intents are separate from append-only preintent_blocked_decisions; these are blocked decisions before an order intent and never count as executions.",
             "directional_comparison": "Counts agreement/disagreement between the executed BUY/SELL side and the recorded independent directional preference, grouped by intent-creation day; directional_agreement_rate is the share of assessable intents that agree. This is diagnostic only, not proven directional accuracy: disagreement does not prove the alternate side would have won and never reverses or filters execution.",
         },
         "research_only": True,
@@ -328,4 +348,17 @@ def get_daily_strategy_performance(conn, *, account_id, start_date, end_date):
         """,
         (account_id, start, end_exclusive, start, end_exclusive),
     ).fetchall()
-    return build_daily_strategy_performance(rows, start_date=start_date, end_date=end_date)
+    event_rows = conn.execute(
+        """
+        SELECT event_at, reason_code, rejection_stage, event_json
+        FROM demo_order_decision_events
+        WHERE account_id=%s AND event_type='PRE_INTENT_REJECTION'
+          AND event_at >= %s AND event_at < %s
+        ORDER BY event_at, event_id
+        """,
+        (account_id, start, end_exclusive),
+    ).fetchall()
+    return build_daily_strategy_performance(
+        rows, start_date=start_date, end_date=end_date,
+        decision_events=event_rows,
+    )
