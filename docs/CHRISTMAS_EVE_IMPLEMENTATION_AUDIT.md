@@ -306,3 +306,6 @@ CI run 1921 passed 833 tests and container/startup checks for the three-way part
 ### 16.1 Replay evidence sufficiency gate
 
 The independent replay report now distinguishes a replay that merely executed from evidence sufficient for research review. It requires at least 30 independent holdout clusters, 30 paired switching-versus-no-switch opportunities, and 5 actual switch events. Otherwise it records the specific insufficiency reason. Even when those thresholds pass, `promotion_eligible` remains false; the report is research-review evidence only. Spread-only proxy costs remain explicitly incomplete for production.
+
+
+CI run 1928 passed all 833 tests, container build and startup/health smoke test, including the replay evidence-sufficiency gate. No production deployment or database migration was performed.
