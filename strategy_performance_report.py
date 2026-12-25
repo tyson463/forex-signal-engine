@@ -109,7 +109,7 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
         if not start_date <= entry_date <= end_date and state not in {"CLOSED"}:
             continue
 
-        if state in EXECUTED_STATES:
+        if state in EXECUTED_STATES and start_date <= entry_date <= end_date:
             metrics = _bucket(days, entry_day, key)
             metrics["executed_trades"] += 1
             totals["executed_trades"] += 1
