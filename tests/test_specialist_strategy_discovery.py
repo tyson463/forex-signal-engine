@@ -184,3 +184,43 @@ def test_holdout_risk_metrics_fail_closed_without_exit_timestamps():
     assert row["profit_factor"] == "INF"
     assert row["max_drawdown_r"] is None
     assert row["risk_metrics_status"] == "MISSING_CHRONOLOGICAL_EXIT_TIMESTAMPS"
+
+
+def test_discovery_retains_multiple_qualified_challengers_in_same_exact_cell():
+    training = []
+    validation = []
+    for i in range(40):
+        training.append(sample(
+            "ema-pullback", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+            0.8, f"ema-train-{i}",
+        ))
+        training.append(sample(
+            "breakout", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+            0.6, f"breakout-train-{i}",
+        ))
+    for i in range(20):
+        validation.append(sample(
+            "ema-pullback", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+            0.7, f"ema-hold-{i}",
+        ))
+        validation.append(sample(
+            "breakout", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+            0.5, f"breakout-hold-{i}",
+        ))
+
+    discovered = discover_specialists(
+        training, min_trades=30, min_independent_clusters=30,
+    )
+    result = validate_specialist_assignments(
+        training, validation, min_trades=30, min_independent_clusters=30,
+        validation_min_trades=16, validation_min_independent_clusters=16,
+    )
+
+    assert {row["strategy"] for row in discovered["candidate_cells"]} == {
+        "ema-pullback", "breakout",
+    }
+    assert {row["strategy"] for row in result["validated_specialist_cells"]} == {
+        "ema-pullback", "breakout",
+    }
+    assert all(row["status"] == "VALIDATED_FOR_THIS_CELL"
+               for row in result["validation_results"])
