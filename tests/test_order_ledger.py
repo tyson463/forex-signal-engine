@@ -266,3 +266,24 @@ def test_preintent_event_is_idempotent_and_never_marks_execution(monkeypatch):
             "orders_submitted": False, "live_trading_enabled": False,
         }),
     )
+
+
+def test_order_event_schema_uses_valid_dollar_quoted_append_only_guard():
+    from order_ledger import ensure_order_ledger
+
+    class Connection:
+        def __init__(self):
+            self.statements = []
+        def execute(self, sql):
+            self.statements.append(sql)
+            return TransitionCursor(None)
+
+    conn = Connection()
+    ensure_order_ledger(conn)
+    joined = "\\n".join(conn.statements)
+    assert "AS $event_guard$" in joined
+    assert "$event_guard$" in joined
+    assert "DO $event_trigger$" in joined
+    assert "$event_trigger$" in joined
+    assert "BEFORE UPDATE OR DELETE" in joined
+    assert "demo_order_decision_events_dedupe_idx" in joined
