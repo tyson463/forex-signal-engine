@@ -21,6 +21,10 @@ PR [#148](https://github.com/tyson463/forex-signal-engine/pull/148) was merged o
 
 Do not rebuild this feature. Audit its implementation and connect it to the new reporting layer.
 
+## 1A. SATAN experimental strategy families
+
+The Christmas Eve plan includes three research-only families: `satan_displacement_retest`, `satan_trend_acceleration`, and `satan_failed_break_reclaim`. No matching SATAN names were found in the inspected `strategy_observations` or `strategy_lifecycle_inventory` tables at audit time. Their current code/experiment registration and GitHub Actions run artifacts still need a dedicated inventory; absence from these two tables is not proof that no research code exists. Keep all three `research_only=true`, `execution_enabled=false`, `orders_submitted=false`; no promotion or broker routing.
+
 ## 2. Active M15 research run
 
 Job `7bd78cfdb238479cb4f44a99b9aab733` originally paused at its one-hour work-slice boundary, then was re-queued from its durable checkpoints. Latest check: **running**, progress `history_page:AUDUSD:11`, requested pages 12, attempts 1, interruptions 0, fresh heartbeat. It has yielded the shared lease to active M1 work and waits for M1 to finish before continuing. Durable candle checkpoints are present for all seven major pairs.
