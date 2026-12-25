@@ -45,14 +45,6 @@ jobs:
             exit 1
           fi
 
-          health="$(curl --silent --show-error --fail --max-time 20 "${base}/health")"
-          echo "${health}" | jq -e '
-            .status == "ok"
-            and .mode == "DEMO"
-            and .live_trading_enabled == false
-          ' >/dev/null
-          echo "Verified service health: DEMO mode; live trading disabled."
-
           session_headers=()
           # Register the scheduled opportunity before checking the research
           # runtime switch. Paused sessions are recorded but never count as work.
@@ -67,13 +59,21 @@ jobs:
               --header "X-Start-Key: ${OAUTH_START_KEY}" \\
               "${session_headers[@]}" \\
               "${base}/research/sessions/register")"
-            if [ "${register_code}" != "200" ]; then
+            if [ "${register_code}" != "202" ]; then
               echo "::error::Could not register scheduled research session (HTTP ${register_code})."
               cat "${register_file}"
               exit 1
             fi
             jq '{session_id,registered,runtime_enabled,counts_as_work}' "${register_file}"
           fi
+
+          health="$(curl --silent --show-error --fail --max-time 20 "${base}/health")"
+          echo "${health}" | jq -e '
+            .status == "ok"
+            and .mode == "DEMO"
+            and .live_trading_enabled == false
+          ' >/dev/null
+          echo "Verified service health: DEMO mode; live trading disabled."
 
           control_file="$(mktemp)"
           control_code="$(curl --silent --show-error --max-time 20 \
