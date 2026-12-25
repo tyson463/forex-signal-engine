@@ -106,14 +106,16 @@ def upload_samples(job_id: str, samples: list[dict[str, Any]], *, client=None) -
 
 
 def upload_sample_chunks(job_id: str, samples: list[dict[str, Any]], *, client=None,
-                         chunk_size: int = DEFAULT_CHUNK_SIZE) -> list[dict[str, Any]]:
+                         chunk_size: int = DEFAULT_CHUNK_SIZE, start_chunk_index: int = 0,
+                         start_offset: int = 0) -> list[dict[str, Any]]:
     """Upload bounded chunks and verify every object before returning its manifest."""
     if chunk_size < 1:
         raise ValueError("chunk_size must be positive.")
     manifests = []
-    for chunk_index, start in enumerate(range(0, len(samples), chunk_size)):
+    for local_index, start in enumerate(range(0, len(samples), chunk_size)):
+        chunk_index = start_chunk_index + local_index
         payload = _encode_rows(job_id, samples[start:start + chunk_size],
-                               chunk_index=chunk_index, start_offset=start)
+                               chunk_index=chunk_index, start_offset=start_offset + start)
         manifests.append(_upload_payload(payload, client=client))
     return manifests
 
