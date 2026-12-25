@@ -46,6 +46,31 @@ def reconcile_objects(s3, *, bucket: str, referenced: set[str],
     }
 
 
+def load_referenced_object_keys(conn) -> set[str]:
+    """Load every supported manifest format; fail closed if either table is absent."""
+    tables = conn.execute("""
+        SELECT
+            to_regclass('public.research_supervised_sample_archive_chunks'),
+            to_regclass('public.research_supervised_sample_archives')
+    """).fetchone()
+    if not tables or any(table is None for table in tables):
+        raise RuntimeError(
+            "One or more archive manifest tables are missing; refusing orphan cleanup."
+        )
+
+    referenced = {
+        row[0] for row in conn.execute(
+            "SELECT object_key FROM research_supervised_sample_archive_chunks"
+        ).fetchall()
+    }
+    referenced.update(
+        row[0] for row in conn.execute(
+            "SELECT object_key FROM research_supervised_sample_archives"
+        ).fetchall()
+    )
+    return referenced
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true",
@@ -72,16 +97,7 @@ def main() -> int:
     # A missing manifest table must never be interpreted as an empty allowlist.
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        exists = conn.execute(
-            "SELECT to_regclass('public.research_supervised_sample_archive_chunks')"
-        ).fetchone()[0]
-        if exists is None:
-            raise RuntimeError("Archive manifest table is missing; refusing orphan cleanup.")
-        referenced = {
-            row[0] for row in conn.execute(
-                "SELECT object_key FROM research_supervised_sample_archive_chunks"
-            ).fetchall()
-        }
+        referenced = load_referenced_object_keys(conn)
 
     result = reconcile_objects(
         s3, bucket=bucket, referenced=referenced,
