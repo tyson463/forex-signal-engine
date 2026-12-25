@@ -104,6 +104,12 @@ def verify_demo_execution_event(event, *, account_id, client_order_id,
         "position_id": int(position.positionId),
         "filled_volume": requested_volume,
         "entry_price": entry,
+        "deal_execution_price": (
+            float(event.deal.executionPrice) if _has(event.deal, "executionPrice") else None
+        ),
+        "deal_execution_timestamp": (
+            int(event.deal.executionTimestamp) if _has(event.deal, "executionTimestamp") else None
+        ),
         "stop_loss": stop,
         "take_profit": target,
         "protection_verified": True,
