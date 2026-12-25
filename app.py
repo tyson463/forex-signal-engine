@@ -973,6 +973,14 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                                         target_position_id=int(position_id),
                                         target_volume=close_volume,
                                     )
+                                    if close_result.get("status") != "RISK_EXIT_CONFIRMED":
+                                        close_result = {
+                                            **close_result,
+                                            "requires_manual_intervention": True,
+                                            **({"position_remains_open": True}
+                                               if close_result.get("status") == "NOT_SENT"
+                                               and close_result.get("orders_submitted") is False else {}),
+                                        }
                                     details["unprotected_position_close_result"] = close_result
                                     details["unprotected_position_close_attempted"] = True
                                     details["requires_manual_intervention"] = (
