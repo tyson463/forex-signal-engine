@@ -87,7 +87,7 @@ def persist_broker_deals(conn, *, account_id: int, deals) -> dict:
         raw = MessageToDict(deal, preserving_proto_field_name=True)
         rows.append((
             account_id, deal_id,
-            _optional_int(detail, "positionId") if detail is not None else _optional_int(deal, "positionId"),
+            (_optional_int(detail, "positionId") or _optional_int(deal, "positionId")) if detail is not None else _optional_int(deal, "positionId"),
             _optional_int(deal, "orderId"), _optional_int(deal, "symbolId"),
             _optional_int(deal, "executionTimestamp"), _optional_int(deal, "dealStatus"),
             _optional_int(deal, "tradeSide"), _optional_int(deal, "volume"),
@@ -136,7 +136,8 @@ def persist_broker_deals(conn, *, account_id: int, deals) -> dict:
 def broker_deal_evidence_summary(conn, *, account_id: int, from_timestamp: int, to_timestamp: int):
     row = conn.execute("""
         SELECT COUNT(*),
-               COUNT(*) FILTER (WHERE commission_minor_units IS NOT NULL),
+               COUNT(*) FILTER (WHERE deal_status IN (2,3)),
+               COUNT(*) FILTER (WHERE deal_status IN (2,3) AND commission_minor_units IS NOT NULL),
                COUNT(*) FILTER (WHERE close_swap_minor_units IS NOT NULL),
                COUNT(*) FILTER (WHERE close_gross_profit_minor_units IS NOT NULL),
                COUNT(*) FILTER (WHERE execution_price IS NOT NULL),
@@ -144,13 +145,13 @@ def broker_deal_evidence_summary(conn, *, account_id: int, from_timestamp: int, 
         FROM ctrader_broker_deal_audit
         WHERE account_id=%s AND execution_timestamp >= %s AND execution_timestamp <= %s
     """, (account_id, from_timestamp, to_timestamp)).fetchone()
-    total, commission, swap, gross, price, positioned = (int(v or 0) for v in row)
+    total, executed, commission, swap, gross, price, positioned = (int(v or 0) for v in row)
     return {
         "account_id": account_id, "from_timestamp": from_timestamp, "to_timestamp": to_timestamp,
-        "persisted_deals": total, "deals_with_commission_field": commission,
+        "persisted_deals": total, "executed_deals": executed, "deals_with_commission_field": commission,
         "close_deals_with_swap_field": swap, "close_deals_with_gross_profit": gross,
         "deals_with_execution_price": price, "deals_with_position_id": positioned,
-        "missing_commission_field": total - commission,
+        "missing_commission_field": executed - commission,
         "evidence_only": True, "net_profit_certified": False,
         "slippage_evidence": "requires timestamped pre-trade executable quote",
         "spread_evidence": "requires bid/ask quote at execution and exit",
