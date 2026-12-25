@@ -2579,14 +2579,23 @@ def start_research_tournament(
                 conn.execute("""
                     INSERT INTO research_tournament_sessions (
                         session_id, workflow_run_id, workflow_attempt, session_date_eat,
-                        scheduled_cron, job_id, status
+                        scheduled_cron, job_id, status, session_number
                     ) VALUES (
                         %s, %s, %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date,
-                        %s, %s, 'monitor_only'
+                        %s, %s,
+                        CASE WHEN %s IN ('running','starting') THEN 'monitor_only' ELSE 'resume_queued' END,
+                        CASE %s
+                            WHEN '0 2 * * *' THEN 1 WHEN '33 3 * * *' THEN 2
+                            WHEN '7 5 * * *' THEN 3 WHEN '40 6 * * *' THEN 4
+                            WHEN '13 8 * * *' THEN 5 WHEN '47 9 * * *' THEN 6
+                            WHEN '20 11 * * *' THEN 7 WHEN '53 12 * * *' THEN 8
+                            WHEN '27 14 * * *' THEN 9 WHEN '0 16 * * *' THEN 10
+                            ELSE NULL END
                     )
                     ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
                     SET job_id=EXCLUDED.job_id, status='monitor_only'
-                """, (session_id, run_id, run_attempt, x_research_schedule_cron, active_job_id))
+                """, (session_id, run_id, run_attempt, x_research_schedule_cron,
+                      active_job_id, active_status, x_research_schedule_cron))
             if active_status == "paused":
                 conn.execute("""
                     UPDATE research_tournament_jobs
@@ -2614,14 +2623,22 @@ def start_research_tournament(
             conn.execute("""
                 INSERT INTO research_tournament_sessions (
                     session_id, workflow_run_id, workflow_attempt, session_date_eat,
-                    scheduled_cron, job_id, status
+                    scheduled_cron, job_id, status, session_number
                 ) VALUES (
                     %s, %s, %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date,
-                    %s, %s, 'accepted'
+                    %s, %s, 'accepted',
+                    CASE %s
+                        WHEN '0 2 * * *' THEN 1 WHEN '33 3 * * *' THEN 2
+                        WHEN '7 5 * * *' THEN 3 WHEN '40 6 * * *' THEN 4
+                        WHEN '13 8 * * *' THEN 5 WHEN '47 9 * * *' THEN 6
+                        WHEN '20 11 * * *' THEN 7 WHEN '53 12 * * *' THEN 8
+                        WHEN '27 14 * * *' THEN 9 WHEN '0 16 * * *' THEN 10
+                        ELSE NULL END
                 )
                 ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
                 SET job_id=EXCLUDED.job_id
-            """, (session_id, run_id, run_attempt, x_research_schedule_cron, job_id))
+            """, (session_id, run_id, run_attempt, x_research_schedule_cron,
+                  job_id, x_research_schedule_cron))
     logger.info("RESEARCH_QUEUE stage=job_queued job_id=%s timeframe=%s pages=%s", job_id, timeframe, pages)
     return {
         "job_id": job_id, "status": "queued", "timeframe": timeframe,
@@ -2664,7 +2681,7 @@ def get_research_sessions_daily(
                         if key in ("completed", "budget_paused", "resume_queued",
                                    "interrupted", "failed"))
     return {
-        "session_date_eat": (session_date or date.today()).isoformat(),
+        "session_date_eat": (session_date or (datetime.now(timezone.utc) + timedelta(hours=3)).date()).isoformat(),
         "daily_quota": 10, "sessions_with_actual_work": work_sessions,
         "quota_remaining": max(0, 10 - work_sessions),
         "totals_by_status": totals,
