@@ -2473,6 +2473,8 @@ def get_research_rejection_events(
 ):
     """Read-only daily operational rejection/block counts with exact reason and send state."""
     _require_start_key(x_start_key)
+    if since_utc is not None and since_utc.tzinfo is None:
+        raise HTTPException(status_code=400, detail="since_utc must include a timezone.")
     with _connect() as conn:
         return {
             "daily": daily_rejection_event_summary(
