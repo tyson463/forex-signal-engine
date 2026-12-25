@@ -385,4 +385,14 @@ Draft code now treats these cases separately:
 - Normal profit-exit duplicate intents retain their existing no-duplicate-close behavior and may continue independent entry opportunities; this correction does not globally reduce trade frequency.
 - Ambiguous/possibly submitted closes are never automatically resubmitted. A human/broker reconciliation must establish the position state before any recovery action.
 
-Regression coverage now asserts that the manager contains the unprotected-trigger-specific intervention return and explicit entry-block fields, while preserving the existing ordinary profit-exit behavior. Changes are draft-only pending CI; no production deployment, migration, broker order, or live-trading change has occurred.
+Regression coverage now asserts that the manager contains the unprotected-trigger-specific intervention return and explicit entry-block fields, while preserving the existing ordinary profit-exit behavior. GitHub Actions run 1973 passed **844 tests, 5 warnings**, built the container, and passed the startup `/health` smoke test. The smoke-test environment reported DEMO mode and `live_trading_enabled=false`. These are branch tests only; no production deployment, migration, broker order, or live-trading change has occurred.
+
+
+
+## 21. Fresh live-state recheck after the branch safety correction (2026-12-25 06:08 UTC)
+
+A read-only query of the production Neon main branch confirms the production database still has 19 public tables and does not have `research_tournament_sessions`. The latest persisted M15 job remains `7bd78cfdb238479cb4f44a99b9aab733`, `paused`, `progress_stage=budget_paused`, `error_code=research_run_budget_reached`, with zero worker attempts. The live research runtime switch is enabled.
+
+The latest M1 run at the time of this query is run 4467 (2026-12-25 06:07:43 UTC): seven symbols evaluated, zero signals. M1 request 1331 remains running. The production M15 job has not resumed. This recheck does not establish that current candle data are fresh or that a zero-signal scan reflects model quality; the earlier stale-M15 and holiday-market caveats remain.
+
+The branch correction for the unresolved unprotected-close entry gate passed CI run 1973: 844 tests passed, five warnings, container build succeeded, and container startup plus `/health` smoke test succeeded. The test container reported `mode=DEMO` and `live_trading_enabled=false`. No production change was made.
