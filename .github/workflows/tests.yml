@@ -28,6 +28,26 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
+      - name: Check whether archive dry-run database secret is configured
+        id: archive-db-secret
+        shell: bash
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [[ -n "${DATABASE_URL}" ]]; then
+            echo "configured=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            echo "DATABASE_URL secret is not configured; skipping live archive estimate."
+          fi
+
+      - name: Estimate live archive size (read-only dry-run)
+        if: ${{ steps.archive-db-secret.outputs.configured == 'true' }}
+        timeout-minutes: 25
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python scripts/archive_research_samples_to_r2.py
+
       - name: Build container for startup smoke test
         run: docker build --pull -t forex-signal-engine:startup-check .
 
