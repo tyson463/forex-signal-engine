@@ -1182,3 +1182,15 @@ def test_profit_manager_scan_gate_allows_only_verified_monitor_or_exit_statuses(
     assert _profit_manager_scan_gate({"status": "PROFIT_EXIT_HELD"}) == "BLOCK"
     assert _profit_manager_scan_gate({"status": "ERROR"}) == "BLOCK"
     assert _profit_manager_scan_gate(None) == "BLOCK"
+
+
+def test_research_session_finalizer_records_checkpoint_deltas():
+    import inspect
+    import app as app_module
+
+    source = inspect.getsource(app_module._run_research_tournament_job)
+    assert "checkpoint_delta_json=jsonb_build_object" in source
+    assert "history_candles_delta" in source
+    assert "bid_ticks_delta" in source
+    assert "ask_ticks_delta" in source
+    assert "progress_snapshot_json=jsonb_build_object" in source
