@@ -2,7 +2,8 @@ import pytest
 
 from shadow_strategy_switching import propose_shadow_switch
 from satan_outcome_store import SATAN_STRATEGIES, record_satan_outcome
-from rejection_events import REJECTION_STAGES, record_rejection_event, rejection_event_summary
+from rejection_events import (REJECTION_STAGES, record_rejection_event,
+                              rejection_event_summary, daily_rejection_event_summary)
 from cost_complete_validation import net_trade_pips, validate_cost_complete_trades, m15_data_freshness
 
 
@@ -153,6 +154,23 @@ def test_rejection_summary_separates_submitted_and_not_submitted_events():
                     ("BROKER","CLOSE_FAILED","FAILED","demo",True,2)]
     rows=rejection_event_summary(Conn())
     assert {row["orders_submitted"]:row["count"] for row in rows}=={False:3,None:1,True:2}
+
+
+def test_daily_rejection_summary_preserves_exact_reason_and_submission_state():
+    class Conn:
+        def execute(self,sql,args):
+            assert "AT TIME ZONE 'UTC'" in sql
+            assert args==(49889986,49889986,None,None)
+            return self
+        def fetchall(self):
+            from datetime import date
+            return [(date(2026,12,25),"satan_displacement_retest","EURUSD","BUY",
+                     "BROKER","ORDER_SUBMISSION_OUTCOME_UNKNOWN","FAILED",None,2)]
+    rows=daily_rejection_event_summary(Conn(),account_id=49889986)
+    assert rows[0]["utc_day"]=="2026-12-25"
+    assert rows[0]["reason_code"]=="ORDER_SUBMISSION_OUTCOME_UNKNOWN"
+    assert rows[0]["orders_submitted"] is None
+    assert rows[0]["count"]==2
 
 
 def test_rejection_event_rejects_unknown_stage():
