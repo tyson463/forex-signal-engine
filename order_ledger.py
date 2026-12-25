@@ -147,6 +147,63 @@ def reserve_order_intent(conn, *, account_id, signal_key, client_order_id, reque
     return {"created": False, "state": state, "client_order_id": existing_client_id}
 
 
+def _with_rejection_diagnostics(target_state, details):
+    """Attach stable, searchable reason/stage fields to every rejected or aborted intent."""
+    payload = dict(details or {})
+    if target_state not in {"REJECTED", "ABORTED"}:
+        return payload
+
+    reason = (
+        payload.get("reason")
+        or payload.get("preflight_rejected")
+        or payload.get("protection_failure_reason")
+        or payload.get("error")
+    )
+    text = str(reason or "").strip().lower()
+    if not payload.get("reason_code"):
+        if not text:
+            code = "REASON_MISSING"
+        elif "stale" in text or ("fresh executable" in text and "quote" in text):
+            code = "STALE_EXECUTABLE_QUOTE"
+        elif "conversion" in text and "quote" in text and "timeout" in text:
+            code = "CONVERSION_QUOTE_TIMEOUT"
+        elif "re-pric" in text or "repric" in text or "price moved" in text:
+            code = "PRICE_REPRICING_LIMIT"
+        elif "margin" in text:
+            code = "MARGIN_VALIDATION_FAILED"
+        elif "stop_loss" in text or "take_profit" in text or "protection" in text:
+            code = "PROTECTION_VALIDATION_FAILED"
+        elif target_state == "REJECTED":
+            code = "BROKER_OR_EXECUTION_REJECTED"
+        else:
+            code = "ABORTED_REASON_UNCLASSIFIED"
+        payload["reason_code"] = code
+
+    if not payload.get("rejection_stage"):
+        code = payload["reason_code"]
+        if code == "STALE_EXECUTABLE_QUOTE":
+            stage = "quote_validation"
+        elif code == "CONVERSION_QUOTE_TIMEOUT":
+            stage = "conversion_quote"
+        elif code == "PRICE_REPRICING_LIMIT":
+            stage = "price_revalidation"
+        elif code == "MARGIN_VALIDATION_FAILED":
+            stage = "margin_validation"
+        elif code == "PROTECTION_VALIDATION_FAILED":
+            stage = "broker_protection"
+        elif target_state == "REJECTED":
+            stage = "broker_or_execution_response"
+        elif payload.get("orders_submitted") is False:
+            stage = "pre_submission"
+        else:
+            stage = "submission_or_reconciliation"
+        payload["rejection_stage"] = stage
+
+    if reason and not payload.get("reason"):
+        payload["reason"] = str(reason)[:240]
+    return payload
+
+
 def transition_order_intent(conn, *, account_id, client_order_id, target_state, details=None):
     """Apply a legal state transition under row lock; SENT/UNKNOWN are never resent."""
     row = conn.execute("""
@@ -159,7 +216,8 @@ def transition_order_intent(conn, *, account_id, client_order_id, target_state, 
     current = row[0]
     if not transition_allowed(current, target_state):
         raise OrderLedgerError(f"Unsafe order state transition: {current} -> {target_state}.")
-    payload = json.dumps(details or {}, sort_keys=True)
+    persisted_details = _with_rejection_diagnostics(target_state, details)
+    payload = json.dumps(persisted_details, sort_keys=True)
     conn.execute("""
         UPDATE demo_order_intents
         SET state = %s,
@@ -170,8 +228,8 @@ def transition_order_intent(conn, *, account_id, client_order_id, target_state, 
         WHERE account_id = %s AND client_order_id = %s
     """, (
         target_state,
-        (details or {}).get("order_id"),
-        (details or {}).get("position_id"),
+        persisted_details.get("order_id"),
+        persisted_details.get("position_id"),
         payload, account_id, client_order_id,
     ))
     return {"previous_state": current, "state": target_state}
