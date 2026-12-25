@@ -3194,6 +3194,7 @@ def get_research_sessions_daily(
                        WHEN status='running' AND work_started_at IS NOT NULL
                        THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - work_started_at)))
                        ELSE 0 END,
+                   progress_started_json, progress_snapshot_json, checkpoint_delta_json,
                    error_code
             FROM research_tournament_sessions
             WHERE session_date_eat=COALESCE(
@@ -3218,7 +3219,11 @@ def get_research_sessions_daily(
             "requested_at": row[7].isoformat() if row[7] else None,
             "work_started_at": row[8].isoformat() if row[8] else None,
             "work_finished_at": row[9].isoformat() if row[9] else None,
-            "work_seconds": float(row[10] or 0), "error_code": row[11],
+            "work_seconds": float(row[10] or 0),
+            "progress_started": row[11] or {},
+            "progress_finished": row[12] or {},
+            "checkpoint_delta": row[13] or {},
+            "error_code": row[14],
         } for row in details],
         "research_only": True, "execution_enabled": False, "orders_submitted": False,
     }
