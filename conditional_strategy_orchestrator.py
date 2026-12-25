@@ -68,11 +68,17 @@ def _validate_config(config):
         raise ValueError("minimum_independent_clusters must be >= 2")
     if isinstance(trades, bool) or not isinstance(trades, int) or trades < 1:
         raise ValueError("minimum_trades must be positive")
-    return {
+    numeric = {
         "switch_margin_r": _finite(config.get("switch_margin_r"), "switch_margin_r"),
         "minimum_dwell_seconds": _finite(config.get("minimum_dwell_seconds"), "minimum_dwell_seconds"),
         "maximum_evidence_age_seconds": _finite(config.get("maximum_evidence_age_seconds"), "maximum_evidence_age_seconds"),
         "maximum_drawdown_r": _finite(config.get("maximum_drawdown_r"), "maximum_drawdown_r"),
+    }
+    if (numeric["switch_margin_r"] < 0 or numeric["minimum_dwell_seconds"] < 0
+            or numeric["maximum_evidence_age_seconds"] <= 0 or numeric["maximum_drawdown_r"] < 0):
+        raise ValueError("switch calibration values are outside their valid ranges")
+    return {
+        **numeric,
         "confirmation_cycles": confirmations,
         "minimum_independent_clusters": clusters,
         "minimum_trades": trades,
@@ -83,6 +89,44 @@ def _validate_config(config):
 
 def _candidate_identity(candidate):
     return _identity(candidate, IDENTITY_FIELDS)
+
+
+def normalize_validated_specialist(validation_result, risk_metrics, *,
+                                   validation_data_hash, validated_at):
+    """Join holdout validation output to matching OOS risk/cost metrics.
+
+    Risk metrics must refer to the same strategy version, exact cell, and
+    holdout-data hash as the specialist validation result.
+    """
+    if not isinstance(validation_result, dict) or not isinstance(risk_metrics, dict):
+        raise ValueError("validation_result and risk_metrics must be mappings")
+    if validation_result.get("status") != "VALIDATED_FOR_THIS_CELL":
+        raise ValueError("only independently validated cells can be adapted")
+    if not isinstance(validation_data_hash, str) or not validation_data_hash.strip():
+        raise ValueError("validation_data_hash is required")
+    if risk_metrics.get("validation_data_hash") != validation_data_hash:
+        raise ValueError("risk metrics use a different validation dataset")
+    fields = IDENTITY_FIELDS + CELL_FIELDS
+    identity = _identity(validation_result, fields)
+    if _identity(risk_metrics, fields) != identity:
+        raise ValueError("risk metrics do not match the validated strategy cell")
+    raw_pf = risk_metrics.get("profit_factor")
+    profit_factor = "INF" if raw_pf == "INF" else _finite(raw_pf, "profit_factor")
+    drawdown = _finite(risk_metrics.get("max_drawdown_r"), "max_drawdown_r")
+    if drawdown < 0 or (isinstance(profit_factor, float) and profit_factor < 0):
+        raise ValueError("risk metrics cannot be negative")
+    return {
+        **{field: validation_result[field] for field in fields},
+        "status": "VALIDATED_FOR_THIS_CELL",
+        "validation_data_hash": validation_data_hash.strip(),
+        "validated_at": validated_at,
+        "adjusted_lower_bound_r": validation_result.get("adjusted_lower_bound_r"),
+        "expectancy_r_per_cluster": validation_result.get("expectancy_r_per_cluster"),
+        "independent_cluster_count": validation_result.get("independent_cluster_count"),
+        "trade_count": validation_result.get("trade_count"),
+        "profit_factor": profit_factor,
+        "max_drawdown_r": drawdown,
+    }
 
 
 def _eligible_candidates(candidates, cell, config, now_seconds):
@@ -111,7 +155,8 @@ def _eligible_candidates(candidates, cell, config, now_seconds):
             lower = _finite(candidate.get("adjusted_lower_bound_r"), "adjusted_lower_bound_r")
             expectancy = _finite(candidate.get("expectancy_r_per_cluster"), "expectancy_r_per_cluster")
             drawdown = _finite(candidate.get("max_drawdown_r"), "max_drawdown_r")
-            profit_factor = _finite(candidate.get("profit_factor"), "profit_factor")
+            raw_profit_factor = candidate.get("profit_factor")
+            profit_factor = float("inf") if raw_profit_factor == "INF" else _finite(raw_profit_factor, "profit_factor")
         except ValueError:
             rejected.append({"strategy": key[0], "strategy_version": key[1], "reason": "INVALID_OR_MISSING_EVIDENCE"})
             continue
@@ -181,7 +226,12 @@ def evaluate_strategy_switch(*, context, candidates, current_assignment=None,
                          "CONTEXT_DATA_QUALITY_OR_FRESHNESS_FAILED", [], [], cfg)
     confidence = _finite(context.get("regime_confidence"), "regime_confidence")
     minimum_confidence = _finite(context.get("minimum_regime_confidence"), "minimum_regime_confidence")
-    if not 0 <= confidence <= 1 or confidence < minimum_confidence:
+    if cell[1] not in {"BUY", "SELL"}:
+        raise ValueError("context direction must be BUY or SELL")
+    if cell[2] == "UNCERTAIN":
+        return _decision("NO_QUALIFIED_STRATEGY", None, current_assignment,
+                         "REGIME_CLASSIFICATION_UNCERTAIN", [], [], cfg)
+    if not 0 <= minimum_confidence <= 1 or not 0 <= confidence <= 1 or confidence < minimum_confidence:
         return _decision("NO_QUALIFIED_STRATEGY", None, current_assignment,
                          "REGIME_CLASSIFICATION_UNCERTAIN", [], [], cfg)
     if not isinstance(candidates, (list, tuple)):
@@ -230,7 +280,9 @@ def evaluate_strategy_switch(*, context, candidates, current_assignment=None,
         return _decision("HOLD_CANDIDATE", incumbent, current_assignment,
                          "MINIMUM_DWELL_NOT_MET", eligible, rejected, cfg,
                          pending=challenger_key, confirmations=confirmations, margin=margin, dwell=dwell)
-    status = "PROPOSE_SWITCH" if incumbent is not None else "PROPOSE_INITIAL_ASSIGNMENT"
-    reason = "QUALIFIED_CHALLENGER_CLEARS_MARGIN" if incumbent is not None else "NO_VALID_INCUMBENT"
+    status = "PROPOSE_SWITCH" if current_assignment is not None else "PROPOSE_INITIAL_ASSIGNMENT"
+    reason = ("QUALIFIED_CHALLENGER_CLEARS_MARGIN" if incumbent is not None else
+              "INCUMBENT_NOT_ELIGIBLE_FOR_CURRENT_CELL" if current_assignment is not None else
+              "NO_VALID_INCUMBENT")
     return _decision(status, best, current_assignment, reason, eligible, rejected, cfg,
                      pending=challenger_key, confirmations=confirmations, margin=margin, dwell=dwell)
