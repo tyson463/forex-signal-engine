@@ -3,6 +3,7 @@ import pytest
 
 from research_sample_archive import (
     build_archive_payload,
+    delete_archive_objects,
     load_samples,
     upload_samples,
     upload_sample_chunks,
