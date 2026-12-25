@@ -172,3 +172,10 @@ This confirms service startup and DEMO connectivity/scan dispatch, not that ever
 - No production DB migration without a reviewed migration tested on an isolated branch and explicit approval.
 - No research run marked complete until candle coverage, quote integrity, simulation, and validation artifacts are all present.
 
+
+
+## 9. Follow-up: shadow switching controller work on PR #177
+
+The standalone pure-Python controller and focused tests have now been added in conditional_strategy_orchestrator.py and tests/test_conditional_strategy_orchestrator.py. A normalize_validated_specialist adapter joins a VALIDATED_FOR_THIS_CELL holdout result with matching out-of-sample profit-factor and drawdown evidence, checking exact strategy/version/cell identity and validation-data hash. The controller requires walk-forward-verified calibration inputs, rejects stale/negative/insufficient evidence, applies challenger margin, confirmation and dwell rules, and emits shadow-only decisions.
+
+This is not an execution integration. It is not called by M1 or the broker path; no durable assignment/switch state or immutable switch-event store exists; calibration values and validation-data hash are not yet produced by a verified replay; and the controller has not been compared with fixed-strategy/no-switch baselines. The latest CI result must be checked before this component is considered tested. No runtime routing, broker order, risk setting, production database, or deployment was changed.
