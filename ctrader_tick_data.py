@@ -14,6 +14,10 @@ from decimal import Decimal, InvalidOperation
 MAX_TICK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 MAX_TO_TIMESTAMP_MS = 2_147_483_646_000
 QUOTE_TYPES = {"BID": 1, "ASK": 2}
+# Historical major-FX quotes wider than 100 pips are treated as corrupt
+# observations, not market costs. This is a research-data guard, not an
+# execution spread limit; execution continues to use fresh broker quotes.
+MAX_HISTORICAL_SPREAD_PIPS = 100.0
 
 
 def split_tick_windows(from_timestamp_ms: int, to_timestamp_ms: int,
@@ -148,8 +152,11 @@ def pair_bid_ask_ticks(bid_ticks, ask_ticks, *, digits: int,
         ask = asks[idx][1]
         if ask < bid:
             continue
+        spread_pips = (ask - bid) / float(pip_size)
+        if not isfinite(spread_pips) or spread_pips <= 0 or spread_pips > MAX_HISTORICAL_SPREAD_PIPS:
+            continue
         output.append({"timestamp_ms": timestamp, "bid": bid, "ask": ask,
-                       "spread": ask - bid, "spread_pips": (ask - bid) / pip_size,
+                       "spread": ask - bid, "spread_pips": spread_pips,
                        "quote_age_ms": timestamp - ask_times[idx]})
     for timestamp, ask in asks:
         idx = bisect_right(bid_times, timestamp) - 1
@@ -158,8 +165,11 @@ def pair_bid_ask_ticks(bid_ticks, ask_ticks, *, digits: int,
         bid = bids[idx][1]
         if ask < bid:
             continue
+        spread_pips = (ask - bid) / float(pip_size)
+        if not isfinite(spread_pips) or spread_pips <= 0 or spread_pips > MAX_HISTORICAL_SPREAD_PIPS:
+            continue
         output.append({"timestamp_ms": timestamp, "bid": bid, "ask": ask,
-                       "spread": ask - bid, "spread_pips": (ask - bid) / pip_size,
+                       "spread": ask - bid, "spread_pips": spread_pips,
                        "quote_age_ms": timestamp - bid_times[idx]})
     unique = {row["timestamp_ms"]: row for row in output}
     return [unique[ts] for ts in sorted(unique)]
@@ -201,6 +211,7 @@ def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_
     aligned_quote_event_count = 0
     stale_or_unmatched_event_count = 0
     crossed_quote_event_count = 0
+    implausible_spread_quote_count = 0
 
     for timestamp in event_times:
         while bid_index + 1 < len(bid_times) and bid_times[bid_index + 1] <= timestamp:
@@ -234,6 +245,9 @@ def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_
         if spread == 0:
             zero_spread_count += 1
             continue
+        if spread > MAX_HISTORICAL_SPREAD_PIPS:
+            implausible_spread_quote_count += 1
+            continue
         spreads.append(spread)
         hour = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).hour
         hourly.setdefault(hour, []).append(spread)
@@ -264,6 +278,7 @@ def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_
             "aligned_quote_event_count": aligned_quote_event_count,
             "stale_or_unmatched_event_count": stale_or_unmatched_event_count,
             "crossed_quote_event_count": crossed_quote_event_count,
+            "implausible_spread_quote_count": implausible_spread_quote_count,
             "positive_spread_quote_count": len(spreads),
         },
     }
@@ -277,6 +292,7 @@ def summarize_spread_distribution(paired_ticks):
     buckets = {}
     values = []
     zero_spread_count = 0
+    implausible_spread_count = 0
     for row in paired_ticks:
         timestamp = row.get("timestamp_ms")
         spread = row.get("spread_pips")
@@ -286,6 +302,9 @@ def summarize_spread_distribution(paired_ticks):
             continue
         if float(spread) == 0:
             zero_spread_count += 1
+            continue
+        if float(spread) > MAX_HISTORICAL_SPREAD_PIPS:
+            implausible_spread_count += 1
             continue
         hour = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).hour
         values.append(float(spread))
@@ -312,4 +331,5 @@ def summarize_spread_distribution(paired_ticks):
         "clock": "UTC",
         "method": "nearest_rank_empirical_positive_spreads",
         "zero_spread_count": zero_spread_count,
+        "implausible_spread_count": implausible_spread_count,
     }
