@@ -2732,6 +2732,18 @@ def record_conditional_strategy_shadow_decision(
         "rejected_candidate_count": len(evidence_rejections),
     }
     with _connect() as conn:
+        # Lock the completed research row through the assignment/event commit.
+        # This prevents evidence changing between the earlier validation read and
+        # the durable shadow decision write.
+        locked_job = conn.execute("""
+            SELECT status, result_json, updated_at
+            FROM research_tournament_jobs
+            WHERE job_id=%s
+            FOR SHARE
+        """, (research_job_id.strip(),)).fetchone()
+        if (not locked_job or locked_job[0] != "completed"
+                or locked_job[1] != job_row[1] or locked_job[2] != job_row[2]):
+            raise HTTPException(status_code=409, detail="Research evidence changed before the shadow assignment could be committed.")
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (cell_key,))
         stored = conn.execute("""
             SELECT assignment_json, switch_state_json
