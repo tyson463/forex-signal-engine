@@ -5,6 +5,8 @@ from research_sample_archive import (
     build_archive_payload,
     load_samples,
     upload_samples,
+    upload_sample_chunks,
+    load_sample_page,
 )
 
 
@@ -78,3 +80,52 @@ def test_non_finite_feature_values_are_rejected():
     sample["features"] = {"bad": float("nan")}
     with pytest.raises(ValueError):
         build_archive_payload("job-4", [sample])
+
+
+
+def test_chunked_page_fetches_across_chunk_boundary(monkeypatch):
+    monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
+    client = FakeS3()
+    samples = [_sample(i, i * 100) for i in range(1, 6)]
+    chunks = upload_sample_chunks("job-chunked", samples, client=client, chunk_size=2)
+    assert [c["start_offset"] for c in chunks] == [0, 2, 4]
+    assert [c["row_count"] for c in chunks] == [2, 2, 1]
+    page = load_sample_page(chunks, offset=1, limit=3, client=client)
+    assert [row["sample_index"] for row in page] == [2, 3, 4]
+
+
+def test_chunked_page_does_not_fetch_unrelated_objects(monkeypatch):
+    monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
+    class CountingS3(FakeS3):
+        def __init__(self):
+            super().__init__()
+            self.reads = []
+        def get_object(self, *, Bucket, Key):
+            self.reads.append(Key)
+            return super().get_object(Bucket=Bucket, Key=Key)
+    client = CountingS3()
+    chunks = upload_sample_chunks("job-selective", [_sample(i, i) for i in range(6)],
+                                  client=client, chunk_size=2)
+    client.reads.clear()
+    page = load_sample_page(chunks, offset=2, limit=2, client=client)
+    assert [row["sample_index"] for row in page] == [2, 3]
+    assert client.reads == [chunks[1]["object_key"]]
+
+
+def test_chunked_page_rejects_missing_or_corrupt_chunk(monkeypatch):
+    monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
+    client = FakeS3()
+    chunks = upload_sample_chunks("job-corrupt", [_sample(i, i) for i in range(4)],
+                                  client=client, chunk_size=2)
+    client.objects[("forex-research", chunks[1]["object_key"])] = b"corrupt"
+    with pytest.raises(RuntimeError, match="checksum"):
+        load_sample_page(chunks, offset=2, limit=1, client=client)
+
+
+def test_chunked_upload_preserves_streamed_global_offsets(monkeypatch):
+    monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
+    client = FakeS3()
+    chunks = upload_sample_chunks("job-offset", [_sample(3, 3), _sample(4, 4)],
+        client=client, chunk_size=2, start_chunk_index=7, start_offset=14000)
+    assert chunks[0]["chunk_index"] == 7
+    assert chunks[0]["start_offset"] == 14000
