@@ -55,6 +55,25 @@ def test_satan_outcome_persistence_keeps_identity_context_and_all_costs():
     assert '"atr": 0.001' in conn.args[18]
 
 
+def test_satan_outcome_persists_gross_result_without_fabricating_unknown_costs():
+    class Cursor:
+        def fetchone(self): return (18,)
+    class Conn:
+        def execute(self,sql,args):
+            self.args=args
+            return Cursor()
+    conn=Conn()
+    record_satan_outcome(conn,account_id=1,strategy_name="satan_trend_acceleration",
+      strategy_version="v1",symbol="GBPUSD",timeframe="M15",side="SELL",
+      regime="TREND",entry_timestamp=100,entry_price=1.25,exit_profile="fixed_1r",
+      entry_context={"slope":-0.3},spread_cost_pips=0.7,
+      commission_cost_pips=None,slippage_cost_pips=None,financing_cost_pips=None,
+      exit_timestamp=1000,exit_price=1.248,gross_pips=20)
+    assert conn.args[17] is None
+    assert conn.args[13] == 0.7
+    assert conn.args[14:17] == (None,None,None)
+
+
 def test_satan_store_rejects_unknown_strategy_identity():
     class Conn:
         def execute(self,*args): raise AssertionError("must validate before SQL")
