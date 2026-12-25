@@ -67,7 +67,7 @@ from rejection_events import (ensure_rejection_event_schema, record_rejection_ev
 from broker_deal_audit_store import (ensure_broker_deal_audit_schema, persist_broker_deals,
                                      broker_deal_evidence_summary)
 from cost_complete_validation import m15_data_freshness
-from research_sample_archive import (archive_configured, load_samples as load_archived_samples,
+from research_sample_archive import (archive_writes_enabled, load_samples as load_archived_samples,
     upload_sample_chunks as upload_research_sample_chunks, load_sample_page as load_archived_sample_page)
 
 logger = logging.getLogger(__name__)
@@ -126,7 +126,7 @@ def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: lis
     """Persist full samples to verified R2 archives when configured; otherwise use PostgreSQL."""
     if not supervised_rows:
         return 0
-    if archive_configured():
+    if archive_writes_enabled():
         chunks = upload_research_sample_chunks(job_id, supervised_rows)
         conn.execute("DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s", (job_id,))
         for archive in chunks:
