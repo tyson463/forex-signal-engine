@@ -794,7 +794,9 @@ def test_research_session_recovery_and_resume_preserve_actual_work(monkeypatch):
     assert "work_seconds = work_seconds +" in recovery
     assert "status=CASE WHEN job.status='queued' THEN 'interrupted' ELSE 'failed' END" in recovery
     assert "'registered','accepted','resume_queued','interrupted'" in attach
-    assert "work_started_at=NOW()" in attach
+    assert "status='starting', work_started_at=NULL" in attach
+    assert "work_started_at=NOW()" not in attach
+    assert "COALESCE(job.heartbeat_at, session.work_started_at)" in recovery
     assert "progress_started_json=COALESCE" in attach
     assert "history_candles" in attach
     assert "bid_ticks" in attach and "ask_ticks" in attach
