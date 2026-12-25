@@ -4318,9 +4318,19 @@ def ctrader_execute_demo_candidate(
                 stage="credentials_preflight", identity=candidate.get("signal_key"),
             )
             raise DemoExecutionError(blocked_reason)
-        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
-        client_id = _required("CTRADER_CLIENT_ID")
-        client_secret = _required("CTRADER_CLIENT_SECRET")
+        try:
+            access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+            client_id = _required("CTRADER_CLIENT_ID")
+            client_secret = _required("CTRADER_CLIENT_SECRET")
+        except (InvalidToken, UnicodeError, RuntimeError) as exc:
+            blocked_reason = f"cTrader DEMO credentials could not be verified before intent reservation ({type(exc).__name__})."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_CREDENTIALS_INVALID", reason=blocked_reason,
+                reason_code="CTRADER_CREDENTIALS_INVALID",
+                stage="credentials_preflight", identity=candidate.get("signal_key"),
+            )
+            raise DemoExecutionError(blocked_reason) from exc
 
         # Broker-calculated margin caps MTF volume before any order intent is sent.
         try:
