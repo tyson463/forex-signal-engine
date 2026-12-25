@@ -2550,6 +2550,56 @@ def set_research_control(
 
 
 @app.post("/research/tournament", status_code=202)
+@app.post("/research/sessions/register")
+def register_research_session(
+    x_start_key: str | None = Header(default=None),
+    x_research_session_id: str | None = Header(default=None),
+    x_research_session_attempt: str | None = Header(default=None),
+    x_research_schedule_cron: str | None = Header(default=None),
+):
+    """Register a scheduled trigger before runtime-switch or queue decisions."""
+    _require_start_key(x_start_key)
+    session_id = (x_research_session_id or "").strip()
+    run_id = session_id.split(":", 1)[0] if session_id else ""
+    if not session_id or len(session_id) > 160 or not run_id:
+        raise HTTPException(status_code=400, detail="A valid scheduled session identifier is required.")
+    try:
+        run_attempt = max(1, int(x_research_session_attempt or "1"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid research session attempt.")
+    with _connect() as conn:
+        enabled_row = conn.execute(
+            "SELECT enabled FROM research_runtime_control WHERE id=1"
+        ).fetchone()
+        runtime_enabled = bool(enabled_row and enabled_row[0])
+        conn.execute("""
+            INSERT INTO research_tournament_sessions (
+                session_id, workflow_run_id, workflow_attempt, session_date_eat,
+                scheduled_cron, status, session_number
+            ) VALUES (
+                %s, %s, %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date,
+                %s, %s,
+                CASE %s
+                    WHEN '0 2 * * *' THEN 1 WHEN '33 3 * * *' THEN 2
+                    WHEN '7 5 * * *' THEN 3 WHEN '40 6 * * *' THEN 4
+                    WHEN '13 8 * * *' THEN 5 WHEN '47 9 * * *' THEN 6
+                    WHEN '20 11 * * *' THEN 7 WHEN '53 12 * * *' THEN 8
+                    WHEN '27 14 * * *' THEN 9 WHEN '0 16 * * *' THEN 10
+                    ELSE NULL END
+            )
+            ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
+            SET scheduled_cron=COALESCE(EXCLUDED.scheduled_cron, research_tournament_sessions.scheduled_cron)
+        """, (session_id, run_id, run_attempt, x_research_schedule_cron,
+              "registered" if runtime_enabled else "runtime_paused", x_research_schedule_cron))
+    return {
+        "session_id": session_id,
+        "registered": True,
+        "runtime_enabled": runtime_enabled,
+        "counts_as_work": False,
+        "research_only": True, "execution_enabled": False, "orders_submitted": False,
+    }
+
+
 def start_research_tournament(
     timeframe: str = Query(default="M15", pattern="^(M15|H1)$"),
     pages: int = Query(default=12, ge=1, le=12),
@@ -2611,7 +2661,7 @@ def start_research_tournament(
                     )
                     ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
                     SET job_id=EXCLUDED.job_id,
-                        status=research_tournament_sessions.status
+                        status=EXCLUDED.status
                 """, (session_id, run_id, run_attempt, x_research_schedule_cron,
                       active_job_id, active_status, x_research_schedule_cron))
             if active_status == "paused":
@@ -2654,7 +2704,7 @@ def start_research_tournament(
                         ELSE NULL END
                 )
                 ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
-                SET job_id=EXCLUDED.job_id
+                SET job_id=EXCLUDED.job_id, status=EXCLUDED.status
             """, (session_id, run_id, run_attempt, x_research_schedule_cron,
                   job_id, x_research_schedule_cron))
     logger.info("RESEARCH_QUEUE stage=job_queued job_id=%s timeframe=%s pages=%s", job_id, timeframe, pages)
