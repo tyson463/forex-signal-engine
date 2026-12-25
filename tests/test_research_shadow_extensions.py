@@ -203,3 +203,10 @@ def test_m15_freshness_requires_complete_contiguous_recent_bars():
     assert stale["reason"]=="STALE_CANDLES"
     gap=[candles[0],candles[2]]
     assert m15_data_freshness(gap,now_timestamp=4600)["reason"]=="MARKET_DATA_GAP"
+
+
+
+def test_all_in_net_calculation_does_not_assume_zero_financing():
+    with pytest.raises(ValueError, match="finite numbers"):
+        net_trade_pips(gross_pips=10, spread_cost_pips=1,
+          commission_cost_pips=1, slippage_cost_pips=1)
