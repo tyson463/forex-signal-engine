@@ -1928,6 +1928,15 @@ def _claim_next_research_job():
                       SELECT 1 FROM research_tournament_jobs AS active
                       WHERE active.status IN ('starting','running')
                   )
+                  -- Never claim research while M1 is queued/running or still owns the lease.
+                  AND NOT EXISTS (
+                      SELECT 1 FROM m1_scan_requests
+                      WHERE status IN ('queued','running')
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM market_data_scan_leases
+                      WHERE lease_until > NOW()
+                  )
                 ORDER BY job.created_at DESC, job.job_id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
@@ -2126,11 +2135,14 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         _assert_research_enabled(job_id, f"after_m1_priority_window:{stage}")
         if not _acquire_market_data_lease(
             market_data_lease_owner,
-            wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            wait_seconds=0,
             yield_to_m1=True,
             abort_if=lambda: not _research_runs_enabled(),
         ):
-            raise RuntimeError("research_market_data_lock_wait_timeout")
+            # Return this work slice to the durable queue. The queue claimant
+            # also checks M1 requests and active leases, so research will not
+            # spin while M1 is waiting for protection/reconciliation.
+            raise ResearchPaused("research_yield_to_m1")
         with _connect() as reacquire_conn:
             reacquire_conn.execute(
                 "UPDATE research_tournament_jobs SET market_data_released_at=NULL, heartbeat_at=NOW(), updated_at=NOW() WHERE job_id=%s AND status='running'",
@@ -2163,11 +2175,11 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         heartbeat_thread.start()
         _assert_research_enabled(job_id, "before_market_data_lease")
         if not _acquire_market_data_lease(
-            market_data_lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            market_data_lease_owner, wait_seconds=0,
             yield_to_m1=True,
             abort_if=lambda: not _research_runs_enabled(),
         ):
-            raise RuntimeError("research_market_data_lock_wait_timeout")
+            raise ResearchPaused("research_yield_to_m1")
         market_data_lease_thread = threading.Thread(
             target=_market_data_lease_heartbeat,
             args=(market_data_lease_owner, market_data_lease_stop, market_data_lease_lost, "research"),
