@@ -500,4 +500,9 @@ The latest production research job remains M15 job `7bd78cfdb238479cb4f44a99b9aa
 
 The DEMO MTF route now also records credential and broker preflight failures that occur before order-intent reservation: missing cTrader credentials, expired access token, invalid/decryption/configuration credentials, broker contract lookup failures, and expected-margin lookup failures. These are classified by stable reason code and pipeline stage; exception text is reduced to the exception type so tokens or other credential material are not copied into the event. They are still not broker submissions and do not create order intents. A regression test checks that each classification is wired before `reserve_order_intent` and that the event helper does not persist access-token material.
 
-CI run 2009 is the fresh validation for this increment and is pending.
+CI run 2012 passed **853 tests, 5 warnings**, container build, and startup plus `/health` HTTP 200 smoke test. The smoke-test environment reported DEMO and `live_trading_enabled=false`.
+
+
+## 29. Non-finite broker margin input hardening
+
+The MTF preflight now rejects non-finite free-margin values (including NaN and infinity) before margin sizing. Previously a NaN value could evade a simple `<= 0` check. The failure is recorded as a broker-margin pre-intent block; it does not lower volume or bypass a safeguard. A regression test verifies the finite-value gate precedes margin selection. CI run 2014 is validating this last increment; result pending.
