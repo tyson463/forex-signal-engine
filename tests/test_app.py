@@ -528,3 +528,39 @@ def test_m1_market_data_lease_is_not_blocked_by_queued_research(monkeypatch):
     assert "status='starting'" in query
     assert "status='running'" in query
     assert "status IN ('queued','starting')" not in query
+
+def test_startup_can_run_api_without_research_queue_worker(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    calls = []
+    monkeypatch.setenv("DATABASE_URL", "postgresql://example.invalid/db")
+    monkeypatch.setenv("RESEARCH_QUEUE_WORKER_ENABLED", "false")
+    monkeypatch.setattr(app_module, "_init_schema", lambda: calls.append("schema"))
+
+    class FakeConnection:
+        pass
+
+    @contextmanager
+    def fake_connect():
+        yield FakeConnection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    for name in (
+        "ensure_order_ledger",
+        "ensure_strategy_observation_schema",
+        "ensure_strategy_lifecycle_schema",
+        "ensure_satan_outcome_schema",
+        "ensure_rejection_event_schema",
+        "ensure_broker_deal_audit_schema",
+    ):
+        monkeypatch.setattr(app_module, name, lambda conn: None)
+    monkeypatch.setattr(
+        app_module, "_start_research_queue_worker",
+        lambda: calls.append("worker"),
+    )
+
+    app_module.initialize_database_schema()
+
+    assert calls == ["schema"]
+
