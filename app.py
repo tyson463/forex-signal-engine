@@ -4206,7 +4206,18 @@ def ctrader_execute_demo_candidate(
                     "mode": "DEMO", "status": "BLOCKED_UNRESOLVED_SYMBOL_INTENT",
                     "symbol": symbol, "orders_submitted": False, "reason": blocked_reason,
                 }
-        _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        try:
+            _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        except HTTPException as exc:
+            blocked_reason = str(exc.detail or "Risk preflight rejected the candidate.")[:240]
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol,
+                status="BLOCKED_RISK_PREFLIGHT", reason=blocked_reason,
+                reason_code="RISK_PREFLIGHT_BLOCKED", stage="risk_preflight",
+                identity=candidate.get("signal_key"),
+                details={"strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side"), "market_regime": candidate.get("market_regime")},
+            )
+            raise
         with _connect() as conn:
             token_row = conn.execute("""
                 SELECT access_token_enc, expires_at
@@ -4316,7 +4327,18 @@ def ctrader_execute_demo_candidate(
             "volume_reduced_for_margin": selected_volume < original_volume,
             "broker_expected_margin_verified": True,
         }
-        _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        try:
+            _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        except HTTPException as exc:
+            blocked_reason = str(exc.detail or "Risk preflight rejected the candidate.")[:240]
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol,
+                status="BLOCKED_RISK_PREFLIGHT", reason=blocked_reason,
+                reason_code="RISK_PREFLIGHT_BLOCKED", stage="risk_preflight",
+                identity=candidate.get("signal_key"),
+                details={"strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side"), "market_regime": candidate.get("market_regime")},
+            )
+            raise
         request = build_demo_market_order_request(
             account_id=account_id, symbol_id=int(candidate["symbol_id"]),
             side=candidate["side"], volume=selected_volume,
