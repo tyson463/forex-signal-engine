@@ -236,3 +236,33 @@ def test_delete_archive_objects_attempts_all_keys_even_when_one_delete_fails(mon
     assert ("forex-research", "good-key") not in client.objects
     assert ("forex-research", "bad-key") in client.objects
     assert delete_archive_objects(["bad-key", "good-key"], client=client) == ["bad-key"]
+
+
+def test_chunk_upload_reports_objects_when_cleanup_also_fails(monkeypatch):
+    monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
+
+    class FailingReadbackAndDelete(FakeS3):
+        def __init__(self):
+            super().__init__()
+            self.puts = 0
+        def put_object(self, **kwargs):
+            self.puts += 1
+            super().put_object(**kwargs)
+        def get_object(self, **kwargs):
+            if self.puts == 2:
+                raise RuntimeError("simulated read-back outage")
+            return super().get_object(**kwargs)
+        def delete_object(self, *, Bucket, Key):
+            raise RuntimeError("simulated delete outage")
+
+    client = FailingReadbackAndDelete()
+    with pytest.raises(RuntimeError, match="simulated read-back outage") as caught:
+        upload_sample_chunks(
+            "job-orphan-report", [_sample(i, i) for i in range(1, 5)],
+            client=client, chunk_size=2,
+        )
+
+    orphan_keys = caught.value.orphan_object_keys
+    assert len(orphan_keys) == 2
+    assert len(set(orphan_keys)) == 2
+    assert all(key.startswith("research-supervised-samples/job-orphan-report/") for key in orphan_keys)
