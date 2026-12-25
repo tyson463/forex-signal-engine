@@ -526,3 +526,15 @@ def test_m1_market_data_lease_is_not_blocked_by_queued_research(monkeypatch):
     assert "status='starting'" in query
     assert "status='running'" in query
     assert "status IN ('queued','starting')" not in query
+
+
+
+def test_research_tournament_api_accepts_the_twelve_page_scheduled_run():
+    import app as app_module
+
+    schema = app_module.app.openapi()
+    parameters = schema["paths"]["/research/tournament"]["post"]["parameters"]
+    pages = next(item for item in parameters if item["name"] == "pages")
+    assert pages["schema"]["minimum"] == 1
+    assert pages["schema"]["maximum"] == 12
+    assert pages["schema"]["default"] == 12
