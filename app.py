@@ -2558,12 +2558,12 @@ def register_research_session(
 ):
     """Register a scheduled trigger before runtime-switch or queue decisions."""
     _require_start_key(x_start_key)
-    session_id = (x_research_session_id or "").strip()
+    session_id = (x_research_session_id if isinstance(x_research_session_id, str) else "").strip()
     run_id = session_id.split(":", 1)[0] if session_id else ""
     if not session_id or len(session_id) > 160 or not run_id:
         raise HTTPException(status_code=400, detail="A valid scheduled session identifier is required.")
     try:
-        run_attempt = max(1, int(x_research_session_attempt or "1"))
+        run_attempt = max(1, int(x_research_session_attempt if isinstance(x_research_session_attempt, str) else "1"))
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid research session attempt.")
     with _connect() as conn:
@@ -2617,10 +2617,10 @@ def start_research_tournament(
         raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
     # Scheduled workflow run/attempt is the idempotency key. Manual starts
     # without these headers do not consume the daily session quota.
-    session_id = (x_research_session_id or "").strip()
+    session_id = (x_research_session_id if isinstance(x_research_session_id, str) else "").strip()
     run_id = session_id.split(":", 1)[0] if session_id else ""
     try:
-        run_attempt = max(1, int(x_research_session_attempt or "1"))
+        run_attempt = max(1, int(x_research_session_attempt if isinstance(x_research_session_attempt, str) else "1"))
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid research session attempt.")
     if session_id and (len(session_id) > 160 or not run_id):
@@ -2737,7 +2737,7 @@ def get_research_sessions_daily(
                 %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date
             )
             GROUP BY status
-        """, (session_date,)).fetchall()
+        """, (session_date if isinstance(session_date, date) else None,)).fetchall()
         details = conn.execute("""
             SELECT session_id, workflow_run_id, workflow_attempt, session_number,
                    scheduled_cron, job_id, status, requested_at, work_started_at,
@@ -2752,14 +2752,14 @@ def get_research_sessions_daily(
                 %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date
             )
             ORDER BY requested_at
-        """, (session_date,)).fetchall()
+        """, (session_date if isinstance(session_date, date) else None,)).fetchall()
     totals = {str(row[0]): {"sessions": int(row[1]), "work_seconds": float(row[2]),
                             "sessions_with_work": int(row[3])} for row in rows}
     # A queued/resume handoff counts only after measurable worker time accrued.
     # This prevents M1-blocked or monitor-only workflow starts consuming quota.
     work_sessions = sum(item["sessions_with_work"] for item in totals.values())
     return {
-        "session_date_eat": (session_date or (datetime.now(timezone.utc) + timedelta(hours=3)).date()).isoformat(),
+        "session_date_eat": ((session_date if isinstance(session_date, date) else None) or (datetime.now(timezone.utc) + timedelta(hours=3)).date()).isoformat(),
         "daily_quota": 10, "sessions_with_actual_work": work_sessions,
         "quota_remaining": max(0, 10 - work_sessions),
         "totals_by_status": totals,
