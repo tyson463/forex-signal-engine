@@ -31,6 +31,7 @@ jobs:
       ENABLE_CANDLE_DEMO_EXECUTION: "false"
       ENABLE_MTF_DEMO_FALLBACK: "false"
       CANDLE_ENGINE_PRIMARY: "false"
+      RESEARCH_QUEUE_WORKER_ENABLED: "true"
       PORT: "10000"
     steps:
       - name: Check out the checkpoint-recovery worker
