@@ -2,7 +2,7 @@ import pytest
 
 from shadow_strategy_switching import propose_shadow_switch
 from satan_outcome_store import SATAN_STRATEGIES, record_satan_outcome
-from rejection_events import REJECTION_STAGES, record_rejection_event
+from rejection_events import REJECTION_STAGES, record_rejection_event, rejection_event_summary
 from cost_complete_validation import net_trade_pips, validate_cost_complete_trades, m15_data_freshness
 
 
@@ -121,6 +121,20 @@ def test_rejection_event_rejects_invalid_submission_state():
         record_rejection_event(object(),event_key="invalid-submission",
           stage="BROKER",reason_code="TEST",source_component="unit-test",
           context={"orders_submitted":"maybe"})
+
+
+def test_rejection_summary_separates_submitted_and_not_submitted_events():
+    class Conn:
+        def execute(self,sql,args):
+            assert "orders_submitted" in sql
+            return self
+        def fetchall(self):
+            return [("BROKER","ORDER_NOT_SENT","FAILED","demo",False,3),
+                    ("BROKER","CLOSE_UNKNOWN","FAILED","demo",None,1),
+                    ("BROKER","CLOSE_FAILED","FAILED","demo",True,2)]
+    rows=rejection_event_summary(Conn())
+    assert [row["orders_submitted"] for row in rows]==[False,None,True]
+    assert [row["count"] for row in rows]==[3,1,2]
 
 
 def test_rejection_event_rejects_unknown_stage():
