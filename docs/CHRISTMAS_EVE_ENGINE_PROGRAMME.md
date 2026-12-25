@@ -93,6 +93,10 @@ Expose daily counts for strategy activations, switches in/out, time active, sign
 - Test regime-boundary noise, missing/stale data, conflicting specialists, rapid alternation and restart/recovery.
 - The layer is initially shadow/research-only. It cannot route orders until independently validated, reviewed and explicitly approved for DEMO rollout. No live authorization is implied.
 
+#### Initial shadow implementation status (PR #177)
+
+A standalone conditional assignment evaluator has been added in `conditional_strategy_orchestrator.py` with focused tests. It is deliberately disconnected from broker execution. It requires caller-supplied, independently validated exact-cell evidence and an explicitly walk-forward-verified configuration; it proposes or retains assignments only in shadow mode. It is not yet integrated with the specialist-validation pipeline, durable assignment state, switch-event persistence, or M1. No thresholds are considered production-calibrated until the walk-forward replay produces and records them. This component must pass CI, be adapted to the actual validation output, and be replayed against fixed-strategy and no-switch baselines before any DEMO routing is considered.
+
 ### 3. Fair and recoverable research orchestration
 
 - Maintain the daily target of 10 research sessions; do not silently reduce the quota.
