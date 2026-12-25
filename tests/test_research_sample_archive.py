@@ -129,3 +129,24 @@ def test_chunked_upload_preserves_streamed_global_offsets(monkeypatch):
         client=client, chunk_size=2, start_chunk_index=7, start_offset=14000)
     assert chunks[0]["chunk_index"] == 7
     assert chunks[0]["start_offset"] == 14000
+
+
+
+def test_chunked_page_rejects_manifest_gap_before_fetch(monkeypatch):
+    monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
+    client = FakeS3()
+    chunks = upload_sample_chunks("job-gap", [_sample(i, i) for i in range(4)],
+                                  client=client, chunk_size=2)
+    chunks[1]["start_offset"] = 3
+    with pytest.raises(RuntimeError, match="overlap, gap"):
+        load_sample_page(chunks, offset=0, limit=2, client=client)
+
+
+def test_chunked_page_rejects_overlapping_manifest_before_fetch(monkeypatch):
+    monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
+    client = FakeS3()
+    chunks = upload_sample_chunks("job-overlap", [_sample(i, i) for i in range(4)],
+                                  client=client, chunk_size=2)
+    chunks[1]["start_offset"] = 1
+    with pytest.raises(RuntimeError, match="overlap, gap"):
+        load_sample_page(chunks, offset=0, limit=2, client=client)
