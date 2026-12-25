@@ -46,25 +46,29 @@ def _s3_client(client=None):
         region_name=os.getenv("R2_REGION", "auto"))
 
 
-def _delete_object_quietly(s3, bucket: str, key: str) -> None:
-    """Best-effort cleanup for an object that has no committed manifest."""
+def _delete_object_quietly(s3, bucket: str, key: str) -> bool:
+    """Best-effort cleanup; return False when the object may remain orphaned."""
     try:
         s3.delete_object(Bucket=bucket, Key=key)
+        return True
     except Exception:
         # Cleanup failure must not hide the original archive failure.
-        pass
+        return False
 
 
-def delete_archive_objects(object_keys: Iterable[str], *, client=None) -> None:
-    """Best-effort removal of uploaded objects whose database transaction failed."""
+def delete_archive_objects(object_keys: Iterable[str], *, client=None) -> list[str]:
+    """Best-effort removal; return keys that may remain orphaned after failure."""
     if client is None and not archive_configured():
         raise RuntimeError("R2 archive is not configured.")
     bucket = os.getenv("R2_BUCKET_NAME", "").strip()
     if not bucket and client is None:
         raise RuntimeError("R2_BUCKET_NAME is required.")
     s3 = _s3_client(client)
+    failed = []
     for key in dict.fromkeys(str(key) for key in object_keys):
-        _delete_object_quietly(s3, bucket, key)
+        if not _delete_object_quietly(s3, bucket, key):
+            failed.append(key)
+    return failed
 
 
 def _normalise_sample(sample: dict[str, Any], index: int) -> dict[str, Any]:
