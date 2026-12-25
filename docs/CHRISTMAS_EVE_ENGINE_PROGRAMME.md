@@ -108,6 +108,20 @@ A standalone conditional assignment evaluator has been added in `conditional_str
 - Research pause/resume must be independent of M1.
 - Track run ID, strategy/version, pair, timeframe, dataset range, page/candle/tick counts, gaps, attempts, interruptions, heartbeat, lease state, completion state, and error details.
 
+### 3A. Ten-session accounting — required, not yet implemented
+
+The ten daily cron starts are a schedule, not proof that ten research work sessions occurred. Persist one idempotent record per scheduled workflow run with the East Africa local date, session number (1–10), GitHub workflow run ID/attempt, scheduled cron, linked research job, start/end times, actual worker work interval, elapsed work seconds, checkpoint/progress deltas, and terminal outcome.
+
+Distinguish these outcomes explicitly:
+- `WORK_COMPLETED`: the worker completed the intended session work slice or completed the research job;
+- `WORK_PAUSED_AT_BUDGET`: a real work slice ran and yielded at its safe one-hour budget;
+- `WORK_INTERRUPTED`: the worker was interrupted and did not complete its planned slice;
+- `MONITOR_ONLY`: the workflow found an already-running job and only observed it; this does not count as a completed work session;
+- `RESUME_QUEUED`: a paused job was queued for a new work slice; it counts only after the worker actually starts and records work;
+- `FAILED`: the session failed before completing useful work.
+
+Make retries idempotent by workflow run ID plus run attempt. Provide a daily EAT report with scheduled starts, actual work sessions started/completed, total active work time, interruptions, monitor-only handoffs, checkpoint deltas, and quota remaining. Do not count a workflow monitor, API 202 response, queued job, or repeated poll as a completed research session. The daily quota remains ten actual work sessions; never lower it to make a dashboard green.
+
 ### 4. Quote and market-data integrity
 
 Before using tick/spread data for strategy evaluation:
