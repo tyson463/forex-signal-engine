@@ -27,10 +27,10 @@ def ensure_satan_outcome_schema(conn):
             exit_price DOUBLE PRECISION,
             exit_profile TEXT NOT NULL,
             gross_pips DOUBLE PRECISION,
-            spread_cost_pips DOUBLE PRECISION NOT NULL,
-            commission_cost_pips DOUBLE PRECISION NOT NULL,
-            slippage_cost_pips DOUBLE PRECISION NOT NULL,
-            financing_cost_pips DOUBLE PRECISION NOT NULL,
+            spread_cost_pips DOUBLE PRECISION,
+            commission_cost_pips DOUBLE PRECISION,
+            slippage_cost_pips DOUBLE PRECISION,
+            financing_cost_pips DOUBLE PRECISION,
             net_pips DOUBLE PRECISION,
             entry_context JSONB NOT NULL DEFAULT '{}'::jsonb,
             outcome_status TEXT NOT NULL DEFAULT 'PENDING'
@@ -40,6 +40,10 @@ def ensure_satan_outcome_schema(conn):
             UNIQUE(account_id,strategy_name,strategy_version,symbol,timeframe,side,entry_timestamp,exit_profile)
         )
     """)
+    conn.execute("ALTER TABLE satan_family_outcomes ALTER COLUMN spread_cost_pips DROP NOT NULL")
+    conn.execute("ALTER TABLE satan_family_outcomes ALTER COLUMN commission_cost_pips DROP NOT NULL")
+    conn.execute("ALTER TABLE satan_family_outcomes ALTER COLUMN slippage_cost_pips DROP NOT NULL")
+    conn.execute("ALTER TABLE satan_family_outcomes ALTER COLUMN financing_cost_pips DROP NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS satan_family_outcomes_lookup_idx ON satan_family_outcomes(account_id,symbol,strategy_name,entry_timestamp DESC)")
 
 def record_satan_outcome(conn, *, account_id, strategy_name, strategy_version,
@@ -55,12 +59,13 @@ def record_satan_outcome(conn, *, account_id, strategy_name, strategy_version,
     if not isinstance(entry_context, dict):
         raise ValueError("entry_context must be a mapping")
     costs = [spread_cost_pips, commission_cost_pips, slippage_cost_pips, financing_cost_pips]
-    if any(isinstance(v,bool) or not isinstance(v,(int,float)) or v < 0 for v in costs):
-        raise ValueError("costs must be non-negative numbers")
+    if any(v is not None and (isinstance(v,bool) or not isinstance(v,(int,float)) or v < 0) for v in costs):
+        raise ValueError("known costs must be non-negative numbers")
     if gross_pips is not None and (isinstance(gross_pips,bool) or not isinstance(gross_pips,(int,float))):
         raise ValueError("gross_pips must be numeric")
-    resolved = gross_pips is not None and exit_timestamp is not None and exit_price is not None
-    net = float(gross_pips)-sum(float(v) for v in costs) if resolved else None
+    resolved = gross_pips is not None and exit_timestamp is not None
+    costs_complete = all(v is not None for v in costs)
+    net = float(gross_pips)-sum(float(v) for v in costs) if resolved and costs_complete else None
     cur = conn.execute("""
         INSERT INTO satan_family_outcomes (
           account_id,strategy_name,strategy_version,symbol,timeframe,side,regime,
@@ -77,7 +82,7 @@ def record_satan_outcome(conn, *, account_id, strategy_name, strategy_version,
         RETURNING id
     """, (int(account_id),strategy_name,strategy_version,str(symbol).upper(),timeframe,side,regime,
           int(entry_timestamp),float(entry_price),exit_timestamp,exit_price,exit_profile,gross_pips,
-          *[float(v) for v in costs],net,json.dumps(entry_context,sort_keys=True),
+          *[float(v) if v is not None else None for v in costs],net,json.dumps(entry_context,sort_keys=True),
           "RESOLVED" if resolved else "PENDING"))
     row = cur.fetchone()
     return int(row[0]) if row else None
