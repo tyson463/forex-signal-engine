@@ -154,13 +154,37 @@ def _build_independent_switching_replay(
             "orders_submitted": False, "live_trading_enabled": False,
         }
     report = replay_conditional_strategy_switching(events, config=config)
+    independent_clusters = len({
+        trade.get("independence_group") for trade in replay_trades
+        if isinstance(trade.get("independence_group"), str)
+        and trade.get("independence_group").strip()
+    })
+    paired_count = report["paired_opportunity_comparison"]["count"]
+    if independent_clusters < 30:
+        evidence_status = "INSUFFICIENT_INDEPENDENT_REPLAY_CLUSTERS"
+    elif paired_count < 30:
+        evidence_status = "INSUFFICIENT_PAIRED_OPPORTUNITIES"
+    elif report["switch_count"] < 5:
+        evidence_status = "INSUFFICIENT_SWITCH_EVENTS"
+    else:
+        evidence_status = "ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY"
     return {
         **report,
         "status": "REPLAY_COMPLETED",
+        "evidence_status": evidence_status,
+        "research_review_eligible": evidence_status == "ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY",
+        "promotion_eligible": False,
+        "live_trading_enabled": False,
         "validation_data_hash": validation_data_hash,
         "candidate_cell_count": len(candidates_by_cell),
         "validation_observation_count": len(validation_trades),
         "independent_holdout_observation_count": len(replay_trades),
+        "independent_replay_cluster_count": independent_clusters,
+        "minimum_evidence_requirements": {
+            "independent_replay_clusters": 30,
+            "paired_opportunities": 30,
+            "switch_events": 5,
+        },
         "policy_config": config,
         "holdout_partition": "chronologically_later_20_percent_after_separate_20_percent_specialist_validation",
         "cost_model": "per_trade_spread_only_proxy_commission_slippage_swap_excluded",
