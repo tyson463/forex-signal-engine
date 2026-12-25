@@ -1,6 +1,6 @@
 import pytest
 
-from conditional_strategy_orchestrator import evaluate_strategy_switch
+from conditional_strategy_orchestrator import evaluate_strategy_switch, normalize_validated_specialist
 
 
 CONFIG = {
@@ -127,3 +127,60 @@ def test_dwell_period_prevents_rapid_strategy_flipping():
         now=NOW, config=CONFIG)
     assert result["status"] == "HOLD_CANDIDATE"
     assert result["reason"] == "MINIMUM_DWELL_NOT_MET"
+
+
+
+def test_adapter_joins_only_matching_holdout_cell_and_accepts_infinite_profit_factor():
+    validation = candidate("specialist-a", 0.12, 0.25)
+    risk = {**validation, "profit_factor": "INF", "max_drawdown_r": 1.2}
+    adapted = normalize_validated_specialist(
+        validation, risk, validation_data_hash="holdout-sha256",
+        validated_at=NOW,
+    )
+    assert adapted["profit_factor"] == "INF"
+    assert adapted["max_drawdown_r"] == 1.2
+    risk["symbol"] = "GBPUSD"
+    with pytest.raises(ValueError):
+        normalize_validated_specialist(
+            validation, risk, validation_data_hash="holdout-sha256",
+            validated_at=NOW,
+        )
+
+
+def test_ineligible_incumbent_is_reported_as_switch_not_initial_assignment():
+    incumbent = candidate("old-strategy", 0.1, 0.2, status="RESEARCH_CANDIDATE")
+    challenger = candidate("new-strategy", 0.2, 0.3)
+    first = evaluate_strategy_switch(
+        context=CONTEXT, candidates=[challenger], current_assignment=incumbent,
+        now=NOW, config=CONFIG,
+    )
+    assert first["status"] == "HOLD_CANDIDATE"
+    second = evaluate_strategy_switch(
+        context=CONTEXT, candidates=[challenger], current_assignment=incumbent,
+        switch_state={"pending_challenger": ["new-strategy", "v1"],
+                      "consecutive_confirmations": 1},
+        now=NOW + 1, config=CONFIG,
+    )
+    assert second["status"] == "PROPOSE_SWITCH"
+    assert second["reason"] == "INCUMBENT_NOT_ELIGIBLE_FOR_CURRENT_CELL"
+
+
+def test_invalid_context_direction_and_uncertain_regime_are_rejected():
+    with pytest.raises(ValueError):
+        evaluate_strategy_switch(
+            context={**CONTEXT, "direction": "LONG"},
+            candidates=[], now=NOW, config=CONFIG,
+        )
+    result = evaluate_strategy_switch(
+        context={**CONTEXT, "regime": "UNCERTAIN"},
+        candidates=[candidate("a", 0.2, 0.3)], now=NOW, config=CONFIG,
+    )
+    assert result["reason"] == "REGIME_CLASSIFICATION_UNCERTAIN"
+
+
+def test_negative_switch_calibration_values_are_rejected():
+    with pytest.raises(ValueError):
+        evaluate_strategy_switch(
+            context=CONTEXT, candidates=[], now=NOW,
+            config={**CONFIG, "switch_margin_r": -0.1},
+        )
