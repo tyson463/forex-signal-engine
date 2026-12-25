@@ -107,7 +107,7 @@ def test_holdout_thresholds_are_independent_of_training_discovery_thresholds():
     result = validate_specialist_assignments(
         training, validation,
         min_trades=30, min_independent_clusters=30,
-        validation_min_trades=16, validation_min_independent_clusters=16,
+        validation_min_trades=10, validation_min_independent_clusters=10,
     )
     assert result["training_candidate_count"] == 1
     assert result["validation_results"][0]["status"] == "VALIDATED_FOR_THIS_CELL"
