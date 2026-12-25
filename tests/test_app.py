@@ -829,10 +829,18 @@ def _completed_specialist_job_row(validation_rows):
         {"result_schema_version": 1, "research_only": True,
          "execution_enabled": False, "orders_submitted": False,
          "code_revision": "test-revision",
-         "tournament": {"specialist_validation": {
-            "version": "specialist-validation-0.2",
-            "validation_results": validation_rows,
-        }}},
+         "tournament": {
+            "specialist_partition_counts": {
+                "training_observations": 100,
+                "specialist_validation_observations": 40,
+                "independent_switching_holdout_observations": 40,
+            },
+            "cost_model": {"type": "spread_proxy"},
+            "specialist_validation": {
+                "version": "specialist-validation-0.2",
+                "validation_results": validation_rows,
+            },
+         }},
         datetime(2026, 12, 25, tzinfo=timezone.utc),
     )
 
