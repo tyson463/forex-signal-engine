@@ -270,3 +270,16 @@ The latest implementation requires fresh CI validation before this component is 
 
 
 **Evidence-source limitation:** The protected shadow endpoint currently receives candidate evidence and walk-forward configuration from its authenticated caller. The selector applies its exact-cell, freshness, sample, drawdown, positive-edge and data-hash checks, but the endpoint does not yet independently hydrate those records from the canonical specialist-validation store. Before any M1 integration or execution adapter is considered, candidate identity, validation status, holdout hash, and risk metrics must be loaded or cryptographically bound to authoritative persisted validation records server-side. The current endpoint is diagnostic only and cannot authorize orders.
+
+
+## 15. Authoritative specialist evidence binding
+
+The shadow decision API no longer needs caller-supplied candidate rows. It now requires a completed research job ID and loads the persisted `result_json` from `research_tournament_jobs`. It verifies the completed, read-only result contract, extracts the exact-cell `specialist_validation.validation_results`, and constructs candidates only from rows whose holdout status is `VALIDATED_FOR_THIS_CELL`.
+
+The validation adapter additionally requires matching strategy/version and exact symbol × direction × regime × session × exit-profile identity, the same canonical evidence hash, and complete holdout risk metrics. The evidence hash covers the complete persisted result artifact and job ID; the calibration ID is derived server-side. Caller-supplied candidates, validation hashes and calibration IDs cannot override the stored research evidence. Unfinished jobs, failed/unverified cells and incomplete chronological risk metrics fail closed. Evidence source/job/hash and any candidate rejections are included in the decision audit.
+
+The holdout validator now persists trade-level profit factor and maximum drawdown calculated chronologically from one equally weighted outcome per independent overlapping-market cluster. If chronological exit timestamps are missing, the drawdown is explicitly unavailable and the API will not admit that candidate.
+
+Shadow decision events are protected by a database trigger that rejects UPDATE and DELETE. The mutable current assignment remains separate from the append-only event history.
+
+This is still an isolated shadow research path. It is not connected to M1 signal selection, position management or order execution. It does not promote strategies. The complete changes require a fresh full CI run; no production schema migration or deployment has been performed.
