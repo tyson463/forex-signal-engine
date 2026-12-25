@@ -120,6 +120,8 @@ def _build_independent_switching_replay(
     events = []
     for key, trades in sorted(grouped.items(), key=lambda item: (item[0][-1], item[0][0])):
         cell = key[:-1]
+        if cell not in candidates_by_cell:
+            continue
         timestamp = key[-1]
         context = dict(zip(cell_fields, cell))
         outcome_groups = {}
