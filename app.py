@@ -2643,6 +2643,11 @@ def record_conditional_strategy_shadow_decision(
         raise HTTPException(status_code=404, detail="Research job was not found.")
     if job_row[0] != "completed" or not isinstance(job_row[1], dict):
         raise HTTPException(status_code=409, detail="Only completed research jobs can supply specialist evidence.")
+    if (job_row[1].get("result_schema_version") != 1
+            or job_row[1].get("research_only") is not True
+            or job_row[1].get("execution_enabled") is not False
+            or job_row[1].get("orders_submitted") is not False):
+        raise HTTPException(status_code=409, detail="Research job result does not satisfy the read-only research contract.")
     tournament_report = job_row[1].get("tournament")
     specialist_report = tournament_report.get("specialist_validation") if isinstance(tournament_report, dict) else None
     validation_rows = specialist_report.get("validation_results") if isinstance(specialist_report, dict) else None
@@ -2650,7 +2655,7 @@ def record_conditional_strategy_shadow_decision(
         raise HTTPException(status_code=409, detail="Completed job has no persisted specialist validation report.")
     canonical_evidence = {
         "research_job_id": research_job_id.strip(),
-        "specialist_validation": specialist_report,
+        "completed_result": job_row[1],
     }
     validation_data_hash = hashlib.sha256(
         json.dumps(canonical_evidence, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -2700,6 +2705,7 @@ def record_conditional_strategy_shadow_decision(
         "research_job_id": research_job_id.strip(),
         "validation_data_hash": validation_data_hash,
         "validated_at": validated_at,
+        "code_revision": job_row[1].get("code_revision"),
         "candidate_count": len(candidates),
         "rejected_candidate_count": len(evidence_rejections),
     }
