@@ -164,6 +164,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
     The caller must persist the intent as SENT before invoking this function.
     This function never uses the LIVE endpoint and never changes the live flag.
     """
+    execution_quote_evidence = None
     try:
         _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
         if intent_state != "SENT":
@@ -345,6 +346,25 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
             for stamp in (bid_timestamp, ask_timestamp)
         ):
             raise DemoExecutionError("Executable bid/ask expired before order submission.")
+        execution_quote_evidence = {
+            "symbol": str(candidate["symbol"]).upper(),
+            "symbol_id": int(candidate["symbol_id"]),
+            "side": candidate["side"],
+            "bid": bid,
+            "ask": ask,
+            "bid_timestamp_ms": int(bid_timestamp),
+            "ask_timestamp_ms": int(ask_timestamp),
+            "quote_observed_at_utc": datetime.fromtimestamp(quote_now, timezone.utc).isoformat(),
+            "order_send_preflight_at_utc": datetime.fromtimestamp(send_time, timezone.utc).isoformat(),
+            "bid_age_seconds_at_send": max(0.0, send_time - bid_timestamp / 1000.0),
+            "ask_age_seconds_at_send": max(0.0, send_time - ask_timestamp / 1000.0),
+            "spread_pips": spread_pips,
+            "pip_size": pip_size,
+            "reference_executable_price": current_entry,
+            "signal_entry_price": float(candidate["entry_price"]),
+            "reference_price_basis": "ASK_FOR_BUY_BID_FOR_SELL",
+            "slippage_status": "AWAITING_BROKER_FILL_PRICE",
+        }
         fresh_total_exposure = int(fresh_account.get("open_positions_count", 999)) + int(fresh_account.get("pending_orders_count", 999))
         if fresh_total_exposure >= DEFAULT_RISK_LIMITS.max_open_positions:
             raise DemoExecutionError("Maximum open positions or pending orders reached before execution.")
@@ -391,6 +411,8 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                 client.stopService()
             except Exception:
                 pass
+            if isinstance(value, dict) and execution_quote_evidence is not None:
+                value = {**value, "execution_quote_evidence": execution_quote_evidence}
             result.set_result(value)
 
         def fail_transport(_failure):
