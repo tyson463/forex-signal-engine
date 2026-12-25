@@ -10,7 +10,7 @@ on:
       - "research/**"
       - "fix/**"
   pull_request:
-    branches: [main]
+    branches: [main, "research/**"]
 
 permissions:
   contents: read
