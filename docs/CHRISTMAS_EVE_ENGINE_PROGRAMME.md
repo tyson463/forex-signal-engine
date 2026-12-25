@@ -260,3 +260,8 @@ The draft branch now adds an additive `research_tournament_sessions` ledger keye
 The protected `GET /research/sessions/daily` report exposes the ten-session quota and per-session records. Only sessions with measured worker seconds count toward the quota; monitor-only starts and queued handoffs with no worker time do not. Worker finalization accumulates actual elapsed time, and stale-worker recovery closes orphaned intervals before a resumable session is claimed again. Tests cover monitor-only classification, quota counting and interruption recovery.
 
 This is still draft code. It has not been deployed, migrated in production, or verified against a live scheduled workflow. CI must pass before the session-accounting implementation can be considered validated. The existing 10 daily cron schedule and 05:00–19:00 EAT window are unchanged.
+
+
+### Durable shadow assignment audit
+
+The exact-cell strategy-switch controller now has a draft persistence path. It stores the current shadow assignment and pending challenger/confirmation state for each symbol × direction × regime × session × exit-profile cell, appends every evaluation to a switch-event history, and exposes a protected read-only query for the assignment and recent events. This state is diagnostic only: it does not route M1 signals, authorize orders, change position management, or connect to broker execution. It remains subject to independent walk-forward replay and CI validation.
