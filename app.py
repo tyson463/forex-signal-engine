@@ -4476,6 +4476,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 (expected_keeper_id is None and len(fresh_by_id) != 1)
                 or (expected_keeper_id is not None and (
                     fresh_keeper is None or len(fresh_by_id) != 2
+                    or not _position_has_verified_protection(fresh_keeper)
                     or fresh_keeper.get("stop_loss") != keeper["stop_loss"]
                     or fresh_keeper.get("take_profit") != keeper["take_profit"]
                 ))
