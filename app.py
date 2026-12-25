@@ -4044,13 +4044,14 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
                 )
                 close_status = str(exit_result.get("status", "UNKNOWN")).upper()
-                journal_profit_event(fresh_target,
-                    "PROFIT_CLOSE_" + close_status[:60],
-                    exit_result.get("reason") or exit_result.get("message") or "Profit-manager close returned " + close_status,
-                    status="FAILED" if close_status not in {"FILLED", "CLOSED", "SUCCESS"} else "REJECTED",
-                    context={"broker_status": close_status,
-                             "orders_submitted": exit_result.get("orders_submitted"),
-                             "retry_allowed": False})
+                if close_status not in {"FILLED", "CLOSED", "SUCCESS"}:
+                    journal_profit_event(fresh_target,
+                        "PROFIT_CLOSE_" + close_status[:60],
+                        exit_result.get("reason") or exit_result.get("message") or "Profit-manager close returned " + close_status,
+                        status="FAILED",
+                        context={"broker_status": close_status,
+                                 "orders_submitted": exit_result.get("orders_submitted"),
+                                 "retry_allowed": False})
                 with _connect() as conn:
                     conn.execute("""
                         UPDATE profit_exit_intents
