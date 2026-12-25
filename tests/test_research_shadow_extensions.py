@@ -133,8 +133,7 @@ def test_rejection_summary_separates_submitted_and_not_submitted_events():
                     ("BROKER","CLOSE_UNKNOWN","FAILED","demo",None,1),
                     ("BROKER","CLOSE_FAILED","FAILED","demo",True,2)]
     rows=rejection_event_summary(Conn())
-    assert [row["orders_submitted"] for row in rows]==[False,None,True]
-    assert [row["count"] for row in rows]==[3,1,2]
+    assert {row["orders_submitted"]:row["count"] for row in rows}=={False:3,None:1,True:2}
 
 
 def test_rejection_event_rejects_unknown_stage():
