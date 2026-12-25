@@ -265,3 +265,10 @@ This is still draft code. It has not been deployed, migrated in production, or v
 ### Durable shadow assignment audit
 
 The exact-cell strategy-switch controller now has a draft persistence path. It stores the current shadow assignment and pending challenger/confirmation state for each symbol × direction × regime × session × exit-profile cell, appends every evaluation to a switch-event history, and exposes a protected read-only query for the assignment and recent events. This state is diagnostic only: it does not route M1 signals, authorize orders, change position management, or connect to broker execution. It remains subject to independent walk-forward replay and CI validation.
+
+
+### Authoritative specialist-evidence source
+
+Shadow strategy evaluation must use a completed, read-only research tournament job as its evidence source. The API loads the persisted specialist holdout report server-side; caller-supplied candidate rows and validation hashes are not trusted. Candidate identity is exact to strategy version, pair, BUY/SELL, regime, session and exit profile. Holdout profit factor and chronological drawdown must be present and are joined to the same complete result-artifact hash. Missing timestamps, incomplete risk metrics, unverified cells or unfinished jobs cannot qualify. The current assignment and pending switching state are persisted separately from append-only decision events.
+
+This remains a shadow-only research mechanism. It does not route M1 signals or place/manage trades. Independent chronological switching replay and evidence sufficiency remain required before any integration or promotion.
