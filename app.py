@@ -2606,7 +2606,7 @@ def start_research_tournament(
     x_start_key: str | None = Header(default=None),
     x_research_session_id: str | None = Header(default=None),
     x_research_session_attempt: str | None = Header(default=None),
-    schedule_cron: str | None = Header(default=None),
+    x_research_schedule_cron: str | None = Header(default=None),
 ):
     """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
     _require_start_key(x_start_key)
@@ -2619,6 +2619,7 @@ def start_research_tournament(
     # without these headers do not consume the daily session quota.
     session_id = (x_research_session_id if isinstance(x_research_session_id, str) else "").strip()
     run_id = session_id.split(":", 1)[0] if session_id else ""
+    schedule_cron = x_research_schedule_cron if isinstance(x_research_schedule_cron, str) else None
     schedule_cron = schedule_cron if isinstance(schedule_cron, str) else None
     try:
         run_attempt = max(1, int(x_research_session_attempt if isinstance(x_research_session_attempt, str) else "1"))
