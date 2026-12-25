@@ -267,7 +267,8 @@ def record_preintent_decision_event(
         symbol, status, reason_code, rejection_stage, dedupe_key,
     )):
         raise OrderLedgerError("Pre-intent event identity and reason fields are required.")
-    ensure_order_ledger(conn)
+    # Schema is provisioned once by application startup; do not run DDL on
+    # every rejected market scan.
     payload = dict(details or {})
     payload.update({
         "symbol": symbol.upper(), "status": status,
