@@ -3833,6 +3833,24 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
         account_id = int(demos[0]["ctidTraderAccountId"])
         select_demo_account(authorised["accounts"], account_id)
 
+        def journal_profit_event(position, reason_code, detail, *, status="BLOCKED", context=None):
+            try:
+                with _connect() as event_conn:
+                    record_rejection_event(
+                        event_conn,
+                        event_key=f"profit-manager:{account_id}:{int(position.get('position_id', 0))}:{reason_code}:{uuid4().hex}",
+                        stage="RISK" if status == "BLOCKED" else "BROKER",
+                        reason_code=reason_code,
+                        source_component="demo_profit_manager",
+                        event_status=status, account_id=account_id,
+                        symbol=position.get("symbol") or "UNKNOWN",
+                        correlation_id=str(position.get("position_id") or ""),
+                        reason_detail=str(detail)[:1000],
+                        context=context or {"orders_submitted": False},
+                    )
+            except Exception:
+                logger.exception("Could not persist profit-manager event reason=%s", reason_code)
+
         # Profit manager runs before scanning for new entries. It can protect
         # an individually profitable position on a confirmed negative PnL trend,
         # or rotate the weaker position once combined profit reaches $7+.
@@ -3921,6 +3939,10 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             if (not target or (decision.get("keep_position_id") is not None and not keeper)
                     or not target.get("volume_protocol_units")
                     or (keeper is not None and (keeper.get("stop_loss") is None or keeper.get("take_profit") is None))):
+                journal_profit_event(target or {"position_id": decision.get("position_id"), "symbol": "UNKNOWN"},
+                    "PROFIT_EXIT_HELD_PROTECTION_UNVERIFIED",
+                    "Target volume or retained-position stop/target protection could not be verified.",
+                    context={"decision": decision, "orders_submitted": False})
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_HELD", "account_id": account_id,
                     "reason": "position_volume_or_retained_protection_unverified",
@@ -3958,6 +3980,11 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     or profit_gate_failed or len(fresh_by_id) not in (1, 2)
                     or not fresh_target or keeper_state_invalid
                     or int(fresh_target.get("volume_protocol_units", 0)) != int(target["volume_protocol_units"])):
+                journal_profit_event(fresh_target or target,
+                    "PROFIT_EXIT_HELD_FRESH_RECHECK",
+                    "Fresh broker snapshot changed or left the verified profit zone.",
+                    context={"decision": decision, "fresh_combined_pnl": combined,
+                             "fresh_target_pnl": fresh_target_pnl, "orders_submitted": False})
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_HELD", "account_id": account_id,
                     "reason": "fresh_broker_recheck_changed_or_left_profit_zone",
@@ -3987,6 +4014,9 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 """, (account_id, int(fresh_target["position_id"]),
                       int(fresh_keeper["position_id"]) if fresh_keeper else None)).fetchone()
             if not reserved:
+                journal_profit_event(fresh_target, "PROFIT_EXIT_ALREADY_ATTEMPTED",
+                    "Durable one-shot close intent already exists; automatic resend is prohibited.",
+                    context={"orders_submitted": None, "retry_allowed": False})
                 # The durable one-shot close intent prevents a duplicate close,
                 # but it must not starve independent entry opportunities.
                 logger.info(
@@ -4013,6 +4043,14 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
                     expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
                 )
+                close_status = str(exit_result.get("status", "UNKNOWN")).upper()
+                journal_profit_event(fresh_target,
+                    "PROFIT_CLOSE_" + close_status[:60],
+                    exit_result.get("reason") or exit_result.get("message") or "Profit-manager close returned " + close_status,
+                    status="FAILED" if close_status not in {"FILLED", "CLOSED", "SUCCESS"} else "REJECTED",
+                    context={"broker_status": close_status,
+                             "orders_submitted": exit_result.get("orders_submitted"),
+                             "retry_allowed": False})
                 with _connect() as conn:
                     conn.execute("""
                         UPDATE profit_exit_intents
