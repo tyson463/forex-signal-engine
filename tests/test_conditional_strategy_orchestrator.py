@@ -266,6 +266,7 @@ def test_replay_keeps_regime_assignments_and_pending_switches_separate():
         (1, NOW, CONTEXT, trend),
         (2, NOW + 1, {**CONTEXT, "regime": "RANGE"}, range_candidate),
         (3, NOW + 2, CONTEXT, trend),
+        (4, NOW + 3, {**CONTEXT, "regime": "RANGE"}, range_candidate),
     ):
         outcomes = [{
             "strategy": selected["strategy"], "strategy_version": "v1",
