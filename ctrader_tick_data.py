@@ -294,7 +294,6 @@ def summarize_spread_distribution(paired_ticks):
     buckets = {}
     values = []
     zero_spread_count = 0
-    implausible_spread_count = 0
     for row in paired_ticks:
         timestamp = row.get("timestamp_ms")
         spread = row.get("spread_pips")
@@ -306,7 +305,6 @@ def summarize_spread_distribution(paired_ticks):
             zero_spread_count += 1
             continue
         if float(spread) > MAX_HISTORICAL_SPREAD_PIPS:
-            implausible_spread_count += 1
             continue
         hour = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).hour
         values.append(float(spread))
@@ -333,5 +331,4 @@ def summarize_spread_distribution(paired_ticks):
         "clock": "UTC",
         "method": "nearest_rank_empirical_positive_spreads",
         "zero_spread_count": zero_spread_count,
-        "implausible_spread_count": implausible_spread_count,
     }
