@@ -279,3 +279,12 @@ This remains a shadow-only research mechanism. It does not route M1 signals or p
 Do not collapse a context cell to one winning specialist during discovery. Retain every evidence-qualified strategy/version in the research lab for that exact cell so the conditional orchestration layer can compare challengers. The orchestrator alone determines assignment and switching under the context-specific regime, session, direction and exit profile.
 
 The evaluation sequence is three-way and chronological within each contiguous market-data segment: 60% training, 20% untouched specialist validation, then a later 20% independent switching-policy replay holdout. Purge shared overlapping-market clusters across all three partitions and exclude trades whose outcome horizon crosses a split. Only specialists validated on the middle partition may be considered by the final replay. Compare conditional switching with fixed-specialist and first-assignment/no-switch baselines; preserve missing outcomes as missing. Keep replay research-only until it has sufficient independent, cost-complete evidence.
+
+
+### Broker-side position protection and daily loss stop
+
+Every engine-owned open position must retain a broker-confirmed stop-loss. If a fresh account snapshot shows one position without a valid stop-loss, the manager must close that position rather than wait for a profit target or momentum exit; a second position may remain only when its stop-loss and take-profit are both verified. If multiple engine-owned positions lack stop-loss protection, block new entries and surface an intervention-required state rather than silently rotate or add exposure. A close must be rechecked against a fresh broker snapshot, reserved as a durable one-shot intent, and reconciled; ambiguous outcomes are never automatically resent.
+
+The daily loss cap remains 1.50% of the Nairobi calendar-day starting balance. The risk calculation must use broker-reconciled realized PnL, current unrealized PnL and supported cashflows, and must fail closed if history or balance reconciliation is incomplete. Reaching the cap blocks new entries for the rest of that Nairobi day; the day window resets at Nairobi midnight. The daily-loss gate does not silently change position size or trade frequency and does not replace broker-side stop-loss protection for positions already open.
+
+This remains DEMO-only. No production deployment, database migration, strategy promotion or LIVE trading authorization is implied by this programme.
