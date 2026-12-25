@@ -104,7 +104,8 @@ def persist_broker_deals(conn, *, account_id: int, deals) -> dict:
             json.dumps(raw, sort_keys=True, separators=(",", ":")),
         ))
     if rows:
-        conn.executemany("""
+        with conn.cursor() as cursor:
+            cursor.executemany("""
             INSERT INTO ctrader_broker_deal_audit (
                 account_id,deal_id,position_id,order_id,symbol_id,execution_timestamp,
                 deal_status,trade_side,volume,filled_volume,execution_price,money_digits,
@@ -128,7 +129,7 @@ def persist_broker_deals(conn, *, account_id: int, deals) -> dict:
                 pnl_conversion_fee_minor_units=EXCLUDED.pnl_conversion_fee_minor_units,
                 close_money_digits=EXCLUDED.close_money_digits,
                 raw_json=EXCLUDED.raw_json, imported_at=NOW()
-        """, rows)
+            """, rows)
     return {"received": len(rows), "unique_deal_ids": len(seen), "idempotent": True}
 
 
