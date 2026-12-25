@@ -75,6 +75,20 @@ Across the 54 currently recorded CLOSED intents:
 
 This is a historical ledger-wide sample, not a current-day performance figure or a validated estimate of future results.
 
+Gross/net reconciliation from those same 54 broker-confirmed closes:
+- gross winning P&L: 21.50 account currency;
+- gross losing P&L: 89.67 account currency;
+- commission: 0.00; swap: +0.02; conversion fee: 0.00;
+- broker net realized P&L: -68.15 account currency.
+
+By strategy version, the ledger sample is also negative overall:
+- `single-candle-impulse-0.1`: 25 closes, 6 wins, 18 losses, 1 breakeven, net -30.47;
+- `single-candle-direction-consensus-0.2`: 23 closes, 4 wins, 18 losses, 1 breakeven, net -37.00;
+- 6 closes have unknown strategy attribution, net -0.68.
+
+A few pair/direction cells are slightly positive but have only one or two closes; that is not enough independent evidence for promotion. Do not remove strategies or promote based on this ledger sample. Continue cell-level research and independent validation.
+
+
 The order-intent JSON contains some strategy version, pair, side, P&L, and rejection/abort details. It is not yet a normalized, complete strategy-performance ledger:
 - 20 ABORTED intents include 10 with no `reason` value;
 - 3 ABORTED intents record the error `cannot access local variable 'from_ms' where it is not associated with a value`;
