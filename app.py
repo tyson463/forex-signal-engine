@@ -2606,7 +2606,7 @@ def start_research_tournament(
     x_start_key: str | None = Header(default=None),
     x_research_session_id: str | None = Header(default=None),
     x_research_session_attempt: str | None = Header(default=None),
-    x_research_schedule_cron: str | None = Header(default=None),
+    schedule_cron: str | None = Header(default=None),
 ):
     """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
     _require_start_key(x_start_key)
@@ -2619,6 +2619,7 @@ def start_research_tournament(
     # without these headers do not consume the daily session quota.
     session_id = (x_research_session_id if isinstance(x_research_session_id, str) else "").strip()
     run_id = session_id.split(":", 1)[0] if session_id else ""
+    schedule_cron = schedule_cron if isinstance(schedule_cron, str) else None
     try:
         run_attempt = max(1, int(x_research_session_attempt if isinstance(x_research_session_attempt, str) else "1"))
     except ValueError:
@@ -2662,8 +2663,8 @@ def start_research_tournament(
                     ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
                     SET job_id=EXCLUDED.job_id,
                         status=EXCLUDED.status
-                """, (session_id, run_id, run_attempt, x_research_schedule_cron,
-                      active_job_id, active_status, x_research_schedule_cron))
+                """, (session_id, run_id, run_attempt, schedule_cron,
+                      active_job_id, active_status, schedule_cron))
             if active_status == "paused":
                 conn.execute("""
                     UPDATE research_tournament_jobs
@@ -2705,8 +2706,8 @@ def start_research_tournament(
                 )
                 ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
                 SET job_id=EXCLUDED.job_id, status=EXCLUDED.status
-            """, (session_id, run_id, run_attempt, x_research_schedule_cron,
-                  job_id, x_research_schedule_cron))
+            """, (session_id, run_id, run_attempt, schedule_cron,
+                  job_id, schedule_cron))
     logger.info("RESEARCH_QUEUE stage=job_queued job_id=%s timeframe=%s pages=%s", job_id, timeframe, pages)
     return {
         "job_id": job_id, "status": "queued", "timeframe": timeframe,
