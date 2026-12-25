@@ -63,6 +63,7 @@ from research_pipeline import run_research_tournament
 from research_spread_costs import collect_empirical_spread_costs
 from satan_outcome_store import ensure_satan_outcome_schema, record_satan_outcome
 from rejection_events import ensure_rejection_event_schema, record_rejection_event
+from cost_complete_validation import m15_data_freshness
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -1891,6 +1892,8 @@ def _claim_next_research_job():
             WITH next_job AS (
                 SELECT job.job_id FROM research_tournament_jobs AS job
                 WHERE job.status='queued'
+                  AND (job.error_code IS DISTINCT FROM 'm15_market_data_not_fresh'
+                       OR job.updated_at < NOW() - INTERVAL '15 minutes')
                   AND EXISTS (SELECT 1 FROM research_runtime_control AS control
                               WHERE control.id=1 AND control.enabled=TRUE)
                   -- One research tournament at a time across all app instances.
@@ -2194,6 +2197,39 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         if len(demo_accounts) != 1:
             raise RuntimeError("exactly_one_classified_demo_account_required")
         account_id = int(demo_accounts[0]["ctidTraderAccountId"])
+        if timeframe == "M15":
+            # A small live-edge probe prevents a queued M15 research run from
+            # consuming historical pages while the broker feed is stale/closed.
+            freshness_probe = fetch_demo_historical_candles(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                symbol="EURUSD", period="M15", count=200, timeout=25,
+                authorized_accounts=accounts,
+            )
+            freshness = m15_data_freshness(
+                freshness_probe.get("candles", []),
+                now_timestamp=int(datetime.now(timezone.utc).timestamp()),
+            )
+            if (freshness_probe.get("mode") != "DEMO"
+                    or freshness_probe.get("read_only") is not True
+                    or freshness_probe.get("orders_submitted") is not False
+                    or not freshness.get("fresh")):
+                reason = freshness.get("reason", "UNVERIFIED_M15_PROBE")
+                try:
+                    with _connect() as event_conn:
+                        record_rejection_event(
+                            event_conn, event_key=f"m15-freshness:{job_id}:{uuid4().hex}",
+                            stage="MARKET_DATA", reason_code=f"M15_{reason}",
+                            source_component="research_tournament_job",
+                            event_status="BLOCKED", correlation_id=job_id,
+                            symbol="EURUSD",
+                            reason_detail="M15 research deferred until the broker provides fresh completed candles.",
+                            context={"freshness": freshness, "orders_submitted": False,
+                                     "probe_candle_count": freshness_probe.get("returned_count", 0)},
+                        )
+                except Exception:
+                    logger.exception("Could not persist M15 freshness deferral; job_id=%s", job_id)
+                raise ResearchPaused("m15_market_data_not_fresh")
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "before_historical_collection")
         progress("historical_candle_collection_start")
@@ -2375,12 +2411,16 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                     SET status=CASE WHEN %s THEN 'paused' ELSE 'queued' END,
                         attempts=GREATEST(attempts-1, 0),
                         market_data_released_at=NULL, error_code=%s,
+                        history_checkpoint_json=CASE WHEN %s THEN '{}'::jsonb ELSE history_checkpoint_json END,
+                        spread_checkpoint_json=CASE WHEN %s THEN '{}'::jsonb ELSE spread_checkpoint_json END,
                         progress_stage=CASE WHEN %s THEN 'budget_paused' ELSE 'paused' END,
                         heartbeat_at=NULL, updated_at=NOW()
                     WHERE job_id=%s AND status IN ('starting','running')
                 """, (
                     str(exc) == "research_run_budget_reached",
-                    str(exc)[:80],
+                    "m15_market_data_not_fresh" if str(exc) == "m15_market_data_not_fresh" else str(exc)[:80],
+                    str(exc) == "m15_market_data_not_fresh",
+                    str(exc) == "m15_market_data_not_fresh",
                     str(exc) == "research_run_budget_reached",
                     job_id,
                 ))
