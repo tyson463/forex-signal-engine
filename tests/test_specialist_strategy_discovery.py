@@ -12,6 +12,8 @@ def sample(strategy, symbol, direction, regime, session, exit_profile,
         "strategy": strategy, "strategy_version": "v1", "symbol": symbol, "direction": direction,
         "regime": regime, "session": session, "exit_profile": exit_profile,
         "net_r": value, "independence_group": group,
+        "exit_timestamp": 1_700_000_000 + int(group.rsplit("-", 1)[-1]) * 60
+            if group.rsplit("-", 1)[-1].isdigit() else 1_700_000_000,
     }
 
 
@@ -138,3 +140,46 @@ def test_candidate_without_holdout_data_is_unverified_not_selected():
     assert result["unseen_candidate_cells"] == 1
     assert len(result["unverified_candidate_cells"]) == 1
     assert result["validated_specialist_cells"] == []
+
+
+def test_holdout_validation_persists_trade_profit_factor_and_chronological_drawdown():
+    training = [
+        sample("trend", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+               0.8, f"train-{i}") for i in range(40)
+    ]
+    validation = [
+        sample("trend", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL", value, f"hold-{i}")
+        for i, value in enumerate([1.0, -0.5, -0.5, 1.0, 1.0, 1.0, 1.0, 1.0])
+    ]
+    result = validate_specialist_assignments(
+        training, validation, min_trades=30, min_independent_clusters=30,
+        validation_min_trades=8, validation_min_independent_clusters=8,
+    )
+    row = result["validation_results"][0]
+    assert row["status"] == "VALIDATED_FOR_THIS_CELL"
+    assert row["profit_factor"] == 5.5
+    assert row["max_drawdown_r"] == 1.0
+    assert row["risk_metrics_status"] == "COMPLETE"
+
+
+def test_holdout_risk_metrics_fail_closed_without_exit_timestamps():
+    training = [
+        sample("trend", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+               0.8, f"train-{i}") for i in range(40)
+    ]
+    validation = [
+        {key: value for key, value in sample(
+            "trend", "EURUSD", "BUY", "TREND", "LONDON", "TRAIL",
+            0.8, f"hold-{i}"
+        ).items() if key != "exit_timestamp"}
+        for i in range(8)
+    ]
+    result = validate_specialist_assignments(
+        training, validation, min_trades=30, min_independent_clusters=30,
+        validation_min_trades=8, validation_min_independent_clusters=8,
+    )
+    row = result["validation_results"][0]
+    assert row["status"] == "VALIDATED_FOR_THIS_CELL"
+    assert row["profit_factor"] == "INF"
+    assert row["max_drawdown_r"] is None
+    assert row["risk_metrics_status"] == "MISSING_CHRONOLOGICAL_EXIT_TIMESTAMPS"
