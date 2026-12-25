@@ -42,6 +42,7 @@ from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
     transition_order_intent, order_fingerprint, count_unresolved_order_intents,
     has_unresolved_order_intent_for_symbol, merge_order_intent_reconciliation,
+    record_preintent_decision_event,
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_expected_margin import candidate_margin_volumes, select_margin_compatible_volume, fetch_demo_expected_margin
@@ -4122,6 +4123,21 @@ def ctrader_demo_gold_analysis(
         raise HTTPException(status_code=503, detail="XAUUSD DEMO analysis could not verify complete market data.") from exc
 
 
+def _record_preintent_block(*, account_id, symbol, status, reason, reason_code, stage, identity, details=None):
+    """Write one idempotent, append-only event for a blocked pre-intent decision."""
+    key_material = json.dumps(
+        [account_id, symbol.upper(), status, reason_code, stage, identity],
+        sort_keys=True, separators=(",", ":"), default=str,
+    )
+    dedupe_key = hashlib.sha256(key_material.encode("utf-8")).hexdigest()
+    with _connect() as conn:
+        return record_preintent_decision_event(
+            conn, account_id=account_id, symbol=symbol, status=status,
+            reason=reason, reason_code=reason_code, rejection_stage=stage,
+            dedupe_key=dedupe_key, details=details,
+        )
+
+
 @app.post("/ctrader/execute-candidate")
 def ctrader_execute_demo_candidate(
     account_id: int = Query(..., gt=0),
@@ -4160,9 +4176,18 @@ def ctrader_execute_demo_candidate(
             ) or candidate.get("reason")
             if not candidate_reason and isinstance(candidate.get("reasons"), list):
                 candidate_reason = "; ".join(str(item) for item in candidate["reasons"][:4])
+            blocked_status = "WAIT_M15_STALE" if evaluated.get("status") == "WAIT_M15_STALE" else "NO_TRADE"
+            blocked_reason = str(candidate_reason or "MTF candidate checks did not produce an eligible setup.")[:240]
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, status=blocked_status,
+                reason=blocked_reason, reason_code="CANDIDATE_NOT_ELIGIBLE",
+                stage="candidate_evaluation",
+                identity=evaluated.get("data_quality") or evaluated.get("last_timestamp") or evaluated.get("status"),
+                details={"classification": candidate.get("classification"), "signal": candidate.get("signal")},
+            )
             return {
-                "mode": "DEMO", "status": ("WAIT_M15_STALE" if evaluated.get("status") == "WAIT_M15_STALE" else "NO_TRADE"), "symbol": symbol,
-                "reason": str(candidate_reason or "MTF candidate checks did not produce an eligible setup.")[:240],
+                "mode": "DEMO", "status": blocked_status, "symbol": symbol,
+                "reason": blocked_reason,
                 "orders_submitted": False, "candidate": candidate,
             }
         account_state = evaluated["verified_account"]
@@ -4170,10 +4195,16 @@ def ctrader_execute_demo_candidate(
             if has_unresolved_order_intent_for_symbol(
                 conn, account_id=account_id, symbol=symbol,
             ):
+                blocked_reason = "A prior submission for this symbol still requires broker reconciliation."
+                _record_preintent_block(
+                    account_id=account_id, symbol=symbol,
+                    status="BLOCKED_UNRESOLVED_SYMBOL_INTENT", reason=blocked_reason,
+                    reason_code="UNRESOLVED_SYMBOL_INTENT", stage="intent_reconciliation",
+                    identity=candidate.get("signal_key"),
+                )
                 return {
                     "mode": "DEMO", "status": "BLOCKED_UNRESOLVED_SYMBOL_INTENT",
-                    "symbol": symbol, "orders_submitted": False,
-                    "reason": "A prior submission for this symbol still requires broker reconciliation.",
+                    "symbol": symbol, "orders_submitted": False, "reason": blocked_reason,
                 }
         _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
         with _connect() as conn:
@@ -4199,20 +4230,30 @@ def ctrader_execute_demo_candidate(
         )
         contract = contract_response.get("contract", {})
         if int(account_state.get("pending_orders_count", 0)) > 0:
+            blocked_reason = "Existing pending orders make available margin uncertain."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, status="BLOCKED_PENDING_ORDER_MARGIN",
+                reason=blocked_reason, reason_code="PENDING_ORDER_MARGIN_UNCERTAIN",
+                stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+            )
             return {
                 "mode": "DEMO", "status": "BLOCKED_PENDING_ORDER_MARGIN",
-                "symbol": symbol, "orders_submitted": False,
-                "reason": "Existing pending orders make available margin uncertain.",
+                "symbol": symbol, "orders_submitted": False, "reason": blocked_reason,
             }
         free_margin = account_state.get("free_margin")
         if (contract_response.get("mode") != "DEMO"
                 or contract_response.get("account_id") != account_id
                 or not account_state.get("used_margin_verified")
                 or free_margin is None or float(free_margin) <= 0):
+            blocked_reason = "Broker contract or available margin could not be verified."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, status="BLOCKED_MARGIN_UNVERIFIED",
+                reason=blocked_reason, reason_code="BROKER_MARGIN_UNVERIFIED",
+                stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+            )
             return {
                 "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
-                "symbol": symbol, "orders_submitted": False,
-                "reason": "Broker contract or available margin could not be verified.",
+                "symbol": symbol, "orders_submitted": False, "reason": blocked_reason,
             }
         trial_volumes = candidate_margin_volumes(
             int(candidate["volume_protocol_units"]),
@@ -4228,21 +4269,32 @@ def ctrader_execute_demo_candidate(
                 or margin_snapshot.get("account_id") != account_id
                 or margin_snapshot.get("symbol_id") != int(candidate["symbol_id"])
                 or margin_snapshot.get("orders_submitted") is not False):
+            blocked_reason = "Broker expected-margin response failed account/symbol verification."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, status="BLOCKED_MARGIN_UNVERIFIED",
+                reason=blocked_reason, reason_code="EXPECTED_MARGIN_RESPONSE_INVALID",
+                stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+            )
             return {
                 "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
-                "symbol": symbol, "orders_submitted": False,
-                "reason": "Broker expected-margin response failed account/symbol verification.",
+                "symbol": symbol, "orders_submitted": False, "reason": blocked_reason,
             }
         margin_choice = select_margin_compatible_volume(
             margins=margin_snapshot["margins"], side=candidate["side"],
             free_margin=float(free_margin), reserve_fraction=0.50,
         )
         if margin_choice is None:
+            blocked_reason = "Broker minimum volume exceeds the reserved free-margin limit."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, status="BLOCKED_INSUFFICIENT_MARGIN",
+                reason=blocked_reason, reason_code="INSUFFICIENT_FREE_MARGIN",
+                stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+                details={"free_margin": float(free_margin)},
+            )
             return {
                 "mode": "DEMO", "status": "BLOCKED_INSUFFICIENT_MARGIN",
                 "symbol": symbol, "orders_submitted": False,
-                "reason": "Broker minimum volume exceeds the reserved free-margin limit.",
-                "free_margin": float(free_margin),
+                "reason": blocked_reason, "free_margin": float(free_margin),
             }
         original_volume = int(candidate["volume_protocol_units"])
         selected_volume = int(margin_choice["volume"])
