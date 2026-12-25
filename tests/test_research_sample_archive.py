@@ -235,3 +235,4 @@ def test_delete_archive_objects_attempts_all_keys_even_when_one_delete_fails(mon
     assert client.attempted == ["bad-key", "good-key"]
     assert ("forex-research", "good-key") not in client.objects
     assert ("forex-research", "bad-key") in client.objects
+    assert delete_archive_objects(["bad-key", "good-key"], client=client) == ["bad-key"]
