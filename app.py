@@ -2695,9 +2695,9 @@ def get_research_sessions_daily(
         """, (session_date,)).fetchall()
     totals = {str(row[0]): {"sessions": int(row[1]), "work_seconds": float(row[2]),
                             "sessions_with_work": int(row[3])} for row in rows}
-    work_sessions = sum(item["sessions"] for key, item in totals.items()
-                        if key in ("completed", "budget_paused", "resume_queued",
-                                   "interrupted", "failed"))
+    # A queued/resume handoff counts only after measurable worker time accrued.
+    # This prevents M1-blocked or monitor-only workflow starts consuming quota.
+    work_sessions = sum(item["sessions_with_work"] for item in totals.values())
     return {
         "session_date_eat": (session_date or (datetime.now(timezone.utc) + timedelta(hours=3)).date()).isoformat(),
         "daily_quota": 10, "sessions_with_actual_work": work_sessions,
