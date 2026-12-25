@@ -927,6 +927,11 @@ def test_conditional_strategy_shadow_uses_authoritative_completed_job_evidence(m
     event_write = next(item for item in statements
                        if "INSERT INTO conditional_strategy_shadow_events" in item[0])
     assert "research_job_id" in event_write[1][-1]
+    locked_evidence = next(i for i, item in enumerate(statements)
+                           if "FROM research_tournament_jobs" in item[0] and "FOR SHARE" in item[0])
+    event_write_index = next(i for i, item in enumerate(statements)
+                             if "INSERT INTO conditional_strategy_shadow_events" in item[0])
+    assert locked_evidence < event_write_index
 
 
 def test_conditional_strategy_shadow_persists_confirmation_state_from_authoritative_job(monkeypatch):
