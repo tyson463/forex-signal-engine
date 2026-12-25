@@ -124,6 +124,10 @@ def _execution_signal_audit_fields(decision, candidate):
         ),
         "executed_candle_timestamp": candidate.get("candle_timestamp"),
         "direction_selection": candidate.get("direction_selection"),
+        "planned_entry_price": candidate.get("entry_price"),
+        "planned_stop_loss_price": candidate.get("stop_loss"),
+        "planned_take_profit_price": candidate.get("take_profit"),
+        "planned_volume_protocol_units": candidate.get("volume_protocol_units"),
     }
 
 
@@ -475,6 +479,16 @@ def _execute_locked_candle(*, decision, account_id, token_provider, db_connect, 
     relative_target = int(round(abs(candidate["take_profit"] - candidate["entry_price"]) * 100000))
     if relative_stop <= 0 or relative_target <= 0:
         raise CandleExecutionPipelineError("Broker-relative protection distances are invalid.")
+    # Persist intended protection alongside the eventual broker-confirmed prices.
+    # This makes later manual-close / missing-stop-loss investigations auditable.
+    candidate_audit.update({
+        "planned_entry_price": float(candidate["entry_price"]),
+        "planned_stop_loss_price": float(candidate["stop_loss"]),
+        "planned_take_profit_price": float(candidate["take_profit"]),
+        "planned_relative_stop_loss_units": relative_stop,
+        "planned_relative_take_profit_units": relative_target,
+        "planned_volume_protocol_units": int(candidate["volume_protocol_units"]),
+    })
     fingerprint = order_fingerprint(
         account_id=account_id, symbol_id=int(candidate["symbol_id"]),
         side=candidate["side"], volume=int(candidate["volume_protocol_units"]),

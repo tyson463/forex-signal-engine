@@ -47,6 +47,50 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
     count = snapshot.get("open_positions_count")
     if not isinstance(positions, list) or count != len(positions) or count not in (1, 2):
         return {"action": "HOLD", "reason": "requires_one_or_two_verified_positions"}
+    # A missing broker stop-loss is a protection failure, not an ordinary exit.
+    # Close the unprotected position if any retained position is fully protected;
+    # if multiple positions are unprotected, stop entries and require intervention.
+    unprotected = []
+    for row in positions:
+        try:
+            stop = float(row.get("stop_loss"))
+            if not isfinite(stop) or stop <= 0:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            unprotected.append(row)
+    if unprotected:
+        if len(unprotected) == 1:
+            target = unprotected[0]
+            keeper = next((row for row in positions if row is not target), None)
+            keeper_protected = False
+            if keeper is not None:
+                try:
+                    keeper_sl = float(keeper.get("stop_loss"))
+                    keeper_tp = float(keeper.get("take_profit"))
+                    keeper_protected = isfinite(keeper_sl) and keeper_sl > 0 and isfinite(keeper_tp) and keeper_tp > 0
+                except (TypeError, ValueError, OverflowError):
+                    keeper_protected = False
+            if keeper is None or keeper_protected:
+                try:
+                    position_id = int(target["position_id"])
+                    target_pnl = float(target["net_unrealized_pnl"])
+                    if position_id <= 0 or not isfinite(target_pnl):
+                        raise ValueError
+                    return {
+                        "action": "CLOSE_WEAKER", "position_id": position_id,
+                        "keep_position_id": int(keeper["position_id"]) if keeper else None,
+                        "combined_pnl": float(snapshot.get("net_unrealized_pnl", 0.0)),
+                        "target_pnl": target_pnl,
+                        "exit_trigger": "MISSING_BROKER_STOP_LOSS",
+                    }
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    return {"action": "PROTECTION_INTERVENTION_REQUIRED",
+                            "reason": "unprotected_position_identity_or_pnl_invalid"}
+        return {
+            "action": "PROTECTION_INTERVENTION_REQUIRED",
+            "reason": "multiple_engine_positions_missing_broker_stop_loss",
+            "unprotected_position_ids": [row.get("position_id") for row in unprotected],
+        }
     try:
         combined = float(snapshot["net_unrealized_pnl"])
         total = sum(float(row["net_unrealized_pnl"]) for row in positions)
@@ -212,6 +256,9 @@ def fresh_exit_still_valid(decision: dict, *, fresh_target_pnl: float, fresh_com
         if not all(isfinite(value) for value in (target_pnl, combined_pnl, progress)) or progress < 0:
             return False
         trigger = decision.get("exit_trigger")
+        if trigger == "MISSING_BROKER_STOP_LOSS":
+            # The caller separately verifies the broker still reports no SL.
+            return True
         if trigger == "HARD_COMBINED_LOSS_LIMIT":
             return combined_pnl <= float(decision.get("max_combined_loss", MAX_COMBINED_UNREALIZED_LOSS))
         if trigger == "LOSS_NOT_RECOVERING":

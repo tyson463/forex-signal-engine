@@ -316,3 +316,92 @@ def test_runtime_pause_checkpoint_interrupts_active_candidate_loop(monkeypatch):
             checkpoint=checkpoint,
         )
     assert "before_candidate_simulation" in calls
+
+
+def test_independent_switch_replay_uses_validated_middle_partition_and_later_holdout():
+    from research_pipeline import _build_independent_switching_replay
+
+    context = {
+        "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+        "session": "LONDON", "exit_profile": "fixed_1_5r",
+    }
+    validation_rows = []
+    validation_trades = []
+    for strategy, version, lower, expectancy in (
+        ("ema-pullback", "v2", 0.12, 0.25),
+        ("breakout", "v1", 0.18, 0.32),
+    ):
+        validation_rows.append({
+            **context, "strategy": strategy, "strategy_version": version,
+            "status": "VALIDATED_FOR_THIS_CELL",
+            "adjusted_lower_bound_r": lower,
+            "expectancy_r_per_cluster": expectancy,
+            "independent_cluster_count": 30, "trade_count": 40,
+            "profit_factor": 1.6, "max_drawdown_r": 0.4,
+            "risk_metrics_status": "COMPLETE",
+        })
+        for index in range(30):
+            validation_trades.append({
+                **context, "strategy": strategy, "strategy_version": version,
+                "entry_timestamp": 1_700_000_000 + index * 60,
+                "exit_timestamp": 1_700_000_030 + index * 60,
+                "independence_group": f"{strategy}-{index}",
+                "net_r": 0.2,
+            })
+
+    replay_trades = []
+    for index in range(4):
+        for strategy, version, outcome in (
+            ("ema-pullback", "v2", 0.1),
+            ("breakout", "v1", 0.3),
+        ):
+            replay_trades.append({
+                **context, "strategy": strategy, "strategy_version": version,
+                "entry_timestamp": 1_700_010_000 + index * 900,
+                "exit_timestamp": 1_700_010_300 + index * 900,
+                "independence_group": f"replay-{index}",
+                "net_r": outcome,
+            })
+
+    report = _build_independent_switching_replay(
+        {"validation_results": validation_rows},
+        validation_trades, replay_trades,
+        minimum_dwell_seconds=0, confirmation_cycles=1,
+    )
+
+    assert report["status"] == "REPLAY_COMPLETED"
+    assert report["event_count"] == 4
+    assert report["candidate_cell_count"] == 1
+    assert report["validation_observation_count"] == 60
+    assert report["independent_holdout_observation_count"] == 8
+    assert report["holdout_partition"].startswith("chronologically_later_20_percent")
+    assert report["evidence_status"] == "INSUFFICIENT_INDEPENDENT_REPLAY_CLUSTERS"
+    assert report["research_review_eligible"] is False
+    assert report["promotion_eligible"] is False
+    assert report["research_only"] is True
+    assert report["execution_enabled"] is False
+    assert report["orders_submitted"] is False
+    assert report["live_trading_enabled"] is False
+
+
+def test_independent_switch_replay_fails_closed_without_holdout_drawdown():
+    from research_pipeline import _build_independent_switching_replay
+
+    context = {
+        "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+        "session": "LONDON", "exit_profile": "fixed_1_5r",
+    }
+    candidate_row = {
+        **context, "strategy": "ema-pullback", "strategy_version": "v2",
+        "status": "VALIDATED_FOR_THIS_CELL",
+        "adjusted_lower_bound_r": 0.12, "expectancy_r_per_cluster": 0.25,
+        "independent_cluster_count": 30, "trade_count": 40,
+        "profit_factor": 1.6, "max_drawdown_r": None,
+        "risk_metrics_status": "MISSING_CHRONOLOGICAL_EXIT_TIMESTAMPS",
+    }
+    report = _build_independent_switching_replay(
+        {"validation_results": [candidate_row]}, [], [],
+    )
+    assert report["status"] == "NO_INDEPENDENT_REPLAY_OPPORTUNITIES"
+    assert report["candidate_cell_count"] == 0
+    assert report["event_count"] == 0

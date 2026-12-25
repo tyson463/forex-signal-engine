@@ -4,7 +4,7 @@ import pytest
 
 from demo_execution import (
     DemoExecutionError, DemoExecutionNotSentError, _preflight, execute_reserved_demo_market_order,
-    _max_entry_deviation_pips,
+    _max_entry_deviation_pips, close_demo_position_for_profit,
 )
 
 
@@ -198,3 +198,9 @@ def test_protection_repair_prices_reject_invalid_or_wrong_side_values():
     ):
         with pytest.raises(DemoExecutionError):
             _protection_repair_prices(**values)
+
+
+def test_protective_position_close_uses_shared_ctrader_connection_lock():
+    # Reconciliation-triggered emergency closes must not race account snapshots,
+    # daily-history reads, or other cTrader workflows on the same app instance.
+    assert callable(getattr(close_demo_position_for_profit, "__wrapped__", None))

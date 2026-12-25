@@ -9,13 +9,14 @@ import logging
 import os
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from math import isfinite
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 from uuid import uuid4
 
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import Body, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code, refresh_access_token
@@ -41,6 +42,7 @@ from order_ledger import (
     OrderLedgerError, ensure_order_ledger, reserve_order_intent,
     transition_order_intent, order_fingerprint, count_unresolved_order_intents,
     has_unresolved_order_intent_for_symbol, merge_order_intent_reconciliation,
+    record_preintent_decision_event,
 )
 from ctrader_session import build_demo_market_order_request
 from ctrader_expected_margin import candidate_margin_volumes, select_margin_compatible_volume, fetch_demo_expected_margin
@@ -55,6 +57,8 @@ from profit_exit_manager import (
     PROFIT_EXIT_SAMPLE_RETENTION_MS,
 )
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
+from strategy_performance_report import get_daily_strategy_performance, build_daily_strategy_performance
+from conditional_strategy_orchestrator import evaluate_strategy_switch, normalize_validated_specialist
 from strategy_lifecycle_store import ensure_strategy_lifecycle_schema, list_strategy_lifecycle_inventory, list_strategy_lifecycle_events
 from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
@@ -146,7 +150,7 @@ RESEARCH_RUN_BUDGET_SECONDS = 60 * 60
 
 def _acquire_market_data_lease(
     owner_id: str, *, wait_seconds: float = 0, yield_to_research: bool = False,
-    abort_if=None,
+    yield_to_m1: bool = False, abort_if=None,
 ) -> bool:
     """Atomically acquire the shared lease; optional abort callback supports runtime pause."""
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
@@ -163,7 +167,9 @@ def _acquire_market_data_lease(
                         lock_key, owner_id, acquired_at, heartbeat_at, lease_until
                     )
                     SELECT %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
-                    WHERE NOT EXISTS (
+                    WHERE EXISTS (
+                        SELECT 1 FROM m1_scan_requests WHERE status IN ('queued','running')
+                    ) OR NOT EXISTS (
                         SELECT 1 FROM research_tournament_jobs
                         WHERE EXISTS (
                             SELECT 1 FROM research_runtime_control
@@ -181,7 +187,9 @@ def _acquire_market_data_lease(
                         heartbeat_at=NOW(),
                         lease_until=NOW() + (%s * INTERVAL '1 second')
                     WHERE market_data_scan_leases.lease_until <= NOW()
-                      AND NOT EXISTS (
+                      AND (
+                          EXISTS (SELECT 1 FROM m1_scan_requests WHERE status IN ('queued','running'))
+                          OR NOT EXISTS (
                           SELECT 1 FROM research_tournament_jobs
                           WHERE EXISTS (
                               SELECT 1 FROM research_runtime_control
@@ -192,6 +200,35 @@ def _acquire_market_data_lease(
                                 OR (status='running' AND market_data_released_at IS NULL
                                     AND updated_at >= NOW() - INTERVAL '5 minutes')
                             )
+                          )
+                      )
+                    RETURNING owner_id
+                """, (
+                    MARKET_DATA_SCAN_LOCK_KEY, owner_id,
+                    MARKET_DATA_LEASE_SECONDS, MARKET_DATA_LEASE_SECONDS,
+                )).fetchone()
+            elif yield_to_m1:
+                # Research may reacquire only when no M1 request is queued or running.
+                # This closes the grace-period race where M1 was waiting behind
+                # the profit manager while research reacquired the shared lease.
+                row = conn.execute("""
+                    INSERT INTO market_data_scan_leases (
+                        lock_key, owner_id, acquired_at, heartbeat_at, lease_until
+                    )
+                    SELECT %s, %s, NOW(), NOW(), NOW() + (%s * INTERVAL '1 second')
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM m1_scan_requests
+                        WHERE status IN ('queued','running')
+                    )
+                    ON CONFLICT (lock_key) DO UPDATE
+                    SET owner_id=EXCLUDED.owner_id,
+                        acquired_at=NOW(),
+                        heartbeat_at=NOW(),
+                        lease_until=NOW() + (%s * INTERVAL '1 second')
+                    WHERE market_data_scan_leases.lease_until <= NOW()
+                      AND NOT EXISTS (
+                          SELECT 1 FROM m1_scan_requests
+                          WHERE status IN ('queued','running')
                       )
                     RETURNING owner_id
                 """, (
@@ -388,6 +425,87 @@ def _init_schema() -> None:
                 error_code TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0
             )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_tournament_sessions (
+                session_id TEXT PRIMARY KEY,
+                workflow_run_id TEXT NOT NULL,
+                workflow_attempt INTEGER NOT NULL DEFAULT 1,
+                session_date_eat DATE NOT NULL,
+                session_number SMALLINT,
+                scheduled_cron TEXT,
+                session_kind TEXT NOT NULL DEFAULT 'scheduled',
+                job_id TEXT REFERENCES research_tournament_jobs(job_id) ON DELETE SET NULL,
+                status TEXT NOT NULL,
+                requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                work_started_at TIMESTAMPTZ,
+                work_finished_at TIMESTAMPTZ,
+                work_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+                progress_snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                progress_started_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                checkpoint_delta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                error_code TEXT,
+                UNIQUE (workflow_run_id, workflow_attempt)
+            )
+        """)
+        conn.execute("ALTER TABLE research_tournament_sessions ADD COLUMN IF NOT EXISTS progress_started_json JSONB NOT NULL DEFAULT '{}'::jsonb")
+        conn.execute("ALTER TABLE research_tournament_sessions ADD COLUMN IF NOT EXISTS checkpoint_delta_json JSONB NOT NULL DEFAULT '{}'::jsonb")
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS research_tournament_sessions_daily_idx
+            ON research_tournament_sessions (session_date_eat, status)
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS conditional_strategy_shadow_assignments (
+                cell_key TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                regime TEXT NOT NULL,
+                session TEXT NOT NULL,
+                exit_profile TEXT NOT NULL,
+                assignment_json JSONB,
+                switch_state_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS conditional_strategy_shadow_events (
+                event_id BIGSERIAL PRIMARY KEY,
+                cell_key TEXT NOT NULL,
+                observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                decision_status TEXT NOT NULL,
+                decision_reason TEXT NOT NULL,
+                selected_strategy TEXT,
+                selected_version TEXT,
+                incumbent_strategy TEXT,
+                incumbent_version TEXT,
+                calibration_id TEXT,
+                decision_json JSONB NOT NULL,
+                research_only BOOLEAN NOT NULL DEFAULT TRUE,
+                execution_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                orders_submitted BOOLEAN NOT NULL DEFAULT FALSE,
+                live_trading_enabled BOOLEAN NOT NULL DEFAULT FALSE
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS conditional_strategy_shadow_events_cell_idx
+            ON conditional_strategy_shadow_events (cell_key, observed_at DESC)
+        """)
+        conn.execute("""
+            CREATE OR REPLACE FUNCTION reject_conditional_strategy_shadow_event_mutation()
+            RETURNS trigger LANGUAGE plpgsql AS $function$
+            BEGIN
+                RAISE EXCEPTION 'conditional strategy shadow events are append-only';
+            END;
+            $function$
+        """)
+        conn.execute("""
+            DROP TRIGGER IF EXISTS conditional_strategy_shadow_events_immutable
+            ON conditional_strategy_shadow_events
+        """)
+        conn.execute("""
+            CREATE TRIGGER conditional_strategy_shadow_events_immutable
+            BEFORE UPDATE OR DELETE ON conditional_strategy_shadow_events
+            FOR EACH ROW EXECUTE FUNCTION reject_conditional_strategy_shadow_event_mutation()
         """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS research_runtime_control (
@@ -600,16 +718,26 @@ def _run_ctrader_candle_shadow_scan(x_start_key: str | None, candle_period: str 
 
 
 
-def _position_has_verified_protection(position):
-    """Require positive broker-reported stop-loss AND take-profit values."""
+def _position_has_verified_stop_loss(position):
+    """Require a finite, positive broker-reported stop-loss price."""
     if not isinstance(position, dict):
         return False
     try:
-        stop_loss = float(position.get("stop_loss") or 0)
-        take_profit = float(position.get("take_profit") or 0)
-    except (TypeError, ValueError):
+        stop_loss = float(position.get("stop_loss"))
+    except (TypeError, ValueError, OverflowError):
         return False
-    return stop_loss > 0 and take_profit > 0
+    return isfinite(stop_loss) and stop_loss > 0
+
+
+def _position_has_verified_protection(position):
+    """Require finite, positive broker-reported stop-loss AND take-profit values."""
+    if not _position_has_verified_stop_loss(position):
+        return False
+    try:
+        take_profit = float(position.get("take_profit"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return isfinite(take_profit) and take_profit > 0
 
 
 def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
@@ -618,6 +746,10 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
         return {"status": "SKIPPED", "reason": "verified_demo_account_missing"}
     lock_key = 2026122101
     with _connect() as lock_conn:
+        # The session-level advisory lock must survive while broker I/O runs,
+        # but an implicit transaction must not remain idle during that I/O.
+        # Autocommit keeps the lock session-scoped without holding a DB transaction.
+        lock_conn.autocommit = True
         acquired = lock_conn.execute(
             "SELECT pg_try_advisory_lock(%s)", (lock_key,)
         ).fetchone()[0]
@@ -816,9 +948,17 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                             )
                             if prior_close_attempted:
                                 details["unprotected_position_close_attempted"] = True
-                                details["unprotected_position_close_result"] = old_details.get(
-                                    "unprotected_position_close_result"
-                                )
+                                prior_close_result = old_details.get("unprotected_position_close_result")
+                                if (isinstance(prior_close_result, dict)
+                                        and prior_close_result.get("status") != "RISK_EXIT_CONFIRMED"):
+                                    prior_close_result = {
+                                        **prior_close_result,
+                                        "requires_manual_intervention": True,
+                                        **({"position_remains_open": True}
+                                           if prior_close_result.get("status") == "NOT_SENT"
+                                           and prior_close_result.get("orders_submitted") is False else {}),
+                                    }
+                                details["unprotected_position_close_result"] = prior_close_result
                                 details["requires_manual_intervention"] = True
                                 target = "UNKNOWN"
                             else:
@@ -850,6 +990,14 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                                         target_position_id=int(position_id),
                                         target_volume=close_volume,
                                     )
+                                    if close_result.get("status") != "RISK_EXIT_CONFIRMED":
+                                        close_result = {
+                                            **close_result,
+                                            "requires_manual_intervention": True,
+                                            **({"position_remains_open": True}
+                                               if close_result.get("status") == "NOT_SENT"
+                                               and close_result.get("orders_submitted") is False else {}),
+                                        }
                                     details["unprotected_position_close_result"] = close_result
                                     details["unprotected_position_close_attempted"] = True
                                     details["requires_manual_intervention"] = (
@@ -859,8 +1007,10 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                                     # volume evidence before the ledger can become CLOSED.
                                     target = "UNKNOWN"
                                     logger.warning(
-                                        "DEMO reconciliation found unprotected filled position; close_status=%s position_id=%s",
-                                        close_result.get("status"), position_id,
+                                        "DEMO reconciliation found unprotected filled position; close_status=%s stage=%s broker_error=%s transport_error=%s position_id=%s",
+                                        close_result.get("status"), close_result.get("stage"),
+                                        close_result.get("broker_error"),
+                                        close_result.get("transport_error_type"), position_id,
                                     )
                                 except Exception as close_exc:
                                     # The one-shot marker was persisted before the call;
@@ -1825,6 +1975,29 @@ def _recover_research_queue_jobs() -> None:
             WHERE status IN ('starting','running')
               AND COALESCE(heartbeat_at, updated_at) < NOW() - INTERVAL '5 minutes'
         """)
+        # Close orphaned work intervals after a process crash. The next claim
+        # can resume this same workflow session without losing accrued seconds.
+        conn.execute("""
+            UPDATE research_tournament_sessions AS session
+            SET work_seconds = work_seconds + CASE
+                    WHEN session.work_started_at IS NOT NULL
+                    THEN GREATEST(
+                        0, EXTRACT(EPOCH FROM (
+                            COALESCE(job.heartbeat_at, session.work_started_at)
+                            - session.work_started_at
+                        ))
+                    )
+                    ELSE 0 END,
+                work_started_at=NULL,
+                work_finished_at=NOW(),
+                status=CASE WHEN job.status='queued' THEN 'interrupted' ELSE 'failed' END,
+                error_code='worker_interrupted'
+            FROM research_tournament_jobs AS job
+            WHERE session.job_id=job.job_id
+              AND session.status IN ('running','starting','resume_queued')
+              AND job.status IN ('queued','failed')
+              AND job.error_code='worker_interrupted'
+        """)
         # Supersede older queued jobs when a newer run has already taken priority.
         conn.execute("""
             UPDATE research_tournament_jobs AS older
@@ -1894,6 +2067,15 @@ def _claim_next_research_job():
                       SELECT 1 FROM research_tournament_jobs AS active
                       WHERE active.status IN ('starting','running')
                   )
+                  -- Never claim research while M1 is queued/running or still owns the lease.
+                  AND NOT EXISTS (
+                      SELECT 1 FROM m1_scan_requests
+                      WHERE status IN ('queued','running')
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM market_data_scan_leases
+                      WHERE lease_until > NOW()
+                  )
                 ORDER BY job.created_at DESC, job.job_id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
@@ -1907,6 +2089,91 @@ def _claim_next_research_job():
         """).fetchone()
 
 
+def _attach_research_session_to_job(job_id: str) -> None:
+    """Bind one accepted/resume-queued workflow session to a real work slice."""
+    with _connect() as conn:
+        conn.execute("""
+            WITH candidate AS (
+                SELECT session_id FROM research_tournament_sessions
+                WHERE status IN ('registered','accepted','resume_queued','interrupted')
+                  AND (job_id IS NULL OR job_id=%s)
+                ORDER BY requested_at ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE research_tournament_sessions AS session
+            SET job_id=%s, status='starting', work_started_at=NULL,
+                work_finished_at=NULL,
+                progress_started_json=COALESCE((
+                    SELECT jsonb_build_object(
+                        'job_status', job.status, 'progress_stage', job.progress_stage,
+                        'history_candles',
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'AUDUSD'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'EURUSD'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'GBPUSD'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'NZDUSD'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCAD'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCHF'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDJPY'->'candles'),0),
+                        'bid_ticks',
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'bid_ticks'),0),
+                        'ask_ticks',
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'ask_ticks'),0)
+                    ) FROM research_tournament_jobs job WHERE job.job_id=%s
+                ), '{}'::jsonb),
+                checkpoint_delta_json='{}'::jsonb
+            FROM candidate
+            WHERE session.session_id=candidate.session_id
+        """, (job_id, job_id))
+
+
+def _start_research_session_work(job_id: str) -> None:
+    """Start/count a work interval only after the worker owns the market-data lease."""
+    with _connect() as conn:
+        conn.execute("""
+            UPDATE research_tournament_sessions
+            SET status='running', work_started_at=NOW(), work_finished_at=NULL
+            WHERE job_id=%s
+              AND status IN ('starting','resume_queued','interrupted')
+              AND work_started_at IS NULL
+        """, (job_id,))
+        conn.execute(
+            "UPDATE research_tournament_jobs SET heartbeat_at=NOW() WHERE job_id=%s AND status='running'",
+            (job_id,),
+        )
+
+
+def _pause_research_session_work(job_id: str) -> None:
+    """Close the active work interval before yielding the lease to M1."""
+    with _connect() as conn:
+        conn.execute("""
+            UPDATE research_tournament_sessions
+            SET work_seconds = work_seconds + CASE
+                    WHEN work_started_at IS NOT NULL
+                    THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - work_started_at)))
+                    ELSE 0 END,
+                work_finished_at=NOW(), work_started_at=NULL,
+                status='resume_queued'
+            WHERE job_id=%s AND status='running'
+        """, (job_id,))
+        conn.execute(
+            "UPDATE research_tournament_jobs SET heartbeat_at=NOW() WHERE job_id=%s AND status='running'",
+            (job_id,),
+        )
+
+
 def _research_queue_worker_loop() -> None:
     """Durable DB-backed queue consumer; any healthy app instance can resume work."""
     logger.info("RESEARCH_QUEUE stage=worker_started")
@@ -1916,6 +2183,7 @@ def _research_queue_worker_loop() -> None:
             job = _claim_next_research_job()
             if job:
                 job_id, timeframe, pages, attempts = job
+                _attach_research_session_to_job(str(job_id))
                 logger.info("RESEARCH_QUEUE stage=job_claimed job_id=%s attempt=%s", job_id, attempts)
                 _run_research_tournament_job(str(job_id), str(timeframe), int(pages))
         except Exception:
@@ -1969,6 +2237,7 @@ def _research_tournament_summary(tournament: dict) -> dict:
         "symbols", "trade_count", "tournament", "directional_tournament",
         "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
         "specialist_promotion_gate", "specialist_validation",
+        "conditional_strategy_switching_replay", "specialist_partition_counts",
         "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
         "totals", "supervised_dataset_summary", "supervised_model_evaluation",
     )
@@ -2074,6 +2343,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         """Yield between broker requests so M1 can run, then resume this job."""
         nonlocal market_data_lease_thread, market_data_lease_stop, market_data_lease_lost
         check_research_checkpoint(f"before_yield:{stage}")
+        _pause_research_session_work(job_id)
         logger.info("RESEARCH_JOB stage=market_data_yield job_id=%s checkpoint=%s", job_id, stage)
         market_data_lease_stop.set()
         if market_data_lease_thread is not None:
@@ -2092,10 +2362,14 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         _assert_research_enabled(job_id, f"after_m1_priority_window:{stage}")
         if not _acquire_market_data_lease(
             market_data_lease_owner,
-            wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            wait_seconds=0,
+            yield_to_m1=True,
             abort_if=lambda: not _research_runs_enabled(),
         ):
-            raise RuntimeError("research_market_data_lock_wait_timeout")
+            # Return this work slice to the durable queue. The queue claimant
+            # also checks M1 requests and active leases, so research will not
+            # spin while M1 is waiting for protection/reconciliation.
+            raise ResearchPaused("research_yield_to_m1")
         with _connect() as reacquire_conn:
             reacquire_conn.execute(
                 "UPDATE research_tournament_jobs SET market_data_released_at=NULL, heartbeat_at=NOW(), updated_at=NOW() WHERE job_id=%s AND status='running'",
@@ -2110,6 +2384,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             daemon=True,
         )
         market_data_lease_thread.start()
+        _start_research_session_work(job_id)
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, f"after_yield_reacquire:{stage}")
         logger.info("RESEARCH_JOB stage=market_data_resumed job_id=%s checkpoint=%s", job_id, stage)
@@ -2128,10 +2403,11 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         heartbeat_thread.start()
         _assert_research_enabled(job_id, "before_market_data_lease")
         if not _acquire_market_data_lease(
-            market_data_lease_owner, wait_seconds=MARKET_DATA_RESEARCH_WAIT_SECONDS,
+            market_data_lease_owner, wait_seconds=0,
+            yield_to_m1=True,
             abort_if=lambda: not _research_runs_enabled(),
         ):
-            raise RuntimeError("research_market_data_lock_wait_timeout")
+            raise ResearchPaused("research_yield_to_m1")
         market_data_lease_thread = threading.Thread(
             target=_market_data_lease_heartbeat,
             args=(market_data_lease_owner, market_data_lease_stop, market_data_lease_lost, "research"),
@@ -2139,6 +2415,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             daemon=True,
         )
         market_data_lease_thread.start()
+        _start_research_session_work(job_id)
         logger.info("Research tournament acquired expiring market-data lease; job_id=%s", job_id)
 
         with _connect() as conn:
@@ -2362,6 +2639,88 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         except Exception:
             logger.exception("Could not persist research job failure; job_id=%s", job_id)
     finally:
+        # Count only actual worker execution, never queue wait or monitor polling.
+        try:
+            with _connect() as session_conn:
+                session_conn.execute("""
+                    UPDATE research_tournament_sessions AS session
+                    SET work_seconds = work_seconds + CASE
+                            WHEN session.work_started_at IS NOT NULL
+                            THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - session.work_started_at)))
+                            ELSE 0 END,
+                        work_finished_at=NOW(),
+                        status=CASE
+                            WHEN job.status='completed' THEN 'completed'
+                            WHEN job.status='paused' AND job.error_code='research_run_budget_reached' THEN 'budget_paused'
+                            WHEN job.status='queued' THEN 'resume_queued'
+                            WHEN job.status='failed' THEN 'failed'
+                            ELSE 'interrupted'
+                        END,
+                        error_code=job.error_code,
+                        progress_snapshot_json=jsonb_build_object(
+                            'progress_stage', job.progress_stage,
+                            'job_status', job.status,
+                            'updated_at', job.updated_at,
+                            'history_candles',
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'AUDUSD'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'EURUSD'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'GBPUSD'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'NZDUSD'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCAD'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCHF'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDJPY'->'candles'),0),
+                            'bid_ticks',
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'bid_ticks'),0),
+                            'ask_ticks',
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'ask_ticks'),0)
+                        ),
+                        checkpoint_delta_json=jsonb_build_object(
+                            'history_candles_delta',
+                                (COALESCE(jsonb_array_length(job.history_checkpoint_json->'AUDUSD'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'EURUSD'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'GBPUSD'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'NZDUSD'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCAD'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCHF'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDJPY'->'candles'),0))
+                                - COALESCE((session.progress_started_json->>'history_candles')::bigint,0),
+                            'bid_ticks_delta',
+                                (COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'bid_ticks'),0))
+                                - COALESCE((session.progress_started_json->>'bid_ticks')::bigint,0),
+                            'ask_ticks_delta',
+                                (COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'ask_ticks'),0))
+                                - COALESCE((session.progress_started_json->>'ask_ticks')::bigint,0)
+                        )
+                    FROM research_tournament_jobs AS job
+                    WHERE session.job_id=job.job_id
+                      AND session.status IN ('running','starting','resume_queued')
+                """)
+        except Exception:
+            logger.exception("Could not close research work-session interval; job_id=%s", job_id)
         heartbeat_stop.set()
         if heartbeat_thread is not None:
             heartbeat_thread.join(timeout=2)
@@ -2410,11 +2769,390 @@ def set_research_control(
             "research_only": True, "execution_enabled": False, "orders_submitted": False}
 
 
+@app.post("/research/strategy-switch/shadow")
+def record_conditional_strategy_shadow_decision(
+    payload: dict = Body(...),
+    x_start_key: str | None = Header(default=None),
+):
+    """Persist one exact-cell strategy assignment decision in shadow mode only."""
+    _require_start_key(x_start_key)
+    if _research_runs_paused():
+        raise HTTPException(status_code=423, detail="Research is paused by the runtime switch.")
+    if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
+            or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
+        raise HTTPException(status_code=403, detail="Shadow strategy research requires DEMO-only configuration.")
+    context = payload.get("context") if isinstance(payload, dict) else None
+    research_job_id = payload.get("research_job_id") if isinstance(payload, dict) else None
+    policy_config = payload.get("config") if isinstance(payload, dict) else None
+    if (not isinstance(context, dict) or not isinstance(research_job_id, str)
+            or not research_job_id.strip() or not isinstance(policy_config, dict)):
+        raise HTTPException(status_code=422, detail="context, research_job_id and config are required.")
+    fields = ("symbol", "direction", "regime", "session", "exit_profile")
+    try:
+        cell = {field: context[field].strip() for field in fields}
+        for field in ("symbol", "direction", "regime", "session"):
+            cell[field] = cell[field].upper()
+        cell_key = hashlib.sha256(
+            json.dumps(cell, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+    except (KeyError, AttributeError, TypeError):
+        raise HTTPException(status_code=422, detail="A complete strategy context cell is required.")
+    now = datetime.now(timezone.utc)
+    now_seconds = now.timestamp()
+    with _connect() as conn:
+        job_row = conn.execute("""
+            SELECT status, result_json, updated_at
+            FROM research_tournament_jobs
+            WHERE job_id=%s
+        """, (research_job_id.strip(),)).fetchone()
+    if not job_row:
+        raise HTTPException(status_code=404, detail="Research job was not found.")
+    if job_row[0] != "completed" or not isinstance(job_row[1], dict):
+        raise HTTPException(status_code=409, detail="Only completed research jobs can supply specialist evidence.")
+    if (job_row[1].get("result_schema_version") != 1
+            or job_row[1].get("research_only") is not True
+            or job_row[1].get("execution_enabled") is not False
+            or job_row[1].get("orders_submitted") is not False):
+        raise HTTPException(status_code=409, detail="Research job result does not satisfy the read-only research contract.")
+    tournament_report = job_row[1].get("tournament")
+    if not isinstance(tournament_report, dict):
+        raise HTTPException(status_code=409, detail="Completed job has no tournament evidence.")
+    partition_counts = tournament_report.get("specialist_partition_counts")
+    if (not isinstance(partition_counts, dict)
+            or any(isinstance(partition_counts.get(field), bool)
+                   or not isinstance(partition_counts.get(field), int)
+                   or partition_counts.get(field) < 1
+                   for field in ("training_observations", "specialist_validation_observations",
+                                 "independent_switching_holdout_observations"))):
+        raise HTTPException(
+            status_code=409,
+            detail="Research job lacks a complete purged three-way specialist validation and switching holdout.",
+        )
+    specialist_report = tournament_report.get("specialist_validation")
+    validation_rows = specialist_report.get("validation_results") if isinstance(specialist_report, dict) else None
+    if not isinstance(validation_rows, list):
+        raise HTTPException(status_code=409, detail="Completed job has no persisted specialist validation report.")
+    switching_report = tournament_report.get("conditional_strategy_switching_replay")
+    replay_policy = switching_report.get("policy_config") if isinstance(switching_report, dict) else None
+    replay_comparison = (
+        switching_report.get("paired_opportunity_comparison")
+        if isinstance(switching_report, dict) else None
+    )
+    replay_minimums = (
+        switching_report.get("minimum_evidence_requirements")
+        if isinstance(switching_report, dict) else None
+    )
+    replay_counts = {
+        "independent_replay_cluster_count": (
+            switching_report.get("independent_replay_cluster_count")
+            if isinstance(switching_report, dict) else None
+        ),
+        "paired_opportunities": replay_comparison.get("count")
+            if isinstance(replay_comparison, dict) else None,
+        "switch_events": switching_report.get("switch_count")
+            if isinstance(switching_report, dict) else None,
+    }
+    required_replay_minimums = {
+        "independent_replay_clusters": 30,
+        "paired_opportunities": 30,
+        "switch_events": 5,
+    }
+    replay_count_gate = isinstance(replay_minimums, dict) and all(
+        isinstance(replay_counts[field], int)
+        and not isinstance(replay_counts[field], bool)
+        and replay_minimums.get(minimum_field) == required
+        and replay_counts[field] >= required
+        for field, minimum_field, required in (
+            ("independent_replay_cluster_count", "independent_replay_clusters", 30),
+            ("paired_opportunities", "paired_opportunities", 30),
+            ("switch_events", "switch_events", 5),
+        )
+    )
+    replay_hash = switching_report.get("validation_data_hash") if isinstance(switching_report, dict) else None
+    if (not isinstance(switching_report, dict)
+            or switching_report.get("status") != "REPLAY_COMPLETED"
+            or switching_report.get("evidence_status") != "ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY"
+            or switching_report.get("research_review_eligible") is not True
+            or switching_report.get("promotion_eligible") is not False
+            or not replay_count_gate
+            or not isinstance(replay_hash, str) or not replay_hash.strip()
+            or not isinstance(replay_policy, dict)
+            or replay_policy.get("walk_forward_verified") is not True
+            or replay_policy.get("validation_data_hash") != replay_hash
+            or replay_policy.get("calibration_id") != f"independent-switch-replay-v1:{replay_hash[:16]}"):
+        raise HTTPException(
+            status_code=409,
+            detail="Completed job lacks sufficient independent walk-forward switching replay calibration.",
+        )
+    canonical_evidence = {
+        "research_job_id": research_job_id.strip(),
+        "code_revision": job_row[1].get("code_revision"),
+        "timeframe": job_row[1].get("timeframe"),
+        "history_coverage": job_row[1].get("history_coverage"),
+        "historical_spread_costs": job_row[1].get("historical_spread_costs"),
+        "specialist_validation": specialist_report,
+        "conditional_strategy_switching_replay": switching_report,
+        "specialist_partition_counts": partition_counts,
+        "cost_model": tournament_report.get("cost_model"),
+    }
+    validation_data_hash = hashlib.sha256(
+        json.dumps(canonical_evidence, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    validated_at = job_row[2].isoformat() if job_row[2] else None
+    if not validated_at:
+        raise HTTPException(status_code=409, detail="Research job completion timestamp is unavailable.")
+    candidates = []
+    evidence_rejections = []
+    for validation_row in validation_rows:
+        if not isinstance(validation_row, dict):
+            continue
+        if any(validation_row.get(field) != cell[field] for field in fields):
+            continue
+        if validation_row.get("status") != "VALIDATED_FOR_THIS_CELL":
+            continue
+        if validation_row.get("risk_metrics_status") != "COMPLETE" or validation_row.get("max_drawdown_r") is None:
+            evidence_rejections.append({
+                "strategy": validation_row.get("strategy"),
+                "strategy_version": validation_row.get("strategy_version"),
+                "reason": "HOLDOUT_RISK_METRICS_INCOMPLETE",
+            })
+            continue
+        risk_metrics = {**validation_row, "validation_data_hash": validation_data_hash}
+        try:
+            candidate = normalize_validated_specialist(
+                validation_row, risk_metrics,
+                validation_data_hash=validation_data_hash,
+                validated_at=validated_at,
+            )
+        except (TypeError, ValueError) as exc:
+            evidence_rejections.append({
+                "strategy": validation_row.get("strategy"),
+                "strategy_version": validation_row.get("strategy_version"),
+                "reason": "AUTHORITATIVE_EVIDENCE_INVALID",
+                "detail": str(exc),
+            })
+            continue
+        candidates.append(candidate)
+    # Caller-supplied thresholds are never trusted. The exact policy values
+    # must come from the completed job's independently replayed, later holdout.
+    config = {
+        **replay_policy,
+        "walk_forward_verified": True,
+        "calibration_id": f"research-job:{research_job_id.strip()}:{validation_data_hash[:16]}",
+        "validation_data_hash": validation_data_hash,
+    }
+    evidence_source = {
+        "type": "completed_research_tournament",
+        "research_job_id": research_job_id.strip(),
+        "validation_data_hash": validation_data_hash,
+        "validated_at": validated_at,
+        "code_revision": job_row[1].get("code_revision"),
+        "specialist_partition_counts": partition_counts,
+        "candidate_count": len(candidates),
+        "rejected_candidate_count": len(evidence_rejections),
+    }
+    with _connect() as conn:
+        # Lock the completed research row through the assignment/event commit.
+        # This prevents evidence changing between the earlier validation read and
+        # the durable shadow decision write.
+        locked_job = conn.execute("""
+            SELECT status, result_json, updated_at
+            FROM research_tournament_jobs
+            WHERE job_id=%s
+            FOR SHARE
+        """, (research_job_id.strip(),)).fetchone()
+        if (not locked_job or locked_job[0] != "completed"
+                or locked_job[1] != job_row[1] or locked_job[2] != job_row[2]):
+            raise HTTPException(status_code=409, detail="Research evidence changed before the shadow assignment could be committed.")
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (cell_key,))
+        stored = conn.execute("""
+            SELECT assignment_json, switch_state_json
+            FROM conditional_strategy_shadow_assignments
+            WHERE cell_key=%s
+            FOR UPDATE
+        """, (cell_key,)).fetchone()
+        current_assignment = stored[0] if stored else None
+        switch_state = stored[1] if stored and isinstance(stored[1], dict) else {}
+        try:
+            decision = evaluate_strategy_switch(
+                context=context, candidates=candidates,
+                current_assignment=current_assignment,
+                switch_state=switch_state, now=now_seconds, config=config,
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        next_assignment = current_assignment
+        next_state = dict(switch_state)
+        if decision["status"] in {"PROPOSE_INITIAL_ASSIGNMENT", "PROPOSE_SWITCH"}:
+            next_assignment = decision.get("selected")
+            next_state = {
+                "pending_challenger": None,
+                "consecutive_confirmations": 0,
+                "incumbent_assigned_at": now.isoformat(),
+            }
+        elif decision["status"] == "HOLD_CANDIDATE":
+            next_state["pending_challenger"] = decision.get("pending_challenger")
+            next_state["consecutive_confirmations"] = decision.get("consecutive_confirmations", 0)
+        else:
+            next_state["pending_challenger"] = None
+            next_state["consecutive_confirmations"] = 0
+        conn.execute("""
+            INSERT INTO conditional_strategy_shadow_assignments (
+                cell_key, symbol, direction, regime, session, exit_profile,
+                assignment_json, switch_state_json, updated_at
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,NOW())
+            ON CONFLICT (cell_key) DO UPDATE SET
+                assignment_json=EXCLUDED.assignment_json,
+                switch_state_json=EXCLUDED.switch_state_json,
+                updated_at=NOW()
+        """, (
+            cell_key, cell["symbol"], cell["direction"], cell["regime"],
+            cell["session"], cell["exit_profile"],
+            json.dumps(next_assignment, allow_nan=False) if next_assignment is not None else None,
+            json.dumps(next_state, allow_nan=False),
+        ))
+        selected = decision.get("selected") or {}
+        incumbent = decision.get("incumbent") or {}
+        conn.execute("""
+            INSERT INTO conditional_strategy_shadow_events (
+                cell_key, decision_status, decision_reason, selected_strategy,
+                selected_version, incumbent_strategy, incumbent_version,
+                calibration_id, decision_json, research_only,
+                execution_enabled, orders_submitted, live_trading_enabled
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,TRUE,FALSE,FALSE,FALSE)
+        """, (
+            cell_key, decision["status"], decision["reason"],
+            selected.get("strategy"), selected.get("strategy_version"),
+            incumbent.get("strategy"), incumbent.get("strategy_version"),
+            decision.get("calibration_id"),
+            json.dumps({**decision, "evidence_source": evidence_source,
+                        "evidence_rejections": evidence_rejections}, allow_nan=False),
+        ))
+    return {
+        **decision,
+        "cell_key": cell_key,
+        "evidence_source": evidence_source,
+        "evidence_rejections": evidence_rejections,
+        "persisted_assignment": next_assignment,
+        "switch_state": next_state,
+        "research_only": True, "execution_enabled": False,
+        "orders_submitted": False, "live_trading_enabled": False,
+    }
+
+
+@app.get("/research/strategy-switch/shadow")
+def get_conditional_strategy_shadow_state(
+    symbol: str = Query(..., min_length=6, max_length=12),
+    direction: str = Query(..., pattern="^(BUY|SELL)$"),
+    regime: str = Query(..., min_length=1, max_length=40),
+    market_session: str = Query(..., min_length=1, max_length=40),
+    exit_profile: str = Query(..., min_length=1, max_length=80),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read the persisted shadow assignment and append-only decision history for one exact cell."""
+    _require_start_key(x_start_key)
+    cell = {
+        "symbol": symbol.strip().upper(),
+        "direction": direction.strip().upper(),
+        "regime": regime.strip().upper(),
+        "session": market_session.strip().upper(),
+        "exit_profile": exit_profile.strip(),
+    }
+    cell_key = hashlib.sha256(
+        json.dumps(cell, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    with _connect() as conn:
+        assignment = conn.execute("""
+            SELECT assignment_json, switch_state_json, updated_at
+            FROM conditional_strategy_shadow_assignments
+            WHERE cell_key=%s
+        """, (cell_key,)).fetchone()
+        events = conn.execute("""
+            SELECT event_id, observed_at, decision_status, decision_reason,
+                   selected_strategy, selected_version, incumbent_strategy,
+                   incumbent_version, calibration_id, decision_json
+            FROM conditional_strategy_shadow_events
+            WHERE cell_key=%s
+            ORDER BY observed_at DESC, event_id DESC
+            LIMIT 50
+        """, (cell_key,)).fetchall()
+    return {
+        "cell": cell,
+        "cell_key": cell_key,
+        "assignment": assignment[0] if assignment else None,
+        "switch_state": assignment[1] if assignment else {},
+        "updated_at": assignment[2].isoformat() if assignment and assignment[2] else None,
+        "events": [{
+            "event_id": row[0],
+            "observed_at": row[1].isoformat() if row[1] else None,
+            "decision_status": row[2], "decision_reason": row[3],
+            "selected_strategy": row[4], "selected_version": row[5],
+            "incumbent_strategy": row[6], "incumbent_version": row[7],
+            "calibration_id": row[8], "decision": row[9],
+        } for row in events],
+        "research_only": True, "execution_enabled": False,
+        "orders_submitted": False, "live_trading_enabled": False,
+    }
+
+
+@app.post("/research/sessions/register", status_code=202)
+def register_research_session(
+    x_start_key: str | None = Header(default=None),
+    x_research_session_id: str | None = Header(default=None),
+    x_research_session_attempt: str | None = Header(default=None),
+    x_research_schedule_cron: str | None = Header(default=None),
+):
+    """Register a scheduled trigger before runtime-switch or queue decisions."""
+    _require_start_key(x_start_key)
+    session_id = (x_research_session_id if isinstance(x_research_session_id, str) else "").strip()
+    run_id = session_id.split(":", 1)[0] if session_id else ""
+    if not session_id or len(session_id) > 160 or not run_id:
+        raise HTTPException(status_code=400, detail="A valid scheduled session identifier is required.")
+    try:
+        run_attempt = max(1, int(x_research_session_attempt if isinstance(x_research_session_attempt, str) else "1"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid research session attempt.")
+    with _connect() as conn:
+        enabled_row = conn.execute(
+            "SELECT enabled FROM research_runtime_control WHERE id=1"
+        ).fetchone()
+        runtime_enabled = bool(enabled_row and enabled_row[0])
+        conn.execute("""
+            INSERT INTO research_tournament_sessions (
+                session_id, workflow_run_id, workflow_attempt, session_date_eat,
+                scheduled_cron, status, session_number
+            ) VALUES (
+                %s, %s, %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date,
+                %s, %s,
+                CASE %s
+                    WHEN '0 2 * * *' THEN 1 WHEN '33 3 * * *' THEN 2
+                    WHEN '7 5 * * *' THEN 3 WHEN '40 6 * * *' THEN 4
+                    WHEN '13 8 * * *' THEN 5 WHEN '47 9 * * *' THEN 6
+                    WHEN '20 11 * * *' THEN 7 WHEN '53 12 * * *' THEN 8
+                    WHEN '27 14 * * *' THEN 9 WHEN '0 16 * * *' THEN 10
+                    ELSE NULL END
+            )
+            ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
+            SET scheduled_cron=COALESCE(EXCLUDED.scheduled_cron, research_tournament_sessions.scheduled_cron)
+        """, (session_id, run_id, run_attempt, x_research_schedule_cron,
+              "registered" if runtime_enabled else "runtime_paused", x_research_schedule_cron))
+    return {
+        "session_id": session_id,
+        "registered": True,
+        "runtime_enabled": runtime_enabled,
+        "counts_as_work": False,
+        "research_only": True, "execution_enabled": False, "orders_submitted": False,
+    }
+
+
 @app.post("/research/tournament", status_code=202)
 def start_research_tournament(
     timeframe: str = Query(default="M15", pattern="^(M15|H1)$"),
-    pages: int = Query(default=8, ge=1, le=8),
+    pages: int = Query(default=12, ge=1, le=12),
     x_start_key: str | None = Header(default=None),
+    x_research_session_id: str | None = Header(default=None),
+    x_research_session_attempt: str | None = Header(default=None),
+    x_research_schedule_cron: str | None = Header(default=None),
 ):
     """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
     _require_start_key(x_start_key)
@@ -2423,6 +3161,18 @@ def start_research_tournament(
     if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
             or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
         raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
+    # Scheduled workflow run/attempt is the idempotency key. Manual starts
+    # without these headers do not consume the daily session quota.
+    session_id = (x_research_session_id if isinstance(x_research_session_id, str) else "").strip()
+    run_id = session_id.split(":", 1)[0] if session_id else ""
+    schedule_cron = x_research_schedule_cron if isinstance(x_research_schedule_cron, str) else None
+    schedule_cron = schedule_cron if isinstance(schedule_cron, str) else None
+    try:
+        run_attempt = max(1, int(x_research_session_attempt if isinstance(x_research_session_attempt, str) else "1"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid research session attempt.")
+    if session_id and (len(session_id) > 160 or not run_id):
+        raise HTTPException(status_code=400, detail="Invalid research session identifier.")
     job_id = uuid4().hex
     with _connect() as conn:
         # Serialize queue admission so simultaneous requests cannot start two
@@ -2440,6 +3190,28 @@ def start_research_tournament(
         """).fetchone()
         if active:
             active_job_id, active_status, active_timeframe, active_pages = active
+            if session_id:
+                conn.execute("""
+                    INSERT INTO research_tournament_sessions (
+                        session_id, workflow_run_id, workflow_attempt, session_date_eat,
+                        scheduled_cron, job_id, status, session_number
+                    ) VALUES (
+                        %s, %s, %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date,
+                        %s, %s,
+                        CASE WHEN %s IN ('running','starting') THEN 'monitor_only' ELSE 'resume_queued' END,
+                        CASE %s
+                            WHEN '0 2 * * *' THEN 1 WHEN '33 3 * * *' THEN 2
+                            WHEN '7 5 * * *' THEN 3 WHEN '40 6 * * *' THEN 4
+                            WHEN '13 8 * * *' THEN 5 WHEN '47 9 * * *' THEN 6
+                            WHEN '20 11 * * *' THEN 7 WHEN '53 12 * * *' THEN 8
+                            WHEN '27 14 * * *' THEN 9 WHEN '0 16 * * *' THEN 10
+                            ELSE NULL END
+                    )
+                    ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
+                    SET job_id=EXCLUDED.job_id,
+                        status=EXCLUDED.status
+                """, (session_id, run_id, run_attempt, schedule_cron,
+                      active_job_id, active_status, schedule_cron))
             if active_status == "paused":
                 conn.execute("""
                     UPDATE research_tournament_jobs
@@ -2463,12 +3235,97 @@ def start_research_tournament(
             INSERT INTO research_tournament_jobs (job_id,status,timeframe,pages)
             VALUES (%s,'queued',%s,%s)
         """, (job_id, timeframe, pages))
+        if session_id:
+            conn.execute("""
+                INSERT INTO research_tournament_sessions (
+                    session_id, workflow_run_id, workflow_attempt, session_date_eat,
+                    scheduled_cron, job_id, status, session_number
+                ) VALUES (
+                    %s, %s, %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date,
+                    %s, %s, 'accepted',
+                    CASE %s
+                        WHEN '0 2 * * *' THEN 1 WHEN '33 3 * * *' THEN 2
+                        WHEN '7 5 * * *' THEN 3 WHEN '40 6 * * *' THEN 4
+                        WHEN '13 8 * * *' THEN 5 WHEN '47 9 * * *' THEN 6
+                        WHEN '20 11 * * *' THEN 7 WHEN '53 12 * * *' THEN 8
+                        WHEN '27 14 * * *' THEN 9 WHEN '0 16 * * *' THEN 10
+                        ELSE NULL END
+                )
+                ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
+                SET job_id=EXCLUDED.job_id, status=EXCLUDED.status
+            """, (session_id, run_id, run_attempt, schedule_cron,
+                  job_id, schedule_cron))
     logger.info("RESEARCH_QUEUE stage=job_queued job_id=%s timeframe=%s pages=%s", job_id, timeframe, pages)
     return {
         "job_id": job_id, "status": "queued", "timeframe": timeframe,
         "pages": pages, "symbols": list(MAJOR_PAIRS),
         "research_only": True, "execution_enabled": False,
         "orders_submitted": False,
+    }
+
+
+@app.get("/research/sessions/daily")
+def get_research_sessions_daily(
+    session_date: date | None = Query(default=None),
+    x_start_key: str | None = Header(default=None),
+):
+    """Auditable EAT daily accounting; monitor-only starts never count as work."""
+    _require_start_key(x_start_key)
+    with _connect() as conn:
+        rows = conn.execute("""
+            SELECT status, COUNT(*),
+                   COALESCE(SUM(work_seconds + CASE
+                       WHEN status='running' AND work_started_at IS NOT NULL
+                       THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - work_started_at)))
+                       ELSE 0 END), 0),
+                   COUNT(*) FILTER (WHERE work_seconds > 0 OR
+                       (status='running' AND work_started_at IS NOT NULL))
+            FROM research_tournament_sessions
+            WHERE session_date_eat=COALESCE(
+                %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date
+            )
+            GROUP BY status
+        """, (session_date if isinstance(session_date, date) else None,)).fetchall()
+        details = conn.execute("""
+            SELECT session_id, workflow_run_id, workflow_attempt, session_number,
+                   scheduled_cron, job_id, status, requested_at, work_started_at,
+                   work_finished_at,
+                   work_seconds + CASE
+                       WHEN status='running' AND work_started_at IS NOT NULL
+                       THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - work_started_at)))
+                       ELSE 0 END,
+                   progress_started_json, progress_snapshot_json, checkpoint_delta_json,
+                   error_code
+            FROM research_tournament_sessions
+            WHERE session_date_eat=COALESCE(
+                %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date
+            )
+            ORDER BY requested_at
+        """, (session_date if isinstance(session_date, date) else None,)).fetchall()
+    totals = {str(row[0]): {"sessions": int(row[1]), "work_seconds": float(row[2]),
+                            "sessions_with_work": int(row[3])} for row in rows}
+    # A queued/resume handoff counts only after measurable worker time accrued.
+    # This prevents M1-blocked or monitor-only workflow starts consuming quota.
+    work_sessions = sum(item["sessions_with_work"] for item in totals.values())
+    return {
+        "session_date_eat": ((session_date if isinstance(session_date, date) else None) or (datetime.now(timezone.utc) + timedelta(hours=3)).date()).isoformat(),
+        "daily_quota": 10, "sessions_with_actual_work": work_sessions,
+        "quota_remaining": max(0, 10 - work_sessions),
+        "totals_by_status": totals,
+        "sessions": [{
+            "session_id": row[0], "workflow_run_id": row[1],
+            "workflow_attempt": row[2], "session_number": row[3],
+            "scheduled_cron": row[4], "job_id": row[5], "status": row[6],
+            "requested_at": row[7].isoformat() if row[7] else None,
+            "work_started_at": row[8].isoformat() if row[8] else None,
+            "work_finished_at": row[9].isoformat() if row[9] else None,
+            "work_seconds": float(row[10] or 0),
+            "progress_started": row[11] or {},
+            "progress_finished": row[12] or {},
+            "checkpoint_delta": row[13] or {},
+            "error_code": row[14],
+        } for row in details],
+        "research_only": True, "execution_enabled": False, "orders_submitted": False,
     }
 
 
@@ -3365,6 +4222,50 @@ def ctrader_demo_gold_analysis(
         raise HTTPException(status_code=503, detail="XAUUSD DEMO analysis could not verify complete market data.") from exc
 
 
+def _record_preintent_block(*, account_id, symbol, status, reason, reason_code, stage, identity=None, candidate=None, details=None):
+    """Write one idempotent, append-only event for a blocked pre-intent decision."""
+    candidate = candidate if isinstance(candidate, dict) else {}
+    context = dict(details or {})
+    # Capture only non-secret cohort and candle/price identity fields. If the
+    # caller has no signal key, the same market candidate still deduplicates,
+    # while a genuinely new candle/price setup receives a distinct event key.
+    identity_fields = (
+        "signal_key", "timestamp", "candle_timestamp", "m15_timestamp",
+        "h1_timestamp", "h4_timestamp", "side", "strategy_name",
+        "strategy_version", "entry_price", "stop_loss", "take_profit",
+    )
+    candidate_identity = {
+        key: candidate.get(key) for key in identity_fields
+        if candidate.get(key) is not None
+    }
+    stable_identity = identity if identity is not None else candidate_identity
+    for source, target in (
+        ("strategy_name", "strategy_name"),
+        ("strategy", "strategy_name"),
+        ("strategy_version", "strategy_version"),
+        ("side", "side"),
+        ("signal", "side"),
+        ("market_regime", "market_regime"),
+        ("regime", "market_regime"),
+        ("timestamp", "candle_timestamp"),
+        ("candle_timestamp", "candle_timestamp"),
+        ("m15_timestamp", "candle_timestamp"),
+    ):
+        if target not in context and candidate.get(source) is not None:
+            context[target] = candidate[source]
+    key_material = json.dumps(
+        [account_id, symbol.upper(), status, reason_code, stage, stable_identity],
+        sort_keys=True, separators=(",", ":"), default=str,
+    )
+    dedupe_key = hashlib.sha256(key_material.encode("utf-8")).hexdigest()
+    with _connect() as conn:
+        return record_preintent_decision_event(
+            conn, account_id=account_id, symbol=symbol, status=status,
+            reason=reason, reason_code=reason_code, rejection_stage=stage,
+            dedupe_key=dedupe_key, details=context,
+        )
+
+
 @app.post("/ctrader/execute-candidate")
 def ctrader_execute_demo_candidate(
     account_id: int = Query(..., gt=0),
@@ -3403,9 +4304,18 @@ def ctrader_execute_demo_candidate(
             ) or candidate.get("reason")
             if not candidate_reason and isinstance(candidate.get("reasons"), list):
                 candidate_reason = "; ".join(str(item) for item in candidate["reasons"][:4])
+            blocked_status = "WAIT_M15_STALE" if evaluated.get("status") == "WAIT_M15_STALE" else "NO_TRADE"
+            blocked_reason = str(candidate_reason or "MTF candidate checks did not produce an eligible setup.")[:240]
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate, status=blocked_status,
+                reason=blocked_reason, reason_code="CANDIDATE_NOT_ELIGIBLE",
+                stage="candidate_evaluation",
+                identity=evaluated.get("candle_timestamp") or candidate.get("candle_timestamp") or candidate.get("timestamp") or evaluated.get("last_timestamp") or evaluated.get("status"),
+                details={"classification": candidate.get("classification"), "signal": candidate.get("signal"), "strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side") or candidate.get("signal"), "market_regime": candidate.get("market_regime")},
+            )
             return {
-                "mode": "DEMO", "status": ("WAIT_M15_STALE" if evaluated.get("status") == "WAIT_M15_STALE" else "NO_TRADE"), "symbol": symbol,
-                "reason": str(candidate_reason or "MTF candidate checks did not produce an eligible setup.")[:240],
+                "mode": "DEMO", "status": blocked_status, "symbol": symbol,
+                "reason": blocked_reason,
                 "orders_submitted": False, "candidate": candidate,
             }
         account_state = evaluated["verified_account"]
@@ -3413,12 +4323,30 @@ def ctrader_execute_demo_candidate(
             if has_unresolved_order_intent_for_symbol(
                 conn, account_id=account_id, symbol=symbol,
             ):
+                blocked_reason = "A prior submission for this symbol still requires broker reconciliation."
+                _record_preintent_block(
+                    account_id=account_id, symbol=symbol, candidate=candidate,
+                    status="BLOCKED_UNRESOLVED_SYMBOL_INTENT", reason=blocked_reason,
+                    reason_code="UNRESOLVED_SYMBOL_INTENT", stage="intent_reconciliation",
+                    identity=candidate.get("signal_key"),
+                    details={"strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side"), "market_regime": candidate.get("market_regime")},
+                )
                 return {
                     "mode": "DEMO", "status": "BLOCKED_UNRESOLVED_SYMBOL_INTENT",
-                    "symbol": symbol, "orders_submitted": False,
-                    "reason": "A prior submission for this symbol still requires broker reconciliation.",
+                    "symbol": symbol, "orders_submitted": False, "reason": blocked_reason,
                 }
-        _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        try:
+            _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        except HTTPException as exc:
+            blocked_reason = str(exc.detail or "Risk preflight rejected the candidate.")[:240]
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_RISK_PREFLIGHT", reason=blocked_reason,
+                reason_code="RISK_PREFLIGHT_BLOCKED", stage="risk_preflight",
+                identity=candidate.get("signal_key"),
+                details={"strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side"), "market_regime": candidate.get("market_regime")},
+            )
+            raise
         with _connect() as conn:
             token_row = conn.execute("""
                 SELECT access_token_enc, expires_at
@@ -3426,66 +4354,136 @@ def ctrader_execute_demo_candidate(
                 WHERE id = 1
             """).fetchone()
         if not token_row:
-            raise DemoExecutionError("cTrader authorization is no longer connected.")
+            blocked_reason = "cTrader DEMO authorization is unavailable before intent reservation."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_CREDENTIALS_UNAVAILABLE", reason=blocked_reason,
+                reason_code="CTRADER_CREDENTIALS_UNAVAILABLE",
+                stage="credentials_preflight", identity=candidate.get("signal_key"),
+            )
+            raise DemoExecutionError(blocked_reason)
         access_enc, expires_at = token_row
         expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
         if expiry <= datetime.now(timezone.utc):
-            raise DemoExecutionError("cTrader access token expired before execution.")
-        access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
-        client_id = _required("CTRADER_CLIENT_ID")
-        client_secret = _required("CTRADER_CLIENT_SECRET")
+            blocked_reason = "cTrader DEMO access token expired before intent reservation."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_CREDENTIALS_EXPIRED", reason=blocked_reason,
+                reason_code="CTRADER_ACCESS_TOKEN_EXPIRED",
+                stage="credentials_preflight", identity=candidate.get("signal_key"),
+            )
+            raise DemoExecutionError(blocked_reason)
+        try:
+            access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
+            client_id = _required("CTRADER_CLIENT_ID")
+            client_secret = _required("CTRADER_CLIENT_SECRET")
+        except (InvalidToken, UnicodeError, RuntimeError) as exc:
+            blocked_reason = f"cTrader DEMO credentials could not be verified before intent reservation ({type(exc).__name__})."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_CREDENTIALS_INVALID", reason=blocked_reason,
+                reason_code="CTRADER_CREDENTIALS_INVALID",
+                stage="credentials_preflight", identity=candidate.get("signal_key"),
+            )
+            raise DemoExecutionError(blocked_reason) from exc
 
         # Broker-calculated margin caps MTF volume before any order intent is sent.
-        contract_response = fetch_demo_symbol_contract(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, account_id=account_id, symbol=symbol,
-        )
+        try:
+            contract_response = fetch_demo_symbol_contract(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id, symbol=symbol,
+            )
+        except (CTraderAuthError, RuntimeError, ValueError, TimeoutError) as exc:
+            blocked_reason = f"Broker contract lookup failed before intent reservation ({type(exc).__name__})."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_BROKER_CONTRACT_UNAVAILABLE", reason=blocked_reason,
+                reason_code="BROKER_CONTRACT_FETCH_FAILED",
+                stage="broker_contract_preflight", identity=candidate.get("signal_key"),
+            )
+            raise
         contract = contract_response.get("contract", {})
         if int(account_state.get("pending_orders_count", 0)) > 0:
+            blocked_reason = "Existing pending orders make available margin uncertain."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate, status="BLOCKED_PENDING_ORDER_MARGIN",
+                reason=blocked_reason, reason_code="PENDING_ORDER_MARGIN_UNCERTAIN",
+                stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+                details={"strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side"), "market_regime": candidate.get("market_regime")},
+            )
             return {
                 "mode": "DEMO", "status": "BLOCKED_PENDING_ORDER_MARGIN",
-                "symbol": symbol, "orders_submitted": False,
-                "reason": "Existing pending orders make available margin uncertain.",
+                "symbol": symbol, "orders_submitted": False, "reason": blocked_reason,
             }
         free_margin = account_state.get("free_margin")
+        try:
+            free_margin_value = float(free_margin)
+        except (TypeError, ValueError, OverflowError):
+            free_margin_value = float("nan")
         if (contract_response.get("mode") != "DEMO"
                 or contract_response.get("account_id") != account_id
                 or not account_state.get("used_margin_verified")
-                or free_margin is None or float(free_margin) <= 0):
+                or not isfinite(free_margin_value) or free_margin_value <= 0):
+            blocked_reason = "Broker contract or available margin could not be verified."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate, status="BLOCKED_MARGIN_UNVERIFIED",
+                reason=blocked_reason, reason_code="BROKER_MARGIN_UNVERIFIED",
+                stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+            )
             return {
                 "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
-                "symbol": symbol, "orders_submitted": False,
-                "reason": "Broker contract or available margin could not be verified.",
+                "symbol": symbol, "orders_submitted": False, "reason": blocked_reason,
             }
         trial_volumes = candidate_margin_volumes(
             int(candidate["volume_protocol_units"]),
             int(contract["min_volume"]), int(contract["step_volume"]),
         )
-        margin_snapshot = fetch_demo_expected_margin(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, account_id=account_id,
-            symbol_id=int(candidate["symbol_id"]), volumes=trial_volumes,
-            fallback_money_digits=int(account_state["money_digits"]),
-        )
+        try:
+            margin_snapshot = fetch_demo_expected_margin(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                symbol_id=int(candidate["symbol_id"]), volumes=trial_volumes,
+                fallback_money_digits=int(account_state["money_digits"]),
+            )
+        except (CTraderAuthError, RuntimeError, ValueError, TimeoutError) as exc:
+            blocked_reason = f"Broker expected-margin lookup failed before intent reservation ({type(exc).__name__})."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_EXPECTED_MARGIN_UNAVAILABLE", reason=blocked_reason,
+                reason_code="EXPECTED_MARGIN_FETCH_FAILED",
+                stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+            )
+            raise
         if (margin_snapshot.get("mode") != "DEMO"
                 or margin_snapshot.get("account_id") != account_id
                 or margin_snapshot.get("symbol_id") != int(candidate["symbol_id"])
                 or margin_snapshot.get("orders_submitted") is not False):
+            blocked_reason = "Broker expected-margin response failed account/symbol verification."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate, status="BLOCKED_MARGIN_UNVERIFIED",
+                reason=blocked_reason, reason_code="EXPECTED_MARGIN_RESPONSE_INVALID",
+                stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+            )
             return {
                 "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
-                "symbol": symbol, "orders_submitted": False,
-                "reason": "Broker expected-margin response failed account/symbol verification.",
+                "symbol": symbol, "orders_submitted": False, "reason": blocked_reason,
             }
         margin_choice = select_margin_compatible_volume(
             margins=margin_snapshot["margins"], side=candidate["side"],
-            free_margin=float(free_margin), reserve_fraction=0.50,
+            free_margin=free_margin_value, reserve_fraction=0.50,
         )
         if margin_choice is None:
+            blocked_reason = "Broker minimum volume exceeds the reserved free-margin limit."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate, status="BLOCKED_INSUFFICIENT_MARGIN",
+                reason=blocked_reason, reason_code="INSUFFICIENT_FREE_MARGIN",
+                stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+                details={"free_margin": free_margin_value},
+            )
             return {
                 "mode": "DEMO", "status": "BLOCKED_INSUFFICIENT_MARGIN",
                 "symbol": symbol, "orders_submitted": False,
-                "reason": "Broker minimum volume exceeds the reserved free-margin limit.",
-                "free_margin": float(free_margin),
+                "reason": blocked_reason, "free_margin": free_margin_value,
             }
         original_volume = int(candidate["volume_protocol_units"])
         selected_volume = int(margin_choice["volume"])
@@ -3506,7 +4504,18 @@ def ctrader_execute_demo_candidate(
             "volume_reduced_for_margin": selected_volume < original_volume,
             "broker_expected_margin_verified": True,
         }
-        _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        try:
+            _preflight(candidate=candidate, account_state=account_state, account_id=account_id)
+        except HTTPException as exc:
+            blocked_reason = str(exc.detail or "Risk preflight rejected the candidate.")[:240]
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_RISK_PREFLIGHT", reason=blocked_reason,
+                reason_code="RISK_PREFLIGHT_BLOCKED", stage="risk_preflight",
+                identity=candidate.get("signal_key"),
+                details={"strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side"), "market_regime": candidate.get("market_regime")},
+            )
+            raise
         request = build_demo_market_order_request(
             account_id=account_id, symbol_id=int(candidate["symbol_id"]),
             side=candidate["side"], volume=selected_volume,
@@ -3765,13 +4774,22 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             manager_snapshot.get("open_positions_count"),
             float(manager_snapshot.get("net_unrealized_pnl", 0.0)),
         )
+        if decision.get("action") == "PROTECTION_INTERVENTION_REQUIRED":
+            return {
+                "mode": "DEMO", "status": "PROTECTION_INTERVENTION_REQUIRED",
+                "account_id": account_id,
+                "reason": decision.get("reason"),
+                "unprotected_position_ids": decision.get("unprotected_position_ids", []),
+                "orders_submitted": False, "live_trading_enabled": False,
+                "new_entries_allowed": False,
+            }
         if decision.get("action") == "CLOSE_WEAKER":
             by_id = {int(p["position_id"]): p for p in manager_snapshot["open_positions"]}
             target = by_id.get(int(decision["position_id"]))
             keeper = by_id.get(int(decision["keep_position_id"])) if decision.get("keep_position_id") is not None else None
             if (not target or (decision.get("keep_position_id") is not None and not keeper)
                     or not target.get("volume_protocol_units")
-                    or (keeper is not None and (keeper.get("stop_loss") is None or keeper.get("take_profit") is None))):
+                    or (keeper is not None and not _position_has_verified_protection(keeper))):
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_HELD", "account_id": account_id,
                     "reason": "position_volume_or_retained_protection_unverified",
@@ -3793,11 +4811,16 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 fresh_target_pnl=fresh_target_pnl,
                 fresh_combined_pnl=combined,
             )
+            protection_gate_failed = (
+                decision.get("exit_trigger") == "MISSING_BROKER_STOP_LOSS"
+                and not _position_has_verified_stop_loss(fresh_target)
+            )
             expected_keeper_id = decision.get("keep_position_id")
             keeper_state_invalid = (
                 (expected_keeper_id is None and len(fresh_by_id) != 1)
                 or (expected_keeper_id is not None and (
                     fresh_keeper is None or len(fresh_by_id) != 2
+                    or not _position_has_verified_protection(fresh_keeper)
                     or fresh_keeper.get("stop_loss") != keeper["stop_loss"]
                     or fresh_keeper.get("take_profit") != keeper["take_profit"]
                 ))
@@ -3806,7 +4829,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     or not fresh.get("account_classification_confirmed")
                     or not fresh.get("trading_permission_confirmed")
                     or fresh.get("account_id") != account_id
-                    or profit_gate_failed or len(fresh_by_id) not in (1, 2)
+                    or profit_gate_failed or protection_gate_failed or len(fresh_by_id) not in (1, 2)
                     or not fresh_target or keeper_state_invalid
                     or int(fresh_target.get("volume_protocol_units", 0)) != int(target["volume_protocol_units"])):
                 return {
@@ -3838,8 +4861,24 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 """, (account_id, int(fresh_target["position_id"]),
                       int(fresh_keeper["position_id"]) if fresh_keeper else None)).fetchone()
             if not reserved:
-                # The durable one-shot close intent prevents a duplicate close,
-                # but it must not starve independent entry opportunities.
+                # A normal profit-exit intent must not starve independent
+                # entry opportunities. An unprotected position is different:
+                # if it is still in the broker snapshot, keep the entry gate
+                # closed until a human resolves the one-shot close outcome.
+                if decision.get("exit_trigger") == "MISSING_BROKER_STOP_LOSS":
+                    logger.error(
+                        "DEMO unprotected position still open after prior close attempt; blocking entries position_id=%s",
+                        int(fresh_target["position_id"]),
+                    )
+                    return {
+                        "mode": "DEMO", "status": "PROTECTION_INTERVENTION_REQUIRED",
+                        "account_id": account_id,
+                        "reason": "unprotected_position_close_already_attempted_and_position_still_open",
+                        "unprotected_position_ids": [int(fresh_target["position_id"])],
+                        "requires_manual_intervention": True,
+                        "new_entries_allowed": False, "orders_submitted": False,
+                        "retry_allowed": False, "live_trading_enabled": False,
+                    }
                 logger.info(
                     "DEMO profit close already attempted position_id=%s; continuing entry scan without retry",
                     int(fresh_target["position_id"]),
@@ -3872,6 +4911,19 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     """, (str(exit_result.get("status", "UNKNOWN")),
                           json.dumps(exit_result, default=str),
                           account_id, int(fresh_target["position_id"])))
+                if (decision.get("exit_trigger") == "MISSING_BROKER_STOP_LOSS"
+                        and exit_result.get("status") != "RISK_EXIT_CONFIRMED"):
+                    return {
+                        "mode": "DEMO", "status": "PROTECTION_INTERVENTION_REQUIRED",
+                        "account_id": account_id,
+                        "reason": "unprotected_position_close_not_confirmed",
+                        "unprotected_position_ids": [int(fresh_target["position_id"])],
+                        "requires_manual_intervention": True,
+                        "new_entries_allowed": False,
+                        "profit_manager": decision, "result": exit_result,
+                        "orders_submitted": bool(exit_result.get("orders_submitted")),
+                        "live_trading_enabled": False, "retry_allowed": False,
+                    }
                 return {
                     "mode": "DEMO", "status": exit_result.get("status"), "account_id": account_id,
                     "profit_manager": decision, "result": exit_result,
@@ -4145,3 +5197,48 @@ def ctrader_dashboard_data(x_start_key: str | None = Header(default=None)):
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
         logger.exception("Read-only dashboard snapshot failed; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="DEMO broker trade snapshot could not be verified.") from exc
+
+
+@app.get("/strategy/performance/daily")
+def strategy_performance_daily(
+    start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read-only per-strategy daily DEMO executions, realized PnL, and rejection reasons."""
+    _require_start_key(x_start_key)
+    nairobi = timezone(timedelta(hours=3))
+    today = datetime.now(nairobi).date()
+    try:
+        report_start = date.fromisoformat(start_date) if start_date else today - timedelta(days=29)
+        report_end = date.fromisoformat(end_date) if end_date else today
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Dates must use YYYY-MM-DD.") from exc
+    if report_start > report_end:
+        raise HTTPException(status_code=422, detail="start_date must be on or before end_date.")
+    if (report_end - report_start).days > 365:
+        raise HTTPException(status_code=422, detail="The report range cannot exceed 366 calendar days.")
+    try:
+        with _connect() as conn:
+            accounts = conn.execute(
+                "SELECT DISTINCT account_id FROM demo_order_intents ORDER BY account_id"
+            ).fetchall()
+            if not accounts:
+                return build_daily_strategy_performance(
+                    [], start_date=report_start, end_date=report_end,
+                )
+            if len(accounts) != 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Multiple account ledgers exist; account attribution must be resolved before reporting.",
+                )
+            account_id = int(accounts[0][0])
+            return get_daily_strategy_performance(
+                conn, account_id=account_id,
+                start_date=report_start, end_date=report_end,
+            )
+    except HTTPException:
+        raise
+    except (RuntimeError, ValueError, TypeError) as exc:
+        logger.exception("Daily strategy performance report failed; exception_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Daily strategy performance report is unavailable.") from exc

@@ -247,6 +247,8 @@ def test_execution_audit_uses_fresh_candidate_side_and_preserves_scan_signal():
         {
             "signal": "BUY", "side": "BUY", "candle_timestamp": 160,
             "direction_selection": {"reason": "fresh_candle_recomputed"},
+            "entry_price": 1.2500, "stop_loss": 1.2480, "take_profit": 1.2540,
+            "volume_protocol_units": 500000,
         },
     )
     assert audit["signal"] == "BUY"
@@ -254,6 +256,10 @@ def test_execution_audit_uses_fresh_candidate_side_and_preserves_scan_signal():
     assert audit["scan_signal"] == "SELL"
     assert audit["scan_candle_timestamp"] == 100
     assert audit["executed_candle_timestamp"] == 160
+    assert audit["planned_entry_price"] == 1.2500
+    assert audit["planned_stop_loss_price"] == 1.2480
+    assert audit["planned_take_profit_price"] == 1.2540
+    assert audit["planned_volume_protocol_units"] == 500000
 
 
 def test_execution_audit_rejects_candidate_signal_side_disagreement():

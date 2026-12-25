@@ -22,6 +22,7 @@ from ctrader_session import (
     build_demo_reconcile_request, build_demo_cancel_order_request,
 )
 from config import DEFAULT_RISK_LIMITS, LIVE_TRADING_ENABLED, MODE
+from ctrader_connection_lock import serialize_ctrader_connection
 
 
 class DemoExecutionError(RuntimeError):
@@ -544,7 +545,11 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                             "retry_allowed": False,
                         })
                     else:
-                        finish({"status": "NOT_SENT", "orders_submitted": False, "retry_allowed": False})
+                        finish({
+                            "status": "NOT_SENT", "orders_submitted": False,
+                            "stage": stage["value"], "reason": "account_auth_mismatch",
+                            "retry_allowed": False,
+                        })
                     return
                 if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
                     stage["value"] = "account_auth"
@@ -868,6 +873,7 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
         ) from exc
 
 
+@serialize_ctrader_connection
 def close_demo_position_for_profit(*, client_id, client_secret, access_token,
                                    account_id, target_position_id, target_volume,
                                    keep_position_id=None, expected_stop_loss=None,
@@ -929,20 +935,36 @@ def close_demo_position_for_profit(*, client_id, client_secret, access_token,
 
         def on_connected(_client):
             client.send(build_application_auth_request(client_id, client_secret)).addErrback(
-                lambda _failure: finish({"status": "NOT_SENT", "orders_submitted": False, "retry_allowed": False})
+                lambda failure: finish({
+                    "status": "NOT_SENT", "orders_submitted": False,
+                    "stage": stage["value"],
+                    "transport_error_type": type(getattr(failure, "value", failure)).__name__,
+                    "retry_allowed": False,
+                })
             )
 
         def on_message(_client, message):
             try:
                 if message.payloadType == ProtoOAErrorRes().payloadType:
-                    finish({"status": "UNKNOWN" if sent["value"] else "NOT_SENT",
-                            "orders_submitted": sent["value"],
-                            "requires_manual_intervention": sent["value"], "retry_allowed": False})
+                    error = Protobuf.extract(message)
+                    finish({
+                        "status": "UNKNOWN" if sent["value"] else "NOT_SENT",
+                        "orders_submitted": sent["value"],
+                        "requires_manual_intervention": sent["value"],
+                        "stage": stage["value"],
+                        "broker_error": str(getattr(error, "errorCode", "unknown")),
+                        "retry_allowed": False,
+                    })
                     return
                 if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
                     stage["value"] = "account_auth"
                     client.send(account_auth).addErrback(
-                        lambda _failure: finish({"status": "NOT_SENT", "orders_submitted": False, "retry_allowed": False})
+                        lambda failure: finish({
+                            "status": "NOT_SENT", "orders_submitted": False,
+                            "stage": stage["value"],
+                            "transport_error_type": type(getattr(failure, "value", failure)).__name__,
+                            "retry_allowed": False,
+                        })
                     )
                     return
                 if stage["value"] == "account_auth" and message.payloadType == ProtoOAAccountAuthRes().payloadType:
