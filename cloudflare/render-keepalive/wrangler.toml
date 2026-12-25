@@ -1,0 +1,9 @@
+name = "forex-render-keepalive"
+main = "worker.js"
+compatibility_date = "2026-12-25"
+
+[triggers]
+crons = ["*/10 * * * *"]
+
+[vars]
+RENDER_HEALTH_URL = "https://forex-signal-engine-v2.onrender.com/health"
