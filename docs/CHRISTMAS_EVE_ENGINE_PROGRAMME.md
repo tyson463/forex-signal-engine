@@ -272,3 +272,10 @@ The exact-cell strategy-switch controller now has a draft persistence path. It s
 Shadow strategy evaluation must use a completed, read-only research tournament job as its evidence source. The API loads the persisted specialist holdout report server-side; caller-supplied candidate rows and validation hashes are not trusted. Candidate identity is exact to strategy version, pair, BUY/SELL, regime, session and exit profile. Holdout profit factor and chronological drawdown must be present and are joined to the same complete result-artifact hash. Missing timestamps, incomplete risk metrics, unverified cells or unfinished jobs cannot qualify. The current assignment and pending switching state are persisted separately from append-only decision events.
 
 This remains a shadow-only research mechanism. It does not route M1 signals or place/manage trades. Independent chronological switching replay and evidence sufficiency remain required before any integration or promotion.
+
+
+### Multi-specialist conditional switching and independent replay
+
+Do not collapse a context cell to one winning specialist during discovery. Retain every evidence-qualified strategy/version in the research lab for that exact cell so the conditional orchestration layer can compare challengers. The orchestrator alone determines assignment and switching under the context-specific regime, session, direction and exit profile.
+
+The evaluation sequence is three-way and chronological within each contiguous market-data segment: 60% training, 20% untouched specialist validation, then a later 20% independent switching-policy replay holdout. Purge shared overlapping-market clusters across all three partitions and exclude trades whose outcome horizon crosses a split. Only specialists validated on the middle partition may be considered by the final replay. Compare conditional switching with fixed-specialist and first-assignment/no-switch baselines; preserve missing outcomes as missing. Keep replay research-only until it has sufficient independent, cost-complete evidence.
