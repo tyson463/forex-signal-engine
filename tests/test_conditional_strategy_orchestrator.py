@@ -1,0 +1,129 @@
+import pytest
+
+from conditional_strategy_orchestrator import evaluate_strategy_switch
+
+
+CONFIG = {
+    "walk_forward_verified": True,
+    "calibration_id": "wf-calibration-2026-12",
+    "validation_data_hash": "holdout-sha256",
+    "switch_margin_r": 0.05,
+    "confirmation_cycles": 2,
+    "minimum_dwell_seconds": 60,
+    "maximum_evidence_age_seconds": 86400,
+    "minimum_independent_clusters": 30,
+    "minimum_trades": 48,
+    "maximum_drawdown_r": 4.0,
+}
+CONTEXT = {
+    "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+    "session": "LONDON", "exit_profile": "FIXED_1_5R",
+    "regime_confidence": 0.9, "minimum_regime_confidence": 0.7,
+    "data_quality_ok": True, "quotes_fresh": True,
+}
+NOW = 1_800_000_000
+
+
+def candidate(strategy, lower, expectancy, *, status="VALIDATED_FOR_THIS_CELL",
+              data_hash="holdout-sha256", validated_at=NOW - 60,
+              clusters=40, trades=60, drawdown=1.5, pf=1.4):
+    return {
+        "strategy": strategy, "strategy_version": "v1",
+        "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+        "session": "LONDON", "exit_profile": "FIXED_1_5R",
+        "status": status, "validation_data_hash": data_hash,
+        "validated_at": validated_at,
+        "adjusted_lower_bound_r": lower,
+        "expectancy_r_per_cluster": expectancy,
+        "independent_cluster_count": clusters, "trade_count": trades,
+        "max_drawdown_r": drawdown, "profit_factor": pf,
+    }
+
+
+def test_initial_assignment_requires_confirmation_and_stays_shadow_only():
+    a = candidate("specialist-a", 0.12, 0.25)
+    first = evaluate_strategy_switch(context=CONTEXT, candidates=[a], now=NOW, config=CONFIG)
+    assert first["status"] == "HOLD_CANDIDATE"
+    assert first["consecutive_confirmations"] == 1
+    second = evaluate_strategy_switch(
+        context=CONTEXT, candidates=[a], now=NOW + 1, config=CONFIG,
+        switch_state={"pending_challenger": ["specialist-a", "v1"],
+                      "consecutive_confirmations": 1},
+    )
+    assert second["status"] == "PROPOSE_INITIAL_ASSIGNMENT"
+    assert second["execution_enabled"] is False
+    assert second["orders_submitted"] is False
+    assert second["live_trading_enabled"] is False
+
+
+def test_switch_requires_margin_confirmation_and_minimum_dwell():
+    incumbent = candidate("incumbent", 0.10, 0.20)
+    challenger = candidate("challenger", 0.20, 0.30)
+    state = {"incumbent_assigned_at": NOW - 120}
+    first = evaluate_strategy_switch(context=CONTEXT, candidates=[incumbent, challenger],
+        current_assignment=incumbent, switch_state=state, now=NOW, config=CONFIG)
+    assert first["status"] == "HOLD_CANDIDATE"
+    second = evaluate_strategy_switch(context=CONTEXT, candidates=[incumbent, challenger],
+        current_assignment=incumbent,
+        switch_state={**state, "pending_challenger": ["challenger", "v1"],
+                      "consecutive_confirmations": 1},
+        now=NOW + 1, config=CONFIG)
+    assert second["status"] == "PROPOSE_SWITCH"
+    assert second["selected"]["strategy"] == "challenger"
+
+
+def test_candidate_from_other_direction_is_not_used_to_reverse_context():
+    sell = candidate("sell-only", 0.4, 0.5)
+    sell["direction"] = "SELL"
+    result = evaluate_strategy_switch(context=CONTEXT, candidates=[sell], now=NOW, config=CONFIG)
+    assert result["status"] == "NO_QUALIFIED_STRATEGY"
+
+
+def test_negative_stale_unvalidated_and_wrong_dataset_candidates_are_excluded():
+    rows = [
+        candidate("negative", -0.1, 0.1),
+        candidate("stale", 0.1, 0.2, validated_at=NOW - 100000),
+        candidate("unvalidated", 0.1, 0.2, status="RESEARCH_CANDIDATE"),
+        candidate("wrong-data", 0.1, 0.2, data_hash="different"),
+    ]
+    result = evaluate_strategy_switch(context=CONTEXT, candidates=rows, now=NOW, config=CONFIG)
+    assert result["status"] == "NO_QUALIFIED_STRATEGY"
+    assert result["eligible_candidate_count"] == 0
+    assert len(result["rejected_candidates"]) == 4
+
+
+def test_uncertain_regime_or_bad_quotes_blocks_switch_evaluation():
+    context = {**CONTEXT, "regime_confidence": 0.2}
+    result = evaluate_strategy_switch(context=context, candidates=[candidate("a", 0.2, 0.3)],
+                                       now=NOW, config=CONFIG)
+    assert result["reason"] == "REGIME_CLASSIFICATION_UNCERTAIN"
+    context = {**CONTEXT, "quotes_fresh": False}
+    result = evaluate_strategy_switch(context=context, candidates=[candidate("a", 0.2, 0.3)],
+                                       now=NOW, config=CONFIG)
+    assert result["reason"] == "CONTEXT_DATA_QUALITY_OR_FRESHNESS_FAILED"
+
+
+def test_insufficient_sample_and_excessive_drawdown_are_excluded():
+    rows = [candidate("thin", 0.2, 0.3, clusters=5),
+            candidate("deep-dd", 0.2, 0.3, drawdown=8.0)]
+    result = evaluate_strategy_switch(context=CONTEXT, candidates=rows, now=NOW, config=CONFIG)
+    assert result["eligible_candidate_count"] == 0
+
+
+def test_switch_config_must_be_walk_forward_calibrated():
+    with pytest.raises(ValueError):
+        evaluate_strategy_switch(context=CONTEXT, candidates=[], now=NOW,
+                                 config={**CONFIG, "walk_forward_verified": False})
+
+
+def test_dwell_period_prevents_rapid_strategy_flipping():
+    incumbent = candidate("incumbent", 0.10, 0.2)
+    challenger = candidate("challenger", 0.3, 0.4)
+    result = evaluate_strategy_switch(context=CONTEXT, candidates=[incumbent, challenger],
+        current_assignment=incumbent,
+        switch_state={"incumbent_assigned_at": NOW - 5,
+                      "pending_challenger": ["challenger", "v1"],
+                      "consecutive_confirmations": 1},
+        now=NOW, config=CONFIG)
+    assert result["status"] == "HOLD_CANDIDATE"
+    assert result["reason"] == "MINIMUM_DWELL_NOT_MET"
