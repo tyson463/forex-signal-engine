@@ -3445,6 +3445,26 @@ def ctrader_demo_gold_analysis(
         raise HTTPException(status_code=503, detail="XAUUSD DEMO analysis could not verify complete market data.") from exc
 
 
+def _journal_execution_rejection(*, account_id, symbol, stage, reason_code,
+                                  reason_detail, event_status="BLOCKED",
+                                  client_order_id=None, side=None, context=None):
+    """Best-effort append-only audit; never changes the guarded execution decision."""
+    try:
+        with _connect() as event_conn:
+            record_rejection_event(
+                event_conn,
+                event_key=f"execution:{account_id}:{str(symbol).upper()}:{stage}:{reason_code}:{client_order_id or 'pre-intent'}",
+                stage=stage, reason_code=reason_code,
+                source_component="ctrader_execute_demo_candidate",
+                event_status=event_status, account_id=account_id,
+                symbol=symbol, side=side, correlation_id=client_order_id,
+                reason_detail=str(reason_detail)[:1000],
+                context=context or {"orders_submitted": False},
+            )
+    except Exception:
+        logger.exception("Could not persist execution rejection event stage=%s reason=%s", stage, reason_code)
+
+
 @app.post("/ctrader/execute-candidate")
 def ctrader_execute_demo_candidate(
     account_id: int = Query(..., gt=0),
@@ -3453,10 +3473,19 @@ def ctrader_execute_demo_candidate(
 ):
     """Evaluate and, only when explicitly enabled, submit one idempotent DEMO candidate."""
     _require_start_key(x_start_key)
+    def journal_block(stage, reason_code, detail, *, status="BLOCKED", client_order_id=None, side=None, context=None):
+        _journal_execution_rejection(
+            account_id=account_id, symbol=symbol, stage=stage,
+            reason_code=reason_code, reason_detail=detail,
+            event_status=status, client_order_id=client_order_id,
+            side=side, context=context,
+        )
     if (os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
             and os.getenv("ENABLE_MTF_DEMO_FALLBACK", "false").strip().lower() != "true"):
+        journal_block("STRATEGY","LEGACY_MTF_FALLBACK_DISABLED","Legacy MTF entries are disabled; the M1 candle engine is primary.")
         raise HTTPException(status_code=409, detail="Legacy MTF entries are disabled; the M1 candle engine is primary.")
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
+        journal_block("ACCOUNT","AUTONOMOUS_DEMO_EXECUTION_DISABLED","Autonomous DEMO execution is disabled.")
         raise HTTPException(status_code=409, detail="Autonomous DEMO execution is disabled.")
     try:
         evaluated = ctrader_demo_candidate(
@@ -3483,6 +3512,7 @@ def ctrader_execute_demo_candidate(
             ) or candidate.get("reason")
             if not candidate_reason and isinstance(candidate.get("reasons"), list):
                 candidate_reason = "; ".join(str(item) for item in candidate["reasons"][:4])
+            journal_block("STRATEGY",str(candidate.get("classification") or "CANDIDATE_NOT_ELIGIBLE").upper()[:80],candidate_reason or candidate.get("reason") or "Candidate not eligible.",context={"classification":candidate.get("classification"),"orders_submitted":False})
             return {
                 "mode": "DEMO", "status": ("WAIT_M15_STALE" if evaluated.get("status") == "WAIT_M15_STALE" else "NO_TRADE"), "symbol": symbol,
                 "reason": str(candidate_reason or "MTF candidate checks did not produce an eligible setup.")[:240],
@@ -3493,6 +3523,7 @@ def ctrader_execute_demo_candidate(
             if has_unresolved_order_intent_for_symbol(
                 conn, account_id=account_id, symbol=symbol,
             ):
+                journal_block("RECONCILIATION","UNRESOLVED_SYMBOL_INTENT","A prior submission for this symbol still requires broker reconciliation.")
                 return {
                     "mode": "DEMO", "status": "BLOCKED_UNRESOLVED_SYMBOL_INTENT",
                     "symbol": symbol, "orders_submitted": False,
@@ -3506,10 +3537,12 @@ def ctrader_execute_demo_candidate(
                 WHERE id = 1
             """).fetchone()
         if not token_row:
+            journal_block("ACCOUNT","CTRADER_AUTHORIZATION_MISSING","cTrader authorization is no longer connected.")
             raise DemoExecutionError("cTrader authorization is no longer connected.")
         access_enc, expires_at = token_row
         expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
         if expiry <= datetime.now(timezone.utc):
+            journal_block("ACCOUNT","CTRADER_ACCESS_TOKEN_EXPIRED","cTrader access token expired before execution.")
             raise DemoExecutionError("cTrader access token expired before execution.")
         access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
         client_id = _required("CTRADER_CLIENT_ID")
@@ -3522,6 +3555,7 @@ def ctrader_execute_demo_candidate(
         )
         contract = contract_response.get("contract", {})
         if int(account_state.get("pending_orders_count", 0)) > 0:
+            journal_block("RISK","PENDING_ORDERS_MARGIN_UNCERTAIN","Existing pending orders make available margin uncertain.")
             return {
                 "mode": "DEMO", "status": "BLOCKED_PENDING_ORDER_MARGIN",
                 "symbol": symbol, "orders_submitted": False,
@@ -3532,6 +3566,7 @@ def ctrader_execute_demo_candidate(
                 or contract_response.get("account_id") != account_id
                 or not account_state.get("used_margin_verified")
                 or free_margin is None or float(free_margin) <= 0):
+            journal_block("EXECUTION_PRECHECK","MARGIN_UNVERIFIED","Broker contract or available margin could not be verified.")
             return {
                 "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
                 "symbol": symbol, "orders_submitted": False,
@@ -3551,6 +3586,7 @@ def ctrader_execute_demo_candidate(
                 or margin_snapshot.get("account_id") != account_id
                 or margin_snapshot.get("symbol_id") != int(candidate["symbol_id"])
                 or margin_snapshot.get("orders_submitted") is not False):
+            journal_block("EXECUTION_PRECHECK","EXPECTED_MARGIN_RESPONSE_UNVERIFIED","Broker expected-margin response failed account/symbol verification.")
             return {
                 "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
                 "symbol": symbol, "orders_submitted": False,
@@ -3561,6 +3597,7 @@ def ctrader_execute_demo_candidate(
             free_margin=float(free_margin), reserve_fraction=0.50,
         )
         if margin_choice is None:
+            journal_block("RISK","INSUFFICIENT_RESERVED_MARGIN","Broker minimum volume exceeds the reserved free-margin limit.")
             return {
                 "mode": "DEMO", "status": "BLOCKED_INSUFFICIENT_MARGIN",
                 "symbol": symbol, "orders_submitted": False,
