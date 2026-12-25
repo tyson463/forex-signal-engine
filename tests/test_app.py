@@ -842,8 +842,9 @@ def test_scheduled_session_registration_is_idempotent_and_not_work(monkeypatch):
     assert insert[1] == ("123456:1", "123456", 1, "0 2 * * *", "registered", "0 2 * * *")
 
 
-def _completed_specialist_job_row(validation_rows):
+def _completed_specialist_job_row(validation_rows, *, switching_evidence_status="ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY"):
     from datetime import datetime, timezone
+    replay_hash = "independent-replay-validation-hash"
     return (
         "completed",
         {"result_schema_version": 1, "research_only": True,
@@ -859,6 +860,25 @@ def _completed_specialist_job_row(validation_rows):
             "specialist_validation": {
                 "version": "specialist-validation-0.2",
                 "validation_results": validation_rows,
+            },
+            "conditional_strategy_switching_replay": {
+                "status": "REPLAY_COMPLETED",
+                "evidence_status": switching_evidence_status,
+                "research_review_eligible": switching_evidence_status == "ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY",
+                "promotion_eligible": False,
+                "validation_data_hash": replay_hash,
+                "policy_config": {
+                    "walk_forward_verified": True,
+                    "calibration_id": "independent-switch-replay-v1:independent",
+                    "validation_data_hash": replay_hash,
+                    "switch_margin_r": 0.05,
+                    "minimum_dwell_seconds": 900,
+                    "maximum_evidence_age_seconds": 2592000,
+                    "maximum_drawdown_r": 2.0,
+                    "confirmation_cycles": 2,
+                    "minimum_independent_clusters": 30,
+                    "minimum_trades": 48,
+                },
             },
          }},
         datetime(2026, 12, 25, tzinfo=timezone.utc),
@@ -936,6 +956,11 @@ def test_conditional_strategy_shadow_uses_authoritative_completed_job_evidence(m
     assert seen["candidates"][0]["validation_data_hash"] == seen["config"]["validation_data_hash"]
     assert seen["candidates"][0]["profit_factor"] == 1.8
     assert seen["candidates"][0]["max_drawdown_r"] == 0.6
+    # Caller-supplied dwell/sample thresholds are ignored; the completed
+    # independent switching replay is the sole source of policy calibration.
+    assert seen["config"]["minimum_dwell_seconds"] == 900
+    assert seen["config"]["minimum_independent_clusters"] == 30
+    assert seen["config"]["minimum_trades"] == 48
     assert seen["config"]["calibration_id"].startswith("research-job:completed-job-123:")
     assert result["evidence_source"]["research_job_id"] == "completed-job-123"
     assert result["evidence_source"]["candidate_count"] == 1
