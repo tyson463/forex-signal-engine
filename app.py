@@ -67,7 +67,8 @@ from rejection_events import (ensure_rejection_event_schema, record_rejection_ev
 from broker_deal_audit_store import (ensure_broker_deal_audit_schema, persist_broker_deals,
                                      broker_deal_evidence_summary)
 from cost_complete_validation import m15_data_freshness
-from research_sample_archive import archive_configured, load_samples as load_archived_samples, upload_samples as upload_research_samples
+from research_sample_archive import (archive_configured, load_samples as load_archived_samples,
+    upload_sample_chunks as upload_research_sample_chunks, load_sample_page as load_archived_sample_page)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -126,28 +127,19 @@ def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: lis
     if not supervised_rows:
         return 0
     if archive_configured():
-        archive = upload_research_samples(job_id, supervised_rows)
-        conn.execute("""
-            INSERT INTO research_supervised_sample_archives (
-                job_id, object_key, row_count, uncompressed_bytes,
-                compressed_bytes, sha256, archived_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, NOW())
-            ON CONFLICT (job_id) DO UPDATE SET
-                object_key=EXCLUDED.object_key,
-                row_count=EXCLUDED.row_count,
-                uncompressed_bytes=EXCLUDED.uncompressed_bytes,
-                compressed_bytes=EXCLUDED.compressed_bytes,
-                sha256=EXCLUDED.sha256,
-                archived_at=NOW()
-        """, (
-            job_id, archive["object_key"], archive["row_count"],
-            archive["uncompressed_bytes"], archive["compressed_bytes"],
-            archive["sha256"],
-        ))
-        logger.info(
-            "RESEARCH_ARCHIVE stage=verified job_id=%s rows=%s compressed_bytes=%s",
-            job_id, archive["row_count"], archive["compressed_bytes"],
-        )
+        chunks = upload_research_sample_chunks(job_id, supervised_rows)
+        conn.execute("DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s", (job_id,))
+        for archive in chunks:
+            conn.execute("""
+                INSERT INTO research_supervised_sample_archive_chunks (
+                    job_id,chunk_index,start_offset,object_key,row_count,
+                    uncompressed_bytes,compressed_bytes,sha256,archived_at
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,NOW())
+            """, (job_id, archive["chunk_index"], archive["start_offset"],
+                  archive["object_key"], archive["row_count"], archive["uncompressed_bytes"],
+                  archive["compressed_bytes"], archive["sha256"]))
+        logger.info("RESEARCH_ARCHIVE stage=verified job_id=%s chunks=%s rows=%s",
+                    job_id, len(chunks), len(supervised_rows))
         return len(supervised_rows)
 
     rows = (
@@ -481,6 +473,20 @@ def _init_schema() -> None:
                 compressed_bytes BIGINT NOT NULL CHECK (compressed_bytes >= 0),
                 sha256 TEXT NOT NULL,
                 archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_supervised_sample_archive_chunks (
+                job_id TEXT NOT NULL REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
+                chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+                start_offset BIGINT NOT NULL CHECK (start_offset >= 0),
+                object_key TEXT NOT NULL UNIQUE,
+                row_count INTEGER NOT NULL CHECK (row_count > 0),
+                uncompressed_bytes BIGINT NOT NULL CHECK (uncompressed_bytes >= 0),
+                compressed_bytes BIGINT NOT NULL CHECK (compressed_bytes >= 0),
+                sha256 TEXT NOT NULL,
+                archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (job_id, chunk_index)
             )
         """)
         conn.execute("""
@@ -2771,47 +2777,55 @@ def get_research_tournament_samples(
         ).fetchone()
         if not job:
             raise HTTPException(status_code=404, detail="Research job was not found.")
-        archive_row = conn.execute("""
-            SELECT object_key,row_count,sha256
-            FROM research_supervised_sample_archives
-            WHERE job_id=%s
-        """, (job_id,)).fetchone()
-        if archive_row:
-            archive_manifest = {
-                "object_key": archive_row[0],
-                "row_count": int(archive_row[1]),
-                "sha256": archive_row[2],
-            }
-            total = archive_manifest["row_count"]
+        chunk_rows = conn.execute("""
+            SELECT chunk_index,start_offset,object_key,row_count,sha256
+            FROM research_supervised_sample_archive_chunks
+            WHERE job_id=%s ORDER BY start_offset
+        """, (job_id,)).fetchall()
+        archive_manifest = None
+        chunk_manifests = []
+        if chunk_rows:
+            chunk_manifests = [{"chunk_index": int(r[0]), "start_offset": int(r[1]),
+                "object_key": r[2], "row_count": int(r[3]), "sha256": r[4]} for r in chunk_rows]
+            total = sum(item["row_count"] for item in chunk_manifests)
             rows = None
         else:
-            archive_manifest = None
-            total = conn.execute(
-                "SELECT COUNT(*) FROM research_supervised_samples WHERE job_id=%s",
-                (job_id,),
-            ).fetchone()[0]
-            rows = conn.execute("""
-                SELECT sample_index,symbol,strategy,regime,direction,
-                       entry_timestamp,label_end_timestamp,independence_group,
-                       features_json,target,net_pips,net_r,cluster_sample_weight
-                FROM research_supervised_samples
+            archive_row = conn.execute("""
+                SELECT object_key,row_count,sha256 FROM research_supervised_sample_archives
                 WHERE job_id=%s
-                ORDER BY entry_timestamp,symbol,direction,strategy,sample_index
-                LIMIT %s OFFSET %s
-            """, (job_id, limit, offset)).fetchall()
+            """, (job_id,)).fetchone()
+            if archive_row:
+                archive_manifest = {"object_key": archive_row[0],
+                    "row_count": int(archive_row[1]), "sha256": archive_row[2]}
+                total = archive_manifest["row_count"]
+                rows = None
+            else:
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM research_supervised_samples WHERE job_id=%s",
+                    (job_id,),
+                ).fetchone()[0]
+                rows = conn.execute("""
+                    SELECT sample_index,symbol,strategy,regime,direction,
+                           entry_timestamp,label_end_timestamp,independence_group,
+                           features_json,target,net_pips,net_r,cluster_sample_weight
+                    FROM research_supervised_samples
+                    WHERE job_id=%s
+                    ORDER BY entry_timestamp,symbol,direction,strategy,sample_index
+                    LIMIT %s OFFSET %s
+                """, (job_id, limit, offset)).fetchall()
 
     fields = (
         "sample_index", "symbol", "strategy", "regime", "direction",
         "entry_timestamp", "label_end_timestamp", "independence_group",
         "features", "target", "net_pips", "net_r", "cluster_sample_weight",
     )
-    if archive_manifest:
+    if chunk_manifests:
+        page = load_archived_sample_page(chunk_manifests, offset=offset, limit=limit)
+        samples = [{key: row.get(key) for key in fields} for row in page]
+    elif archive_manifest:
         archived_rows = load_archived_samples(archive_manifest)
         page = archived_rows[offset:offset + limit]
-        samples = [
-            {key: row.get(key) for key in fields}
-            for row in page
-        ]
+        samples = [{key: row.get(key) for key in fields} for row in page]
     else:
         samples = [
             {
