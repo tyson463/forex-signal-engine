@@ -396,3 +396,10 @@ A read-only query of the production Neon main branch confirms the production dat
 The latest M1 run at the time of this query is run 4467 (2026-12-25 06:07:43 UTC): seven symbols evaluated, zero signals. M1 request 1331 remains running. The production M15 job has not resumed. This recheck does not establish that current candle data are fresh or that a zero-signal scan reflects model quality; the earlier stale-M15 and holiday-market caveats remain.
 
 The branch correction for the unresolved unprotected-close entry gate passed CI run 1973: 844 tests passed, five warnings, container build succeeded, and container startup plus `/health` smoke test succeeded. The test container reported `mode=DEMO` and `live_trading_enabled=false`. No production change was made.
+
+
+## 21. GBP position-history traceability gap and remediation
+
+Read-only inspection of the production `demo_order_intents` ledger found multiple broker-reconciled GBPUSD closes with realized PnL recorded, including recent negative outcomes. However, the historical result JSON for those intents does not retain the intended entry/stop-loss/take-profit prices or the broker-confirmed protection prices. The ledger can establish the symbol, side, broker position/order IDs, close reconciliation and realized PnL, but it cannot prove whether the particular manually closed GBP position had a valid broker stop-loss immediately before the manual close. Therefore the specific reported GBP incident remains un-attributed; no stop-loss failure should be inferred from the realized PnL alone.
+
+The draft now persists planned entry, stop-loss and take-profit prices and volume in the signal audit metadata before sending the order, plus the relative protection distances. The existing broker execution verification already returns actual broker-confirmed entry/SL/TP prices when a fill is reconciled; those are retained in the final intent details. This will make future missing-stop-loss and manual-close investigations auditable without weakening preflight or broker verification. Historical records cannot be retroactively reconstructed from the intent table alone.
