@@ -824,7 +824,10 @@ def _completed_specialist_job_row(validation_rows):
     from datetime import datetime, timezone
     return (
         "completed",
-        {"tournament": {"specialist_validation": {
+        {"result_schema_version": 1, "research_only": True,
+         "execution_enabled": False, "orders_submitted": False,
+         "code_revision": "test-revision",
+         "tournament": {"specialist_validation": {
             "version": "specialist-validation-0.2",
             "validation_results": validation_rows,
         }}},
