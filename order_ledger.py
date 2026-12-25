@@ -85,6 +85,48 @@ def can_send_order(state):
 
 def ensure_order_ledger(conn):
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS demo_order_decision_events (
+            event_id BIGSERIAL PRIMARY KEY,
+            account_id BIGINT NOT NULL,
+            intent_id BIGINT,
+            client_order_id VARCHAR(50),
+            event_type TEXT NOT NULL,
+            previous_state TEXT,
+            target_state TEXT,
+            reason_code TEXT,
+            rejection_stage TEXT,
+            event_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+            event_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS demo_order_decision_events_account_time_idx
+        ON demo_order_decision_events (account_id, event_at DESC)
+    """)
+    conn.execute("""
+        CREATE OR REPLACE FUNCTION reject_demo_order_decision_event_mutation()
+        RETURNS trigger LANGUAGE plpgsql AS $
+        BEGIN
+            RAISE EXCEPTION 'demo_order_decision_events is append-only';
+        END;
+        $
+    """)
+    conn.execute("""
+        DO $
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_trigger
+                WHERE tgname = 'demo_order_decision_events_no_mutation'
+                  AND NOT tgisinternal
+            ) THEN
+                CREATE TRIGGER demo_order_decision_events_no_mutation
+                BEFORE UPDATE OR DELETE ON demo_order_decision_events
+                FOR EACH ROW EXECUTE FUNCTION reject_demo_order_decision_event_mutation();
+            END IF;
+        END;
+        $
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS demo_order_intents (
             id BIGSERIAL PRIMARY KEY,
             account_id BIGINT NOT NULL,
@@ -218,7 +260,7 @@ def transition_order_intent(conn, *, account_id, client_order_id, target_state, 
         raise OrderLedgerError(f"Unsafe order state transition: {current} -> {target_state}.")
     persisted_details = _with_rejection_diagnostics(target_state, details)
     payload = json.dumps(persisted_details, sort_keys=True)
-    conn.execute("""
+    updated = conn.execute("""
         UPDATE demo_order_intents
         SET state = %s,
             order_id = COALESCE(%s, order_id),
@@ -226,13 +268,27 @@ def transition_order_intent(conn, *, account_id, client_order_id, target_state, 
             result_json = result_json || %s::jsonb,
             updated_at = NOW()
         WHERE account_id = %s AND client_order_id = %s
+        RETURNING id
     """, (
         target_state,
         persisted_details.get("order_id"),
         persisted_details.get("position_id"),
         payload, account_id, client_order_id,
+    )).fetchone()
+    intent_id = updated[0] if updated else None
+    conn.execute("""
+        INSERT INTO demo_order_decision_events (
+            account_id, intent_id, client_order_id, event_type,
+            previous_state, target_state, reason_code, rejection_stage, event_json
+        )
+        VALUES (%s, %s, %s, 'INTENT_STATE_TRANSITION', %s, %s, %s, %s, %s::jsonb)
+    """, (
+        account_id, intent_id, client_order_id, current, target_state,
+        persisted_details.get("reason_code"),
+        persisted_details.get("rejection_stage"),
+        payload,
     ))
-    return {"previous_state": current, "state": target_state}
+    return {"previous_state": current, "state": target_state, "event_recorded": True}
 
 
 
