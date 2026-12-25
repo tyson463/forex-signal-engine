@@ -11,6 +11,18 @@ DEFAULT_CHUNK_SIZE = 5000
 _REQUIRED_ENV = ("R2_ENDPOINT_URL", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME")
 
 
+def archive_writes_enabled() -> bool:
+    """Return true only when R2 writes are explicitly enabled and fully configured.
+
+    Credentials alone must never switch research persistence away from PostgreSQL.
+    Set RESEARCH_SAMPLE_R2_ARCHIVE_ENABLED=true to opt in after verification.
+    """
+    enabled = os.getenv("RESEARCH_SAMPLE_R2_ARCHIVE_ENABLED", "false").strip().lower()
+    if enabled not in {"1", "true", "yes", "on"}:
+        return False
+    return archive_configured()
+
+
 def archive_configured() -> bool:
     present = [bool(os.getenv(name, "").strip()) for name in _REQUIRED_ENV]
     if any(present) and not all(present):
