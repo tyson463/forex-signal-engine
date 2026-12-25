@@ -52,10 +52,10 @@ def record_rejection_event(conn, *, event_key, stage, reason_code, source_compon
 
 def rejection_event_summary(conn, *, since=None):
     rows=conn.execute("""
-      SELECT stage,reason_code,event_status,source_component,COUNT(*)
+      SELECT stage,reason_code,event_status,source_component,orders_submitted,COUNT(*)
       FROM operational_rejection_events
       WHERE (%s IS NULL OR occurred_at >= %s)
-      GROUP BY stage,reason_code,event_status,source_component
+      GROUP BY stage,reason_code,event_status,source_component,orders_submitted
       ORDER BY stage,reason_code,event_status,source_component
     """,(since,since)).fetchall()
-    return [{"stage":r[0],"reason_code":r[1],"status":r[2],"source":r[3],"count":int(r[4])} for r in rows]
+    return [{"stage":r[0],"reason_code":r[1],"status":r[2],"source":r[3],"orders_submitted":r[4],"count":int(r[5])} for r in rows]
