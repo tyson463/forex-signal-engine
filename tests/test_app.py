@@ -1266,3 +1266,15 @@ def test_credentials_and_broker_preflight_failures_are_recorded_before_intent_re
         assert "_record_preintent_block(" in source[max(0, position - 1200):position]
     helper_source = inspect.getsource(app_module._record_preintent_block)
     assert "access_token" not in helper_source
+
+
+def test_broker_free_margin_must_be_finite_before_margin_selection():
+    import inspect
+    import app as app_module
+
+    source = inspect.getsource(app_module.ctrader_execute_demo_candidate)
+    validation = source.index("not isfinite(free_margin_value) or free_margin_value <= 0")
+    selection = source.index("select_margin_compatible_volume")
+    assert validation < selection
+    assert "free_margin_value = float(\"nan\")" in source
+    assert "free_margin=free_margin_value" in source
