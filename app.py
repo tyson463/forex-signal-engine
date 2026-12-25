@@ -4385,6 +4385,15 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             manager_snapshot.get("open_positions_count"),
             float(manager_snapshot.get("net_unrealized_pnl", 0.0)),
         )
+        if decision.get("action") == "PROTECTION_INTERVENTION_REQUIRED":
+            return {
+                "mode": "DEMO", "status": "PROTECTION_INTERVENTION_REQUIRED",
+                "account_id": account_id,
+                "reason": decision.get("reason"),
+                "unprotected_position_ids": decision.get("unprotected_position_ids", []),
+                "orders_submitted": False, "live_trading_enabled": False,
+                "new_entries_allowed": False,
+            }
         if decision.get("action") == "CLOSE_WEAKER":
             by_id = {int(p["position_id"]): p for p in manager_snapshot["open_positions"]}
             target = by_id.get(int(decision["position_id"]))
@@ -4413,6 +4422,10 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 fresh_target_pnl=fresh_target_pnl,
                 fresh_combined_pnl=combined,
             )
+            protection_gate_failed = (
+                decision.get("exit_trigger") == "MISSING_BROKER_STOP_LOSS"
+                and (fresh_target is None or fresh_target.get("stop_loss") is not None)
+            )
             expected_keeper_id = decision.get("keep_position_id")
             keeper_state_invalid = (
                 (expected_keeper_id is None and len(fresh_by_id) != 1)
@@ -4426,7 +4439,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     or not fresh.get("account_classification_confirmed")
                     or not fresh.get("trading_permission_confirmed")
                     or fresh.get("account_id") != account_id
-                    or profit_gate_failed or len(fresh_by_id) not in (1, 2)
+                    or profit_gate_failed or protection_gate_failed or len(fresh_by_id) not in (1, 2)
                     or not fresh_target or keeper_state_invalid
                     or int(fresh_target.get("volume_protocol_units", 0)) != int(target["volume_protocol_units"])):
                 return {
