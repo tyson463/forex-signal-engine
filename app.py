@@ -481,6 +481,10 @@ def _init_schema() -> None:
             )
         """)
         conn.execute("""
+            CREATE INDEX IF NOT EXISTS conditional_strategy_shadow_events_cell_idx
+            ON conditional_strategy_shadow_events (cell_key, observed_at DESC)
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS research_runtime_control (
                 id SMALLINT PRIMARY KEY CHECK (id = 1),
                 enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -2680,6 +2684,61 @@ def record_conditional_strategy_shadow_decision(
         "cell_key": cell_key,
         "persisted_assignment": next_assignment,
         "switch_state": next_state,
+        "research_only": True, "execution_enabled": False,
+        "orders_submitted": False, "live_trading_enabled": False,
+    }
+
+
+@app.get("/research/strategy-switch/shadow")
+def get_conditional_strategy_shadow_state(
+    symbol: str = Query(..., min_length=6, max_length=12),
+    direction: str = Query(..., pattern="^(BUY|SELL)$"),
+    regime: str = Query(..., min_length=1, max_length=40),
+    market_session: str = Query(..., min_length=1, max_length=40),
+    exit_profile: str = Query(..., min_length=1, max_length=80),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read the persisted shadow assignment and append-only decision history for one exact cell."""
+    _require_start_key(x_start_key)
+    cell = {
+        "symbol": symbol.strip().upper(),
+        "direction": direction.strip().upper(),
+        "regime": regime.strip().upper(),
+        "session": market_session.strip().upper(),
+        "exit_profile": exit_profile.strip(),
+    }
+    cell_key = hashlib.sha256(
+        json.dumps(cell, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    with _connect() as conn:
+        assignment = conn.execute("""
+            SELECT assignment_json, switch_state_json, updated_at
+            FROM conditional_strategy_shadow_assignments
+            WHERE cell_key=%s
+        """, (cell_key,)).fetchone()
+        events = conn.execute("""
+            SELECT event_id, observed_at, decision_status, decision_reason,
+                   selected_strategy, selected_version, incumbent_strategy,
+                   incumbent_version, calibration_id, decision_json
+            FROM conditional_strategy_shadow_events
+            WHERE cell_key=%s
+            ORDER BY observed_at DESC, event_id DESC
+            LIMIT 50
+        """, (cell_key,)).fetchall()
+    return {
+        "cell": cell,
+        "cell_key": cell_key,
+        "assignment": assignment[0] if assignment else None,
+        "switch_state": assignment[1] if assignment else {},
+        "updated_at": assignment[2].isoformat() if assignment and assignment[2] else None,
+        "events": [{
+            "event_id": row[0],
+            "observed_at": row[1].isoformat() if row[1] else None,
+            "decision_status": row[2], "decision_reason": row[3],
+            "selected_strategy": row[4], "selected_version": row[5],
+            "incumbent_strategy": row[6], "incumbent_version": row[7],
+            "calibration_id": row[8], "decision": row[9],
+        } for row in events],
         "research_only": True, "execution_enabled": False,
         "orders_submitted": False, "live_trading_enabled": False,
     }
