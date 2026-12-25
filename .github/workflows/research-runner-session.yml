@@ -103,8 +103,8 @@ jobs:
             exit 1
           fi
 
-          echo "Research-only queue consumer is healthy. Running this bounded session for 350 minutes."
-          for minute in $(seq 1 350); do
+          echo "Research-only queue consumer is healthy. Running this bounded session for 355 minutes."
+          for minute in $(seq 1 355); do
             if ! kill -0 "$server_pid" 2>/dev/null; then
               echo "::error::Research worker process exited unexpectedly."
               exit 1
