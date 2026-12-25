@@ -67,6 +67,7 @@ from rejection_events import (ensure_rejection_event_schema, record_rejection_ev
 from broker_deal_audit_store import (ensure_broker_deal_audit_schema, persist_broker_deals,
                                      broker_deal_evidence_summary)
 from cost_complete_validation import m15_data_freshness
+from research_sample_archive import archive_configured, load_samples as load_archived_samples, upload_samples as upload_research_samples
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -117,9 +118,34 @@ def _connect():
 
 
 def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: list[dict]) -> int:
-    """Bulk-insert research labels using a psycopg cursor within the caller's transaction."""
+    """Persist full samples to verified R2 archives when configured; otherwise use PostgreSQL."""
     if not supervised_rows:
         return 0
+    if archive_configured():
+        archive = upload_research_samples(job_id, supervised_rows)
+        conn.execute("""
+            INSERT INTO research_supervised_sample_archives (
+                job_id, object_key, row_count, uncompressed_bytes,
+                compressed_bytes, sha256, archived_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, NOW())
+            ON CONFLICT (job_id) DO UPDATE SET
+                object_key=EXCLUDED.object_key,
+                row_count=EXCLUDED.row_count,
+                uncompressed_bytes=EXCLUDED.uncompressed_bytes,
+                compressed_bytes=EXCLUDED.compressed_bytes,
+                sha256=EXCLUDED.sha256,
+                archived_at=NOW()
+        """, (
+            job_id, archive["object_key"], archive["row_count"],
+            archive["uncompressed_bytes"], archive["compressed_bytes"],
+            archive["sha256"],
+        ))
+        logger.info(
+            "RESEARCH_ARCHIVE stage=verified job_id=%s rows=%s compressed_bytes=%s",
+            job_id, archive["row_count"], archive["compressed_bytes"],
+        )
+        return len(supervised_rows)
+
     rows = (
         (
             job_id, index, sample["symbol"], sample["strategy"],
@@ -441,6 +467,17 @@ def _init_schema() -> None:
         conn.execute("""
             CREATE INDEX IF NOT EXISTS research_supervised_samples_group_idx
             ON research_supervised_samples (job_id, independence_group)
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_supervised_sample_archives (
+                job_id TEXT PRIMARY KEY REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
+                object_key TEXT NOT NULL UNIQUE,
+                row_count INTEGER NOT NULL CHECK (row_count >= 0),
+                uncompressed_bytes BIGINT NOT NULL CHECK (uncompressed_bytes >= 0),
+                compressed_bytes BIGINT NOT NULL CHECK (compressed_bytes >= 0),
+                sha256 TEXT NOT NULL,
+                archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
         """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS mtf_fallback_runs (
@@ -2392,6 +2429,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         progress("persisting_research_results")
         with _connect() as conn:
             conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
+            conn.execute("DELETE FROM research_supervised_sample_archives WHERE job_id=%s", (job_id,))
             if supervised_rows:
                 _persist_research_supervised_samples(conn, job_id, supervised_rows)
             for trade in satan_rows:
@@ -2720,7 +2758,7 @@ def get_research_tournament_samples(
     offset: int = Query(default=0, ge=0, le=1000000),
     x_start_key: str | None = Header(default=None),
 ):
-    """Read a bounded page of persisted, decision-time supervised research samples."""
+    """Read a bounded page from a verified R2 archive or the legacy PostgreSQL table."""
     _require_start_key(x_start_key)
     with _connect() as conn:
         job = conn.execute(
@@ -2729,41 +2767,65 @@ def get_research_tournament_samples(
         ).fetchone()
         if not job:
             raise HTTPException(status_code=404, detail="Research job was not found.")
-        total = conn.execute(
-            "SELECT COUNT(*) FROM research_supervised_samples WHERE job_id=%s",
-            (job_id,),
-        ).fetchone()[0]
-        rows = conn.execute("""
-            SELECT sample_index,symbol,strategy,regime,direction,
-                   entry_timestamp,label_end_timestamp,independence_group,
-                   features_json,target,net_pips,net_r,cluster_sample_weight
-            FROM research_supervised_samples
+        archive_row = conn.execute("""
+            SELECT object_key,row_count,sha256
+            FROM research_supervised_sample_archives
             WHERE job_id=%s
-            ORDER BY entry_timestamp,symbol,direction,strategy,sample_index
-            LIMIT %s OFFSET %s
-        """, (job_id, limit, offset)).fetchall()
+        """, (job_id,)).fetchone()
+        if archive_row:
+            archive_manifest = {
+                "object_key": archive_row[0],
+                "row_count": int(archive_row[1]),
+                "sha256": archive_row[2],
+            }
+            total = archive_manifest["row_count"]
+            rows = None
+        else:
+            archive_manifest = None
+            total = conn.execute(
+                "SELECT COUNT(*) FROM research_supervised_samples WHERE job_id=%s",
+                (job_id,),
+            ).fetchone()[0]
+            rows = conn.execute("""
+                SELECT sample_index,symbol,strategy,regime,direction,
+                       entry_timestamp,label_end_timestamp,independence_group,
+                       features_json,target,net_pips,net_r,cluster_sample_weight
+                FROM research_supervised_samples
+                WHERE job_id=%s
+                ORDER BY entry_timestamp,symbol,direction,strategy,sample_index
+                LIMIT %s OFFSET %s
+            """, (job_id, limit, offset)).fetchall()
+
     fields = (
         "sample_index", "symbol", "strategy", "regime", "direction",
         "entry_timestamp", "label_end_timestamp", "independence_group",
         "features", "target", "net_pips", "net_r", "cluster_sample_weight",
     )
-    return {
-        "job_id": job_id,
-        "job_status": job[0],
-        "total_samples": total,
-        "limit": limit,
-        "offset": offset,
-        "samples": [
+    if archive_manifest:
+        archived_rows = load_archived_samples(archive_manifest)
+        page = archived_rows[offset:offset + limit]
+        samples = [
+            {key: row.get(key) for key in fields}
+            for row in page
+        ]
+    else:
+        samples = [
             {
                 **dict(zip(fields, row)),
-                # Keep the public API key stable across database row factories.
                 "features": (
                     row[8] if not isinstance(row, dict)
                     else row.get("features", row.get("features_json", {}))
                 ),
             }
             for row in rows
-        ],
+        ]
+    return {
+        "job_id": job_id,
+        "job_status": job[0],
+        "total_samples": total,
+        "limit": limit,
+        "offset": offset,
+        "samples": samples,
         "research_only": True,
         "orders_submitted": False,
     }
