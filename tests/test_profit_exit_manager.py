@@ -9,8 +9,8 @@ def snapshot(combined=8.0):
         "mode": "DEMO", "open_positions_count": 2,
         "net_unrealized_pnl": combined,
         "open_positions": [
-            {"position_id": 11, "net_unrealized_pnl": combined / 2, "open_timestamp_ms": 1_000},
-            {"position_id": 22, "net_unrealized_pnl": combined / 2, "open_timestamp_ms": 2_000},
+            {"position_id": 11, "net_unrealized_pnl": combined / 2, "stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms": 1_000},
+            {"position_id": 22, "net_unrealized_pnl": combined / 2, "stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms": 2_000},
         ],
     }
 
@@ -150,7 +150,7 @@ def test_adverse_position_can_be_exited_even_if_the_other_position_is_also_falli
 
 def test_single_losing_position_exits_on_sustained_adverse_movement():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.5,
-            "open_positions":[{"position_id":33,"net_unrealized_pnl":-0.5,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":33,"net_unrealized_pnl":-0.5,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {33:[(100000,0.5),(220000,-0.5)]}
     result = choose_weaker_position(data,samples,230000)
     assert result["action"] == "CLOSE_WEAKER"
@@ -160,7 +160,7 @@ def test_single_losing_position_exits_on_sustained_adverse_movement():
 
 def test_single_position_exits_after_one_hour_without_forward_progress():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":0.1,
-            "open_positions":[{"position_id":44,"net_unrealized_pnl":0.1,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":44,"net_unrealized_pnl":0.1,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {44:[(1000,0.0),(3601000,0.1)]}
     result = choose_weaker_position(data,samples,3602000)
     assert result["action"] == "CLOSE_WEAKER"
@@ -170,7 +170,7 @@ def test_single_position_exits_after_one_hour_without_forward_progress():
 
 def test_single_position_does_not_exit_just_for_normal_positive_progress():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":1.0,
-            "open_positions":[{"position_id":55,"net_unrealized_pnl":1.0,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":55,"net_unrealized_pnl":1.0,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {55:[(100000,0.5),(220000,1.0)]}
     assert choose_weaker_position(data,samples,230000)["action"] == "HOLD"
 
@@ -178,7 +178,7 @@ def test_single_position_does_not_exit_just_for_normal_positive_progress():
 
 def test_persistent_peak_profit_protects_two_dollar_profit():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":1.20,
-            "open_positions":[{"position_id":77,"net_unrealized_pnl":1.20,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":77,"net_unrealized_pnl":1.20,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {77:[(400000,1.20),(520000,1.20)]}
     result = choose_weaker_position(data,samples,530000,{77:2.00})
     assert result["action"] == "CLOSE_WEAKER"
@@ -189,7 +189,7 @@ def test_persistent_peak_profit_protects_two_dollar_profit():
 
 def test_peak_profit_rule_does_not_close_on_small_pullback():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":1.60,
-            "open_positions":[{"position_id":78,"net_unrealized_pnl":1.60,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":78,"net_unrealized_pnl":1.60,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {78:[(400000,1.60),(520000,1.60)]}
     assert choose_weaker_position(data,samples,530000,{78:2.00})["action"] == "HOLD"
 
@@ -197,7 +197,7 @@ def test_peak_profit_rule_does_not_close_on_small_pullback():
 
 def test_persistent_peak_protects_any_positive_profit_without_two_dollar_threshold():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":0.12,
-            "open_positions":[{"position_id":88,"net_unrealized_pnl":0.12,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":88,"net_unrealized_pnl":0.12,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {88:[(400000,0.12),(520000,0.12)]}
     result = choose_weaker_position(data,samples,530000,{88:0.20})
     assert result["action"] == "CLOSE_WEAKER"
@@ -207,7 +207,7 @@ def test_persistent_peak_protects_any_positive_profit_without_two_dollar_thresho
 
 def test_any_profit_peak_is_remembered_but_minor_retracement_is_not_closed():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":0.19,
-            "open_positions":[{"position_id":89,"net_unrealized_pnl":0.19,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":89,"net_unrealized_pnl":0.19,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {89:[(400000,0.19),(520000,0.19)]}
     result = choose_weaker_position(data,samples,530000,{89:0.20})
     assert result["action"] == "HOLD"
@@ -216,7 +216,7 @@ def test_any_profit_peak_is_remembered_but_minor_retracement_is_not_closed():
 
 def test_losing_position_that_fails_to_recover_after_15_minutes_exits():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-1.2,
-            "open_positions":[{"position_id":90,"net_unrealized_pnl":-1.2,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":90,"net_unrealized_pnl":-1.2,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {90:[(1000,-0.8),(901000,-1.2)]}
     result = choose_weaker_position(data,samples,902000)
     assert result["action"] == "CLOSE_WEAKER"
@@ -227,7 +227,7 @@ def test_losing_position_that_fails_to_recover_after_15_minutes_exits():
 
 def test_losing_position_is_not_closed_by_loss_stagnation_if_it_is_recovering():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.8,
-            "open_positions":[{"position_id":91,"net_unrealized_pnl":-0.8,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":91,"net_unrealized_pnl":-0.8,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {91:[(1000,-2.0),(901000,-0.8)]}
     result = choose_weaker_position(data,samples,902000)
     assert result["action"] == "HOLD"
@@ -235,7 +235,7 @@ def test_losing_position_is_not_closed_by_loss_stagnation_if_it_is_recovering():
 
 def test_loss_stagnation_requires_a_full_history_window():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-1.0,
-            "open_positions":[{"position_id":92,"net_unrealized_pnl":-1.0,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":92,"net_unrealized_pnl":-1.0,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {92:[(400000,-0.8),(800000,-1.0)]}
     result = choose_weaker_position(data,samples,801000)
     assert result["action"] == "HOLD"
@@ -244,7 +244,7 @@ def test_loss_stagnation_requires_a_full_history_window():
 def test_loss_recovery_threshold_scales_down_for_a_small_account():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.78,
             "balance":5.0,
-            "open_positions":[{"position_id":93,"net_unrealized_pnl":-0.78,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":93,"net_unrealized_pnl":-0.78,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {93:[(1000,-0.8),(901000,-0.78)]}
     result = choose_weaker_position(data,samples,902000)
     assert result["action"] == "HOLD"
@@ -253,7 +253,7 @@ def test_loss_recovery_threshold_scales_down_for_a_small_account():
 def test_loss_recovery_threshold_remains_bounded_for_larger_account():
     data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-0.78,
             "balance":1000.0,
-            "open_positions":[{"position_id":94,"net_unrealized_pnl":-0.78,"open_timestamp_ms":1000}]}
+            "open_positions":[{"position_id":94,"net_unrealized_pnl":-0.78,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     samples = {94:[(1000,-0.8),(901000,-0.78)]}
     result = choose_weaker_position(data,samples,902000)
     assert result["action"] == "CLOSE_WEAKER"
@@ -265,7 +265,7 @@ def test_recent_reversal_is_not_hidden_by_an_old_recovery_baseline():
     data = {
         "mode": "DEMO", "open_positions_count": 1, "net_unrealized_pnl": 0.9,
         "open_positions": [
-            {"position_id": 95, "net_unrealized_pnl": 0.9, "open_timestamp_ms": 1_000}
+            {"position_id": 95, "net_unrealized_pnl": 0.9, "stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms": 1_000}
         ],
     }
     # The old baseline makes the whole-window average look positive, but the
@@ -371,7 +371,7 @@ def test_material_peak_profit_is_protected_even_after_pnl_crosses_below_zero():
         "mode": "DEMO", "open_positions_count": 1, "net_unrealized_pnl": -0.10,
         "balance": 1000.0,
         "open_positions": [
-            {"position_id": 96, "net_unrealized_pnl": -0.10, "open_timestamp_ms": 1_000}
+            {"position_id": 96, "net_unrealized_pnl": -0.10, "stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms": 1_000}
         ],
     }
     # Only one fresh PnL sample is available. Peak memory must still protect
@@ -403,7 +403,7 @@ def test_hard_combined_loss_limit_closes_worst_position_without_history():
     assert result["max_combined_loss"] == -8.0
 
 def test_hard_combined_loss_limit_applies_to_single_position():
-    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-8.01,"open_positions":[{"position_id":101,"net_unrealized_pnl":-8.01,"open_timestamp_ms":1000}]}
+    data = {"mode":"DEMO","open_positions_count":1,"net_unrealized_pnl":-8.01,"open_positions":[{"position_id":101,"net_unrealized_pnl":-8.01,"stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms":1000}]}
     result = choose_weaker_position(data, {}, 230_000)
     assert result["action"] == "CLOSE_WEAKER"
     assert result["position_id"] == 101 and result["keep_position_id"] is None
@@ -425,7 +425,7 @@ def test_single_position_closes_at_verified_profit_floor():
         "mode": "DEMO", "open_positions_count": 1,
         "net_unrealized_pnl": 7.25, "balance": 1000.0,
         "open_positions": [
-            {"position_id": 91, "net_unrealized_pnl": 7.25, "open_timestamp_ms": 1_000},
+            {"position_id": 91, "net_unrealized_pnl": 7.25, "stop_loss": 1.0, "take_profit": 2.0, "open_timestamp_ms": 1_000},
         ],
     }
     result = choose_weaker_position(data, {}, 230_000)
@@ -435,3 +435,35 @@ def test_single_position_closes_at_verified_profit_floor():
     assert result["exit_trigger"] == "COMBINED_PROFIT_TARGET"
     assert fresh_exit_still_valid(result, fresh_target_pnl=7.10, fresh_combined_pnl=7.10) is True
     assert fresh_exit_still_valid(result, fresh_target_pnl=6.99, fresh_combined_pnl=6.99) is False
+
+
+def test_single_position_without_broker_stop_loss_is_closed_immediately():
+    data = {
+        "mode": "DEMO", "open_positions_count": 1, "net_unrealized_pnl": -0.2,
+        "open_positions": [{
+            "position_id": 101, "net_unrealized_pnl": -0.2,
+            "stop_loss": None, "take_profit": 2.0, "open_timestamp_ms": 1000,
+        }],
+    }
+    result = choose_weaker_position(data, {}, 230000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 101
+    assert result["keep_position_id"] is None
+    assert result["exit_trigger"] == "MISSING_BROKER_STOP_LOSS"
+
+def test_unprotected_position_is_closed_only_when_retained_position_has_protection():
+    data = snapshot(1.0)
+    data["open_positions"][0]["stop_loss"] = None
+    result = choose_weaker_position(data, {}, 230000)
+    assert result["action"] == "CLOSE_WEAKER"
+    assert result["position_id"] == 11
+    assert result["keep_position_id"] == 22
+    assert result["exit_trigger"] == "MISSING_BROKER_STOP_LOSS"
+
+def test_multiple_positions_without_stop_loss_block_new_entry_cycle():
+    data = snapshot(1.0)
+    for row in data["open_positions"]:
+        row["stop_loss"] = None
+    result = choose_weaker_position(data, {}, 230000)
+    assert result["action"] == "PROTECTION_INTERVENTION_REQUIRED"
+    assert result["reason"] == "multiple_engine_positions_missing_broker_stop_loss"
