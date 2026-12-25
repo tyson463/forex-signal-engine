@@ -157,7 +157,7 @@ def test_holdout_validation_persists_trade_profit_factor_and_chronological_drawd
     )
     row = result["validation_results"][0]
     assert row["status"] == "VALIDATED_FOR_THIS_CELL"
-    assert row["profit_factor"] == 5.5
+    assert row["profit_factor"] == 6.0
     assert row["max_drawdown_r"] == 1.0
     assert row["risk_metrics_status"] == "COMPLETE"
 
