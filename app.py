@@ -2630,9 +2630,10 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             with _connect() as session_conn:
                 session_conn.execute("""
                     UPDATE research_tournament_sessions AS session
-                    SET work_seconds = work_seconds + GREATEST(
-                            0, EXTRACT(EPOCH FROM (NOW() - session.work_started_at))
-                        ),
+                    SET work_seconds = work_seconds + CASE
+                            WHEN session.work_started_at IS NOT NULL
+                            THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - session.work_started_at)))
+                            ELSE 0 END,
                         work_finished_at=NOW(),
                         status=CASE
                             WHEN job.status='completed' THEN 'completed'
