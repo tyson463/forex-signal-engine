@@ -3449,15 +3449,16 @@ def _journal_execution_rejection(*, account_id, symbol, stage, reason_code,
                                   reason_detail, event_status="BLOCKED",
                                   client_order_id=None, side=None, context=None):
     """Best-effort append-only audit; never changes the guarded execution decision."""
+    event_correlation_id = client_order_id or uuid4().hex
     try:
         with _connect() as event_conn:
             record_rejection_event(
                 event_conn,
-                event_key=f"execution:{account_id}:{str(symbol).upper()}:{stage}:{reason_code}:{client_order_id or 'pre-intent'}",
+                event_key=f"execution:{account_id}:{str(symbol).upper()}:{stage}:{reason_code}:{event_correlation_id}",
                 stage=stage, reason_code=reason_code,
                 source_component="ctrader_execute_demo_candidate",
                 event_status=event_status, account_id=account_id,
-                symbol=symbol, side=side, correlation_id=client_order_id,
+                symbol=symbol, side=side, correlation_id=event_correlation_id,
                 reason_detail=str(reason_detail)[:1000],
                 context=context or {"orders_submitted": False},
             )
@@ -3646,6 +3647,7 @@ def ctrader_execute_demo_candidate(
                 request_fingerprint=fingerprint,
             )
             if not reservation["created"]:
+                journal_block("RECONCILIATION","DUPLICATE_ORDER_INTENT_NOT_RESENT","An existing idempotent order intent was not resent.",client_order_id=candidate["client_order_id"],side=candidate.get("side"),context={"ledger_state":reservation["state"],"orders_submitted":reservation["state"] not in ("PREPARED","ABORTED")})
                 return {
                     "mode": "DEMO", "status": "DUPLICATE_INTENT_NOT_RESENT",
                     "orders_submitted": reservation["state"] not in ("PREPARED", "ABORTED"),
