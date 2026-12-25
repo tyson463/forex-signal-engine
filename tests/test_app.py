@@ -108,6 +108,8 @@ def test_research_sample_inspection_is_authorized_and_paginated(monkeypatch):
             calls.append((normalized, params))
             if normalized.startswith("SELECT status FROM research_tournament_jobs"):
                 return self._result(("completed",))
+            if normalized.startswith("SELECT object_key,row_count,sha256 FROM research_supervised_sample_archives"):
+                return self._result(None)
             if normalized.startswith("SELECT COUNT(*) FROM research_supervised_samples"):
                 return self._result((2,))
             if normalized.startswith("SELECT sample_index"):
