@@ -11,6 +11,7 @@ from research_dataset import (assign_overlapping_market_groups, assign_time_bloc
 from research_model import evaluate_supervised_walk_forward
 from specialist_strategy_discovery import (discover_specialists, validate_specialist_assignments)
 from research_promotion_gate import (DEFAULT_STRATEGIES, promotion_gate, rank_strategy_cells, rolling_purged_oos)
+from shadow_strategy_switching import propose_shadow_switch
 
 
 def _utc_session(timestamp):
@@ -90,6 +91,34 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                 max_holding_bars=max_holding_bars,
             )
             totals["candidates"] += generated["candidate_count"]
+            # Compare candidate strategies at each same completed signal timestamp.
+            # The feature score is a transparent context-fit heuristic, not a
+            # learned win-probability or evidence of profitability. Proposals
+            # are audit-only and never change the candidates sent to simulation.
+            shadow_switch_events = []
+            grouped_candidates = {}
+            for item_candidate in generated["candidates"]:
+                grouped_candidates.setdefault(item_candidate["signal_timestamp"], []).append(item_candidate)
+            for signal_timestamp, peer_candidates in sorted(grouped_candidates.items()):
+                shadow_options = []
+                for peer in peer_candidates:
+                    context = peer.get("market_context") or {}
+                    context_score = (
+                        0.35 * float(context.get("directional_efficiency_10bar", 0.0))
+                        + 0.25 * min(1.0, abs(float(context.get("ema20_slope_5bar_atr", 0.0))))
+                        + 0.20 * min(1.0, abs(float(context.get("ema_separation_atr", 0.0))))
+                        + 0.20 * min(1.0, abs(float(context.get("atr_fast_to_slow_ratio", 1.0)) - 1.0))
+                    )
+                    shadow_options.append({
+                        "strategy": peer["strategy"], "side": peer["direction"],
+                        "score": round(context_score, 8), "eligible": True,
+                        "evidence_id": f"{symbol}|{period}|{signal_timestamp}|{peer['strategy']}|{peer['direction']}",
+                    })
+                if shadow_options:
+                    shadow_switch_events.append(propose_shadow_switch(
+                        active_strategy=None, candidates=shadow_options,
+                        symbol=symbol, regime=str(peer_candidates[0]["regime"]),
+                    ))
             segment_trades = []
             for candidate in generated["candidates"]:
                 check("before_candidate_simulation")
@@ -205,6 +234,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
 
         symbol_reports[symbol] = {
             "timeframe": period, "segments_seen": len(segments),
+            "shadow_switch_proposals": shadow_switch_events if "shadow_switch_events" in locals() else [],
             "trade_count": len(symbol_trades),
             "metrics": evaluate_tournament(symbol_trades),
             "walk_forward_segments": walk_forward_segments,
