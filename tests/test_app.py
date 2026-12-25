@@ -842,9 +842,14 @@ def test_scheduled_session_registration_is_idempotent_and_not_work(monkeypatch):
     assert insert[1] == ("123456:1", "123456", 1, "0 2 * * *", "registered", "0 2 * * *")
 
 
-def _completed_specialist_job_row(validation_rows, *, switching_evidence_status="ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY", paired_count=40, switch_count=5, independent_clusters=40):
+def _completed_specialist_job_row(validation_rows, *, switching_evidence_status="ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY", paired_count=40, switch_count=5, independent_clusters=40, declared_minimums=None):
     from datetime import datetime, timezone
     replay_hash = "independent-replay-validation-hash"
+    declared_minimums = declared_minimums or {
+        "independent_replay_clusters": 30,
+        "paired_opportunities": 30,
+        "switch_events": 5,
+    }
     return (
         "completed",
         {"result_schema_version": 1, "research_only": True,
@@ -870,11 +875,7 @@ def _completed_specialist_job_row(validation_rows, *, switching_evidence_status=
                 "independent_replay_cluster_count": independent_clusters,
                 "switch_count": switch_count,
                 "paired_opportunity_comparison": {"count": paired_count},
-                "minimum_evidence_requirements": {
-                    "independent_replay_clusters": 30,
-                    "paired_opportunities": 30,
-                    "switch_events": 5,
-                },
+                "minimum_evidence_requirements": declared_minimums,
                 "policy_config": {
                     "walk_forward_verified": True,
                     "calibration_id": f"independent-switch-replay-v1:{replay_hash[:16]}",
@@ -1368,7 +1369,9 @@ def test_conditional_strategy_shadow_rechecks_raw_counts_even_if_report_claims_e
 
     job_row = _completed_specialist_job_row(
         [], switching_evidence_status="ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY",
-        paired_count=5, switch_count=5, independent_clusters=40,
+        paired_count=5, switch_count=5, independent_clusters=5,
+        declared_minimums={"independent_replay_clusters": 1,
+                           "paired_opportunities": 1, "switch_events": 1},
     )
     class Result:
         def fetchone(self): return job_row
