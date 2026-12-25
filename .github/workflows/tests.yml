@@ -61,3 +61,25 @@ jobs:
 
           echo "::error::Container did not serve /health within 180 seconds."
           exit 1
+
+  aiven_shadow_connectivity:
+    if: github.event_name != 'pull_request' || github.event.pull_request.number == 180
+    runs-on: ubuntu-24.04
+    env:
+      AIVEN_SHADOW_DATABASE_URL: ${{ secrets.AIVEN_SHADOW_DATABASE_URL }}
+      PGSSLMODE: require
+    steps:
+      - name: Verify Aiven shadow database connectivity without changing data
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          if [[ -z "${AIVEN_SHADOW_DATABASE_URL:-}" ]]; then
+            echo "::error::AIVEN_SHADOW_DATABASE_URL repository secret is missing."
+            exit 1
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          psql "$AIVEN_SHADOW_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+            -c "SELECT current_database() AS database_name, current_setting('server_version') AS postgres_version, current_setting('max_connections') AS max_connections, pg_size_pretty(pg_database_size(current_database())) AS database_size;"
+          echo "Aiven shadow database read-only connectivity check passed. No tables or rows were created, changed, or deleted."
