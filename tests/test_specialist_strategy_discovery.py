@@ -154,7 +154,7 @@ def test_holdout_validation_persists_trade_profit_factor_and_chronological_drawd
     ]
     result = validate_specialist_assignments(
         training, validation, min_trades=30, min_independent_clusters=30,
-        validation_min_trades=8, validation_min_independent_clusters=8,
+        validation_min_trades=16, validation_min_independent_clusters=16,
     )
     row = result["validation_results"][0]
     assert row["status"] == "VALIDATED_FOR_THIS_CELL"
