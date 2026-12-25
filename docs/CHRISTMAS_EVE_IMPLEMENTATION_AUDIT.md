@@ -258,3 +258,12 @@ The draft implementation now exposes a dedicated protected `POST /research/sessi
 If Render/API connectivity is unavailable, or the start-key secret is unavailable, the workflow cannot write the event to the database; the GitHub Actions run remains the external evidence. Registration is best-effort only when the API transport itself fails. The route and workflow remain draft-only and have not been exercised against the production database.
 
 A CI run exposed direct-call default handling and a recovery-test expectation mismatch. Those were corrected in subsequent commits. The latest CI run must be checked for full test, container-build and startup-smoke completion before this audit is considered validated.
+
+
+## 14. Durable conditional strategy shadow assignments
+
+The draft now persists conditional strategy decisions by exact symbol × direction × regime × session × exit-profile cell. The controller still enforces the validated-candidate evidence gates, challenger margin, confirmation cycles and minimum dwell. The API serializes updates per cell, carries the pending challenger/confirmation state between evaluations, records every decision in an append-only event table, and exposes a protected read-only endpoint for the current shadow assignment and recent event history.
+
+This closes the missing persistence/audit layer for the isolated shadow controller only. It does not connect the selector to M1 signal generation, order routing, position management or broker execution. A proposed assignment is a research shadow assignment, not an execution authorization. DEMO-only configuration is required; live trading must remain disabled; every response and event explicitly records research-only / execution-disabled / orders-not-submitted / live-disabled.
+
+The latest implementation requires fresh CI validation before this component is considered tested. No production deployment, database migration, strategy promotion or live-trading change was made.
