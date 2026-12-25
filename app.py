@@ -2852,16 +2852,20 @@ def record_conditional_strategy_shadow_decision(
         "switch_events": switching_report.get("switch_count")
             if isinstance(switching_report, dict) else None,
     }
+    required_replay_minimums = {
+        "independent_replay_clusters": 30,
+        "paired_opportunities": 30,
+        "switch_events": 5,
+    }
     replay_count_gate = isinstance(replay_minimums, dict) and all(
         isinstance(replay_counts[field], int)
         and not isinstance(replay_counts[field], bool)
-        and isinstance(replay_minimums.get(minimum_field), int)
-        and not isinstance(replay_minimums.get(minimum_field), bool)
-        and replay_counts[field] >= replay_minimums[minimum_field] >= 1
-        for field, minimum_field in (
-            ("independent_replay_cluster_count", "independent_replay_clusters"),
-            ("paired_opportunities", "paired_opportunities"),
-            ("switch_events", "switch_events"),
+        and replay_minimums.get(minimum_field) == required
+        and replay_counts[field] >= required
+        for field, minimum_field, required in (
+            ("independent_replay_cluster_count", "independent_replay_clusters", 30),
+            ("paired_opportunities", "paired_opportunities", 30),
+            ("switch_events", "switch_events", 5),
         )
     )
     replay_hash = switching_report.get("validation_data_hash") if isinstance(switching_report, dict) else None
