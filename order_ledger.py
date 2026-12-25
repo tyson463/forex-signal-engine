@@ -91,6 +91,7 @@ def ensure_order_ledger(conn):
             intent_id BIGINT,
             client_order_id VARCHAR(50),
             event_type TEXT NOT NULL,
+            dedupe_key TEXT,
             previous_state TEXT,
             target_state TEXT,
             reason_code TEXT,
@@ -100,19 +101,28 @@ def ensure_order_ledger(conn):
         )
     """)
     conn.execute("""
+        ALTER TABLE demo_order_decision_events
+        ADD COLUMN IF NOT EXISTS dedupe_key TEXT
+    """)
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS demo_order_decision_events_dedupe_idx
+        ON demo_order_decision_events (dedupe_key)
+        WHERE dedupe_key IS NOT NULL
+    """)
+    conn.execute("""
         CREATE INDEX IF NOT EXISTS demo_order_decision_events_account_time_idx
         ON demo_order_decision_events (account_id, event_at DESC)
     """)
     conn.execute("""
         CREATE OR REPLACE FUNCTION reject_demo_order_decision_event_mutation()
-        RETURNS trigger LANGUAGE plpgsql AS $
+        RETURNS trigger LANGUAGE plpgsql AS $event_guard$
         BEGIN
             RAISE EXCEPTION 'demo_order_decision_events is append-only';
         END;
-        $
+        $event_guard$
     """)
     conn.execute("""
-        DO $
+        DO $event_trigger$
         BEGIN
             IF NOT EXISTS (
                 SELECT 1 FROM pg_trigger
@@ -124,7 +134,7 @@ def ensure_order_ledger(conn):
                 FOR EACH ROW EXECUTE FUNCTION reject_demo_order_decision_event_mutation();
             END IF;
         END;
-        $
+        $event_trigger$
     """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS demo_order_intents (
@@ -244,6 +254,38 @@ def _with_rejection_diagnostics(target_state, details):
     if reason and not payload.get("reason"):
         payload["reason"] = str(reason)[:240]
     return payload
+
+
+def record_preintent_decision_event(
+    conn, *, account_id, symbol, status, reason, reason_code,
+    rejection_stage, dedupe_key, details=None,
+):
+    """Persist a blocked decision made before a broker order intent exists."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise OrderLedgerError("A verified positive DEMO account id is required.")
+    if not all(isinstance(value, str) and value.strip() for value in (
+        symbol, status, reason_code, rejection_stage, dedupe_key,
+    )):
+        raise OrderLedgerError("Pre-intent event identity and reason fields are required.")
+    ensure_order_ledger(conn)
+    payload = dict(details or {})
+    payload.update({
+        "symbol": symbol.upper(), "status": status,
+        "reason": str(reason)[:500], "orders_submitted": False,
+        "live_trading_enabled": False,
+    })
+    conn.execute("""
+        INSERT INTO demo_order_decision_events (
+            account_id, event_type, dedupe_key, reason_code,
+            rejection_stage, event_json
+        )
+        VALUES (%s, 'PRE_INTENT_REJECTION', %s, %s, %s, %s::jsonb)
+        ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+    """, (
+        account_id, dedupe_key, reason_code, rejection_stage,
+        json.dumps(payload, allow_nan=False),
+    ))
+    return {"event_recorded": True, "event_type": "PRE_INTENT_REJECTION"}
 
 
 def transition_order_intent(conn, *, account_id, client_order_id, target_state, details=None):
