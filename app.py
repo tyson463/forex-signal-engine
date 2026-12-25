@@ -1979,16 +1979,22 @@ def _recover_research_queue_jobs() -> None:
         # can resume this same workflow session without losing accrued seconds.
         conn.execute("""
             UPDATE research_tournament_sessions AS session
-            SET work_seconds = work_seconds + GREATEST(
-                    0, EXTRACT(EPOCH FROM (NOW() - session.work_started_at))
-                ),
+            SET work_seconds = work_seconds + CASE
+                    WHEN session.work_started_at IS NOT NULL
+                    THEN GREATEST(
+                        0, EXTRACT(EPOCH FROM (
+                            COALESCE(job.heartbeat_at, session.work_started_at)
+                            - session.work_started_at
+                        ))
+                    )
+                    ELSE 0 END,
+                work_started_at=NULL,
                 work_finished_at=NOW(),
                 status=CASE WHEN job.status='queued' THEN 'interrupted' ELSE 'failed' END,
                 error_code='worker_interrupted'
             FROM research_tournament_jobs AS job
             WHERE session.job_id=job.job_id
-              AND session.status='running'
-              AND session.work_started_at IS NOT NULL
+              AND session.status IN ('running','starting','resume_queued')
               AND job.status IN ('queued','failed')
               AND job.error_code='worker_interrupted'
         """)
@@ -2143,6 +2149,10 @@ def _start_research_session_work(job_id: str) -> None:
               AND status IN ('starting','resume_queued','interrupted')
               AND work_started_at IS NULL
         """, (job_id,))
+        conn.execute(
+            "UPDATE research_tournament_jobs SET heartbeat_at=NOW() WHERE job_id=%s AND status='running'",
+            (job_id,),
+        )
 
 
 def _pause_research_session_work(job_id: str) -> None:
@@ -2158,6 +2168,10 @@ def _pause_research_session_work(job_id: str) -> None:
                 status='resume_queued'
             WHERE job_id=%s AND status='running'
         """, (job_id,))
+        conn.execute(
+            "UPDATE research_tournament_jobs SET heartbeat_at=NOW() WHERE job_id=%s AND status='running'",
+            (job_id,),
+        )
 
 
 def _research_queue_worker_loop() -> None:
