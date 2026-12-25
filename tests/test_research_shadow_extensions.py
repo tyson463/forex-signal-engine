@@ -6,6 +6,26 @@ from rejection_events import REJECTION_STAGES, record_rejection_event, rejection
 from cost_complete_validation import net_trade_pips, validate_cost_complete_trades, m15_data_freshness
 
 
+def test_daily_strategy_outcomes_report_wins_losses_and_loss_amount_by_pair_day():
+    from research_pipeline import _daily_strategy_outcome_metrics
+    trades=[
+      {"entry_timestamp":1766620800,"strategy":"satan_displacement_retest",
+       "symbol":"EURUSD","timeframe":"M15","direction":"BUY","regime":"TREND",
+       "exit_profile":"fixed_1r","net_pips":4.0,"gross_pips":5.0},
+      {"entry_timestamp":1766620801,"strategy":"satan_displacement_retest",
+       "symbol":"EURUSD","timeframe":"M15","direction":"BUY","regime":"TREND",
+       "exit_profile":"fixed_1r","net_pips":-2.0,"gross_pips":-1.0},
+    ]
+    rows=_daily_strategy_outcome_metrics(trades)
+    assert len(rows)==1
+    assert rows[0]["trades"]==2
+    assert rows[0]["wins"]==1 and rows[0]["losses"]==1
+    assert rows[0]["win_profit_pips"]==4.0
+    assert rows[0]["loss_amount_pips"]==2.0
+    assert rows[0]["spread_proxy_net_pips"]==2.0
+    assert rows[0]["result_basis"]=="simulated_spread_proxy_not_live_pnl"
+
+
 def test_shadow_switch_proposal_is_observation_only_and_does_not_switch_execution():
     events=[]
     result=propose_shadow_switch(active_strategy="base",symbol="EURUSD",regime="TREND",
