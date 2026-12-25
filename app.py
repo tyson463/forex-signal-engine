@@ -4609,8 +4609,24 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 """, (account_id, int(fresh_target["position_id"]),
                       int(fresh_keeper["position_id"]) if fresh_keeper else None)).fetchone()
             if not reserved:
-                # The durable one-shot close intent prevents a duplicate close,
-                # but it must not starve independent entry opportunities.
+                # A normal profit-exit intent must not starve independent
+                # entry opportunities. An unprotected position is different:
+                # if it is still in the broker snapshot, keep the entry gate
+                # closed until a human resolves the one-shot close outcome.
+                if decision.get("exit_trigger") == "MISSING_BROKER_STOP_LOSS":
+                    logger.error(
+                        "DEMO unprotected position still open after prior close attempt; blocking entries position_id=%s",
+                        int(fresh_target["position_id"]),
+                    )
+                    return {
+                        "mode": "DEMO", "status": "PROTECTION_INTERVENTION_REQUIRED",
+                        "account_id": account_id,
+                        "reason": "unprotected_position_close_already_attempted_and_position_still_open",
+                        "unprotected_position_ids": [int(fresh_target["position_id"])],
+                        "requires_manual_intervention": True,
+                        "new_entries_allowed": False, "orders_submitted": False,
+                        "retry_allowed": False, "live_trading_enabled": False,
+                    }
                 logger.info(
                     "DEMO profit close already attempted position_id=%s; continuing entry scan without retry",
                     int(fresh_target["position_id"]),
@@ -4643,6 +4659,19 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     """, (str(exit_result.get("status", "UNKNOWN")),
                           json.dumps(exit_result, default=str),
                           account_id, int(fresh_target["position_id"])))
+                if (decision.get("exit_trigger") == "MISSING_BROKER_STOP_LOSS"
+                        and exit_result.get("status") != "RISK_EXIT_CONFIRMED"):
+                    return {
+                        "mode": "DEMO", "status": "PROTECTION_INTERVENTION_REQUIRED",
+                        "account_id": account_id,
+                        "reason": "unprotected_position_close_not_confirmed",
+                        "unprotected_position_ids": [int(fresh_target["position_id"])],
+                        "requires_manual_intervention": True,
+                        "new_entries_allowed": False,
+                        "profit_manager": decision, "result": exit_result,
+                        "orders_submitted": bool(exit_result.get("orders_submitted")),
+                        "live_trading_enabled": False, "retry_allowed": False,
+                    }
                 return {
                     "mode": "DEMO", "status": exit_result.get("status"), "account_id": account_id,
                     "profit_manager": decision, "result": exit_result,
