@@ -820,87 +820,45 @@ def test_scheduled_session_registration_is_idempotent_and_not_work(monkeypatch):
     assert insert[1] == ("123456:1", "123456", 1, "0 2 * * *", "registered", "0 2 * * *")
 
 
-def test_conditional_strategy_shadow_persists_initial_assignment_without_execution(monkeypatch):
+def _completed_specialist_job_row(validation_rows):
+    from datetime import datetime, timezone
+    return (
+        "completed",
+        {"tournament": {"specialist_validation": {
+            "version": "specialist-validation-0.2",
+            "validation_results": validation_rows,
+        }}},
+        datetime(2026, 12, 25, tzinfo=timezone.utc),
+    )
+
+
+def test_conditional_strategy_shadow_uses_authoritative_completed_job_evidence(monkeypatch):
     from contextlib import contextmanager
     import app as app_module
 
     statements = []
-    class Result:
-        def fetchone(self): return None
-    class Connection:
-        def execute(self, query, params=None):
-            statements.append((" ".join(query.split()), params))
-            return Result()
-    @contextmanager
-    def fake_connect():
-        yield Connection()
-
     selected = {
         "strategy": "ema_pullback", "strategy_version": "v3",
         "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
         "session": "LONDON", "exit_profile": "FIXED_1_5R",
     }
-    monkeypatch.setattr(app_module, "_connect", fake_connect)
-    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
-    monkeypatch.setattr(app_module, "_research_runs_paused", lambda: False)
-    monkeypatch.setattr(app_module, "evaluate_strategy_switch", lambda **kwargs: {
-        "status": "PROPOSE_INITIAL_ASSIGNMENT",
-        "reason": "NO_VALID_INCUMBENT",
-        "selected": selected,
-        "incumbent": None,
-        "calibration_id": "wf-calibration-test",
-        "research_only": True, "execution_enabled": False,
-        "orders_submitted": False, "live_trading_enabled": False,
-    })
-    monkeypatch.setenv("MODE", "DEMO")
-    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
-
-    result = app_module.record_conditional_strategy_shadow_decision(
-        payload={
-            "context": {
-                "symbol": "eurusd", "direction": "buy", "regime": "trend",
-                "session": "london", "exit_profile": "FIXED_1_5R",
-            },
-            "candidates": [selected],
-            "config": {"walk_forward_verified": True},
-        },
-        x_start_key="valid",
-    )
-
-    assignment_write = next(item for item in statements
-                            if "INSERT INTO conditional_strategy_shadow_assignments" in item[0])
-    event_write = next(item for item in statements
-                       if "INSERT INTO conditional_strategy_shadow_events" in item[0])
-    assert result["persisted_assignment"] == selected
-    assert result["research_only"] is True
-    assert result["execution_enabled"] is False
-    assert result["orders_submitted"] is False
-    assert result["live_trading_enabled"] is False
-    assert assignment_write[1][1:6] == ("EURUSD", "BUY", "TREND", "LONDON", "FIXED_1_5R")
-    assert event_write[1][1:3] == ("PROPOSE_INITIAL_ASSIGNMENT", "NO_VALID_INCUMBENT")
-    assert "TRUE,FALSE,FALSE,FALSE" in event_write[0]
-
-
-def test_conditional_strategy_shadow_persists_confirmation_state(monkeypatch):
-    from contextlib import contextmanager
-    import app as app_module
-
-    current = {
-        "strategy": "ema_pullback", "strategy_version": "v2",
-        "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
-        "session": "LONDON", "exit_profile": "FIXED_1_5R",
+    validation_row = {
+        **selected, "status": "VALIDATED_FOR_THIS_CELL",
+        "adjusted_lower_bound_r": 0.12, "expectancy_r_per_cluster": 0.25,
+        "independent_cluster_count": 40, "trade_count": 60,
+        "profit_factor": 1.8, "max_drawdown_r": 0.6,
+        "risk_metrics_status": "COMPLETE",
     }
-    stored_state = {"pending_challenger": ["breakout", "v1"], "consecutive_confirmations": 1,
-                    "incumbent_assigned_at": "2026-12-25T00:00:00+00:00"}
-    statements = []
+    job_row = _completed_specialist_job_row([validation_row])
     class Result:
-        def fetchone(self): return (current, stored_state)
+        def __init__(self, row=None): self.row = row
+        def fetchone(self): return self.row
     class Connection:
         def execute(self, query, params=None):
             statements.append((" ".join(query.split()), params))
-            if "SELECT assignment_json, switch_state_json" in query:
-                return Result()
-            return Result()
+            if "FROM research_tournament_jobs" in query:
+                return Result(job_row)
+            return Result(None)
     @contextmanager
     def fake_connect():
         yield Connection()
@@ -909,10 +867,9 @@ def test_conditional_strategy_shadow_persists_confirmation_state(monkeypatch):
     def evaluator(**kwargs):
         seen.update(kwargs)
         return {
-            "status": "HOLD_CANDIDATE", "reason": "AWAITING_SWITCH_CONFIRMATION",
-            "selected": current, "incumbent": current,
-            "pending_challenger": ["breakout", "v1"],
-            "consecutive_confirmations": 2, "calibration_id": "wf-calibration-test",
+            "status": "PROPOSE_INITIAL_ASSIGNMENT", "reason": "NO_VALID_INCUMBENT",
+            "selected": selected, "incumbent": None,
+            "calibration_id": kwargs["config"]["calibration_id"],
             "research_only": True, "execution_enabled": False,
             "orders_submitted": False, "live_trading_enabled": False,
         }
@@ -925,16 +882,103 @@ def test_conditional_strategy_shadow_persists_confirmation_state(monkeypatch):
 
     result = app_module.record_conditional_strategy_shadow_decision(
         payload={
+            "research_job_id": "completed-job-123",
             "context": {
-                "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
-                "session": "LONDON", "exit_profile": "FIXED_1_5R",
+                "symbol": "eurusd", "direction": "buy", "regime": "trend",
+                "session": "london", "exit_profile": "FIXED_1_5R",
             },
-            "candidates": [],
-            "config": {"walk_forward_verified": True},
+            # Caller-supplied evidence must be ignored; only the completed job is authoritative.
+            "candidates": [{"strategy": "caller-spoof", "status": "VALIDATED_FOR_THIS_CELL"}],
+            "config": {
+                "switch_margin_r": 0.05, "minimum_dwell_seconds": 300,
+                "maximum_evidence_age_seconds": 86400, "maximum_drawdown_r": 2.0,
+                "confirmation_cycles": 2, "minimum_independent_clusters": 30,
+                "minimum_trades": 48,
+            },
         },
         x_start_key="valid",
     )
 
+    assert seen["candidates"][0]["strategy"] == "ema_pullback"
+    assert seen["candidates"][0]["validation_data_hash"] == seen["config"]["validation_data_hash"]
+    assert seen["candidates"][0]["profit_factor"] == 1.8
+    assert seen["candidates"][0]["max_drawdown_r"] == 0.6
+    assert seen["config"]["calibration_id"].startswith("research-job:completed-job-123:")
+    assert result["evidence_source"]["research_job_id"] == "completed-job-123"
+    assert result["evidence_source"]["candidate_count"] == 1
+    assert result["persisted_assignment"] == selected
+    assert result["research_only"] is True
+    assert result["execution_enabled"] is False
+    assert result["orders_submitted"] is False
+    assert result["live_trading_enabled"] is False
+    event_write = next(item for item in statements
+                       if "INSERT INTO conditional_strategy_shadow_events" in item[0])
+    assert "research_job_id" in event_write[1][-1]
+
+
+def test_conditional_strategy_shadow_persists_confirmation_state_from_authoritative_job(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    current = {
+        "strategy": "ema_pullback", "strategy_version": "v2",
+        "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+        "session": "LONDON", "exit_profile": "FIXED_1_5R",
+    }
+    stored_state = {"pending_challenger": ["breakout", "v1"], "consecutive_confirmations": 1,
+                    "incumbent_assigned_at": "2026-12-25T00:00:00+00:00"}
+    statements = []
+    class Result:
+        def __init__(self, row=None): self.row = row
+        def fetchone(self): return self.row
+    class Connection:
+        def execute(self, query, params=None):
+            statements.append((" ".join(query.split()), params))
+            if "FROM research_tournament_jobs" in query:
+                return Result(_completed_specialist_job_row([]))
+            if "SELECT assignment_json, switch_state_json" in query:
+                return Result((current, stored_state))
+            return Result()
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    seen = {}
+    def evaluator(**kwargs):
+        seen.update(kwargs)
+        return {
+            "status": "HOLD_CANDIDATE", "reason": "AWAITING_SWITCH_CONFIRMATION",
+            "selected": current, "incumbent": current,
+            "pending_challenger": ["breakout", "v1"],
+            "consecutive_confirmations": 2, "calibration_id": kwargs["config"]["calibration_id"],
+            "research_only": True, "execution_enabled": False,
+            "orders_submitted": False, "live_trading_enabled": False,
+        }
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    monkeypatch.setattr(app_module, "_research_runs_paused", lambda: False)
+    monkeypatch.setattr(app_module, "evaluate_strategy_switch", evaluator)
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+
+    result = app_module.record_conditional_strategy_shadow_decision(
+        payload={
+            "research_job_id": "completed-job-456",
+            "context": {
+                "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                "session": "LONDON", "exit_profile": "FIXED_1_5R",
+            },
+            "config": {
+                "switch_margin_r": 0.05, "minimum_dwell_seconds": 300,
+                "maximum_evidence_age_seconds": 86400, "maximum_drawdown_r": 2.0,
+                "confirmation_cycles": 2, "minimum_independent_clusters": 30,
+                "minimum_trades": 48,
+            },
+        },
+        x_start_key="valid",
+    )
+
+    assert seen["candidates"] == []
     assert seen["current_assignment"] == current
     assert seen["switch_state"] == stored_state
     assert result["switch_state"]["pending_challenger"] == ["breakout", "v1"]
