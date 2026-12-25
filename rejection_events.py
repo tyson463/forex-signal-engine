@@ -18,9 +18,10 @@ def ensure_rejection_event_schema(conn):
         event_status TEXT NOT NULL DEFAULT 'REJECTED'
           CHECK(event_status IN ('REJECTED','BLOCKED','EXPIRED','INVALIDATED','FAILED')),
         source_component TEXT NOT NULL, context JSONB NOT NULL DEFAULT '{}'::jsonb,
-        orders_submitted BOOLEAN NOT NULL DEFAULT FALSE
+        orders_submitted BOOLEAN DEFAULT FALSE
       )
     """)
+    conn.execute("ALTER TABLE operational_rejection_events ALTER COLUMN orders_submitted DROP NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS rejection_events_time_idx ON operational_rejection_events(occurred_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS rejection_events_cell_idx ON operational_rejection_events(strategy_name,symbol,side,occurred_at DESC)")
 
@@ -34,15 +35,18 @@ def record_rejection_event(conn, *, event_key, stage, reason_code, source_compon
         raise ValueError("invalid rejection event status")
     if side not in {None,"BUY","SELL"} or (context is not None and not isinstance(context,dict)):
         raise ValueError("invalid side or context")
+    submitted = (context or {}).get("orders_submitted", False)
+    if submitted not in {True, False, None}:
+        raise ValueError("orders_submitted must be true, false or unknown")
     cur=conn.execute("""
       INSERT INTO operational_rejection_events(event_key,correlation_id,intent_id,account_id,
         symbol,strategy_name,strategy_version,side,stage,reason_code,reason_detail,event_status,
         source_component,context,orders_submitted)
-      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,FALSE)
+      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)
       ON CONFLICT(event_key) DO NOTHING RETURNING id
     """,(event_key,correlation_id,intent_id,account_id,str(symbol).upper() if symbol else None,
          strategy_name,strategy_version,side,stage,reason_code,str(reason_detail or "")[:1000],
-         event_status,source_component,json.dumps(context or {},sort_keys=True,default=str)))
+         event_status,source_component,json.dumps(context or {},sort_keys=True,default=str),submitted))
     row=cur.fetchone()
     return int(row[0]) if row else None
 
