@@ -776,5 +776,46 @@ def test_research_session_recovery_and_resume_preserve_actual_work(monkeypatch):
                   if "WITH candidate AS" in query)
     assert "work_seconds = work_seconds +" in recovery
     assert "status=CASE WHEN job.status='queued' THEN 'interrupted' ELSE 'failed' END" in recovery
-    assert "'accepted','resume_queued','interrupted'" in attach
+    assert "'registered','accepted','resume_queued','interrupted'" in attach
     assert "work_started_at=NOW()" in attach
+
+
+def test_scheduled_session_registration_is_idempotent_and_not_work(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    statements = []
+
+    class Result:
+        def __init__(self, row=None): self.row = row
+        def fetchone(self): return self.row
+
+    class Connection:
+        def execute(self, query, params=None):
+            statements.append((" ".join(query.split()), params))
+            if "SELECT enabled FROM research_runtime_control" in query:
+                return Result((True,))
+            return Result(None)
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+
+    result = app_module.register_research_session(
+        x_start_key="valid",
+        x_research_session_id="123456:1",
+        x_research_session_attempt="1",
+        x_research_schedule_cron="0 2 * * *",
+    )
+
+    insert = next((query, params) for query, params in statements
+                  if "INSERT INTO research_tournament_sessions" in query)
+    assert result["registered"] is True
+    assert result["counts_as_work"] is False
+    assert result["runtime_enabled"] is True
+    assert "ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE" in insert[0]
+    assert "'registered' if runtime_enabled else 'runtime_paused'" in app_module.register_research_session.__code__.co_consts
+    assert insert[1] == ("123456:1", "123456", 1, "0 2 * * *", "registered", "0 2 * * *")
