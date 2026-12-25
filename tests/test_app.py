@@ -1264,4 +1264,5 @@ def test_credentials_and_broker_preflight_failures_are_recorded_before_intent_re
         position = source.index(code)
         assert position < reserve_at
         assert "_record_preintent_block(" in source[max(0, position - 1200):position]
-    assert "access_token" not in source[source.index("def _record_preintent_block"):source.index("@app.post(\"/ctrader/execute-candidate\")")]
+    helper_source = inspect.getsource(app_module._record_preintent_block)
+    assert "access_token" not in helper_source
