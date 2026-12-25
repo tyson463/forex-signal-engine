@@ -4182,7 +4182,7 @@ def ctrader_execute_demo_candidate(
                 account_id=account_id, symbol=symbol, status=blocked_status,
                 reason=blocked_reason, reason_code="CANDIDATE_NOT_ELIGIBLE",
                 stage="candidate_evaluation",
-                identity=evaluated.get("data_quality") or evaluated.get("last_timestamp") or evaluated.get("status"),
+                identity=evaluated.get("candle_timestamp") or candidate.get("candle_timestamp") or candidate.get("timestamp") or evaluated.get("last_timestamp") or evaluated.get("status"),
                 details={"classification": candidate.get("classification"), "signal": candidate.get("signal"), "strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side") or candidate.get("signal"), "market_regime": candidate.get("market_regime")},
             )
             return {
