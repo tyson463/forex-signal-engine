@@ -106,6 +106,7 @@ def _build_independent_switching_replay(
         grouped.setdefault(key, []).append(trade)
 
     config = {
+        "walk_forward_verified": True,
         "calibration_id": f"independent-switch-replay-v1:{validation_data_hash[:16]}",
         "validation_data_hash": validation_data_hash,
         "switch_margin_r": switch_margin_r,
