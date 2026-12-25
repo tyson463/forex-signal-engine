@@ -75,6 +75,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
 
         symbol_trades = []
         walk_forward_segments = []
+        shadow_switch_events = []
         for segment_number, candles in enumerate(segments):
             check("before_segment")
             totals["segments_seen"] += 1
@@ -95,7 +96,6 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             # The feature score is a transparent context-fit heuristic, not a
             # learned win-probability or evidence of profitability. Proposals
             # are audit-only and never change the candidates sent to simulation.
-            shadow_switch_events = []
             grouped_candidates = {}
             for item_candidate in generated["candidates"]:
                 grouped_candidates.setdefault(item_candidate["signal_timestamp"], []).append(item_candidate)
@@ -234,7 +234,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
 
         symbol_reports[symbol] = {
             "timeframe": period, "segments_seen": len(segments),
-            "shadow_switch_proposals": shadow_switch_events if "shadow_switch_events" in locals() else [],
+            "shadow_switch_proposals": shadow_switch_events,
             "trade_count": len(symbol_trades),
             "metrics": evaluate_tournament(symbol_trades),
             "walk_forward_segments": walk_forward_segments,
