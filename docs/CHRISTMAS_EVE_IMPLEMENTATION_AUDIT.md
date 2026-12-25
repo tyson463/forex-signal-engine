@@ -23,7 +23,7 @@ Do not rebuild this feature. Audit its implementation and connect it to the new 
 
 ## 1A. SATAN experimental strategy families
 
-The Christmas Eve plan includes three research-only families: `satan_displacement_retest`, `satan_trend_acceleration`, and `satan_failed_break_reclaim`. No matching SATAN names were found in the inspected `strategy_observations` or `strategy_lifecycle_inventory` tables at audit time. Their current code/experiment registration and GitHub Actions run artifacts still need a dedicated inventory; absence from these two tables is not proof that no research code exists. Keep all three `research_only=true`, `execution_enabled=false`, `orders_submitted=false`; no promotion or broker routing.
+The three research-only families `satan_displacement_retest`, `satan_trend_acceleration`, and `satan_failed_break_reclaim` are already present in `candidate_generator.py`, independently versioned as `candidate-generator-version:family:0.1`, and covered by tests asserting `research_only=true`, `execution_enabled=false`, and `orders_submitted=false`. No matching SATAN names were found in the inspected `strategy_observations` or `strategy_lifecycle_inventory` tables at audit time, so persisted evaluation outcomes and promotion records are not yet evidenced there. Preserve these families in the lab; no broker routing or promotion.
 
 ## 2. Active M15 research run
 
