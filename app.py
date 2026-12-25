@@ -4299,20 +4299,44 @@ def ctrader_execute_demo_candidate(
                 WHERE id = 1
             """).fetchone()
         if not token_row:
-            raise DemoExecutionError("cTrader authorization is no longer connected.")
+            blocked_reason = "cTrader DEMO authorization is unavailable before intent reservation."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_CREDENTIALS_UNAVAILABLE", reason=blocked_reason,
+                reason_code="CTRADER_CREDENTIALS_UNAVAILABLE",
+                stage="credentials_preflight", identity=candidate.get("signal_key"),
+            )
+            raise DemoExecutionError(blocked_reason)
         access_enc, expires_at = token_row
         expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
         if expiry <= datetime.now(timezone.utc):
-            raise DemoExecutionError("cTrader access token expired before execution.")
+            blocked_reason = "cTrader DEMO access token expired before intent reservation."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_CREDENTIALS_EXPIRED", reason=blocked_reason,
+                reason_code="CTRADER_ACCESS_TOKEN_EXPIRED",
+                stage="credentials_preflight", identity=candidate.get("signal_key"),
+            )
+            raise DemoExecutionError(blocked_reason)
         access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
         client_id = _required("CTRADER_CLIENT_ID")
         client_secret = _required("CTRADER_CLIENT_SECRET")
 
         # Broker-calculated margin caps MTF volume before any order intent is sent.
-        contract_response = fetch_demo_symbol_contract(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, account_id=account_id, symbol=symbol,
-        )
+        try:
+            contract_response = fetch_demo_symbol_contract(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id, symbol=symbol,
+            )
+        except (CTraderAuthError, RuntimeError, ValueError, TimeoutError) as exc:
+            blocked_reason = f"Broker contract lookup failed before intent reservation ({type(exc).__name__})."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_BROKER_CONTRACT_UNAVAILABLE", reason=blocked_reason,
+                reason_code="BROKER_CONTRACT_FETCH_FAILED",
+                stage="broker_contract_preflight", identity=candidate.get("signal_key"),
+            )
+            raise
         contract = contract_response.get("contract", {})
         if int(account_state.get("pending_orders_count", 0)) > 0:
             blocked_reason = "Existing pending orders make available margin uncertain."
@@ -4345,12 +4369,22 @@ def ctrader_execute_demo_candidate(
             int(candidate["volume_protocol_units"]),
             int(contract["min_volume"]), int(contract["step_volume"]),
         )
-        margin_snapshot = fetch_demo_expected_margin(
-            client_id=client_id, client_secret=client_secret,
-            access_token=access_token, account_id=account_id,
-            symbol_id=int(candidate["symbol_id"]), volumes=trial_volumes,
-            fallback_money_digits=int(account_state["money_digits"]),
-        )
+        try:
+            margin_snapshot = fetch_demo_expected_margin(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                symbol_id=int(candidate["symbol_id"]), volumes=trial_volumes,
+                fallback_money_digits=int(account_state["money_digits"]),
+            )
+        except (CTraderAuthError, RuntimeError, ValueError, TimeoutError) as exc:
+            blocked_reason = f"Broker expected-margin lookup failed before intent reservation ({type(exc).__name__})."
+            _record_preintent_block(
+                account_id=account_id, symbol=symbol, candidate=candidate,
+                status="BLOCKED_EXPECTED_MARGIN_UNAVAILABLE", reason=blocked_reason,
+                reason_code="EXPECTED_MARGIN_FETCH_FAILED",
+                stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+            )
+            raise
         if (margin_snapshot.get("mode") != "DEMO"
                 or margin_snapshot.get("account_id") != account_id
                 or margin_snapshot.get("symbol_id") != int(candidate["symbol_id"])
