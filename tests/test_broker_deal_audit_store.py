@@ -11,10 +11,24 @@ class ProtoLike:
         return name in self.__dict__ and self.__dict__[name] is not None
 
 
-class FakeConn:
+class FakeCursor:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
     def executemany(self, sql, rows):
-        self.sql = sql
-        self.rows = list(rows)
+        self.conn.sql = sql
+        self.conn.rows = list(rows)
+
+
+class FakeConn:
+    def cursor(self):
+        return FakeCursor(self)
 
     def execute(self, sql, args):
         self.sql = sql
