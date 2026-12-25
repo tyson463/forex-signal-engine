@@ -4201,6 +4201,7 @@ def ctrader_execute_demo_candidate(
                     status="BLOCKED_UNRESOLVED_SYMBOL_INTENT", reason=blocked_reason,
                     reason_code="UNRESOLVED_SYMBOL_INTENT", stage="intent_reconciliation",
                     identity=candidate.get("signal_key"),
+                    details={"strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side"), "market_regime": candidate.get("market_regime")},
                 )
                 return {
                     "mode": "DEMO", "status": "BLOCKED_UNRESOLVED_SYMBOL_INTENT",
