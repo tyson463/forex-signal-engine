@@ -4183,7 +4183,7 @@ def ctrader_execute_demo_candidate(
                 reason=blocked_reason, reason_code="CANDIDATE_NOT_ELIGIBLE",
                 stage="candidate_evaluation",
                 identity=evaluated.get("data_quality") or evaluated.get("last_timestamp") or evaluated.get("status"),
-                details={"classification": candidate.get("classification"), "signal": candidate.get("signal")},
+                details={"classification": candidate.get("classification"), "signal": candidate.get("signal"), "strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side") or candidate.get("signal"), "market_regime": candidate.get("market_regime")},
             )
             return {
                 "mode": "DEMO", "status": blocked_status, "symbol": symbol,
@@ -4235,6 +4235,7 @@ def ctrader_execute_demo_candidate(
                 account_id=account_id, symbol=symbol, status="BLOCKED_PENDING_ORDER_MARGIN",
                 reason=blocked_reason, reason_code="PENDING_ORDER_MARGIN_UNCERTAIN",
                 stage="broker_margin_preflight", identity=candidate.get("signal_key"),
+                details={"strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side"), "market_regime": candidate.get("market_regime")},
             )
             return {
                 "mode": "DEMO", "status": "BLOCKED_PENDING_ORDER_MARGIN",
