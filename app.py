@@ -943,9 +943,17 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                             )
                             if prior_close_attempted:
                                 details["unprotected_position_close_attempted"] = True
-                                details["unprotected_position_close_result"] = old_details.get(
-                                    "unprotected_position_close_result"
-                                )
+                                prior_close_result = old_details.get("unprotected_position_close_result")
+                                if (isinstance(prior_close_result, dict)
+                                        and prior_close_result.get("status") != "RISK_EXIT_CONFIRMED"):
+                                    prior_close_result = {
+                                        **prior_close_result,
+                                        "requires_manual_intervention": True,
+                                        **({"position_remains_open": True}
+                                           if prior_close_result.get("status") == "NOT_SENT"
+                                           and prior_close_result.get("orders_submitted") is False else {}),
+                                    }
+                                details["unprotected_position_close_result"] = prior_close_result
                                 details["requires_manual_intervention"] = True
                                 target = "UNKNOWN"
                             else:
