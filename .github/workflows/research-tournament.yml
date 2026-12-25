@@ -53,6 +53,28 @@ jobs:
           ' >/dev/null
           echo "Verified service health: DEMO mode; live trading disabled."
 
+          session_headers=()
+          # Register the scheduled opportunity before checking the research
+          # runtime switch. Paused sessions are recorded but never count as work.
+          if [ -n "${SCHEDULE_CRON}" ]; then
+            session_headers+=(--header "X-Research-Session-Id: ${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}")
+            session_headers+=(--header "X-Research-Session-Attempt: ${GITHUB_RUN_ATTEMPT}")
+            session_headers+=(--header "X-Research-Schedule-Cron: ${SCHEDULE_CRON}")
+            register_file="$(mktemp)"
+            register_code="$(curl --silent --show-error --max-time 20 \\
+              --output "${register_file}" --write-out "%{http_code}" \\
+              --request POST \\
+              --header "X-Start-Key: ${OAUTH_START_KEY}" \\
+              "${session_headers[@]}" \\
+              "${base}/research/sessions/register")"
+            if [ "${register_code}" != "200" ]; then
+              echo "::error::Could not register scheduled research session (HTTP ${register_code})."
+              cat "${register_file}"
+              exit 1
+            fi
+            jq '{session_id,registered,runtime_enabled,counts_as_work}' "${register_file}"
+          fi
+
           control_file="$(mktemp)"
           control_code="$(curl --silent --show-error --max-time 20 \
             --output "${control_file}" --write-out "%{http_code}" \
@@ -70,14 +92,7 @@ jobs:
           fi
 
           response="$(mktemp)"
-          session_headers=()
-          # Only cron-triggered runs consume the ten scheduled EAT sessions.
-          # Manual workflow_dispatch runs remain uncounted maintenance actions.
-          if [ -n "${SCHEDULE_CRON}" ]; then
-            session_headers+=(--header "X-Research-Session-Id: ${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}")
-            session_headers+=(--header "X-Research-Session-Attempt: ${GITHUB_RUN_ATTEMPT}")
-            session_headers+=(--header "X-Research-Schedule-Cron: ${SCHEDULE_CRON}")
-          fi
+          # Reuse the same idempotency headers used by the early registration.
           code="$(curl --silent --show-error --max-time 30 \
             --output "${response}" --write-out "%{http_code}" \
             --request POST \
