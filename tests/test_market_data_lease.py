@@ -229,3 +229,49 @@ def test_research_claim_refuses_to_start_while_another_job_is_active(monkeypatch
     assert "NOT EXISTS" in sql
     assert "active.status IN ('starting','running')" in sql
     assert "control.enabled=TRUE" in sql
+
+
+def test_research_session_timer_starts_and_pauses_only_around_lease_ownership(monkeypatch):
+    connection = _Connection()
+    monkeypatch.setattr(app, "_connect", lambda: connection)
+
+    app._start_research_session_work("job-lease-1")
+    start_sql, start_params = connection.calls[0]
+    assert "SET status='running', work_started_at=NOW()" in start_sql
+    assert "status IN ('starting','resume_queued','interrupted')" in start_sql
+    assert start_params == ("job-lease-1",)
+
+    app._pause_research_session_work("job-lease-1")
+    pause_sql, pause_params = connection.calls[1]
+    assert "work_seconds = work_seconds + CASE" in pause_sql
+    assert "work_started_at=NULL" in pause_sql
+    assert "status='resume_queued'" in pause_sql
+    assert pause_params == ("job-lease-1",)
+
+
+def test_research_session_assignment_does_not_start_work_clock():
+    import inspect
+
+    source = inspect.getsource(app._attach_research_session_to_job)
+    assert "status='starting', work_started_at=NULL" in source
+    assert "work_started_at=NOW()" not in source
+
+
+def test_research_worker_starts_timer_after_initial_and_resumed_lease_and_pauses_before_yield():
+    import inspect
+
+    source = inspect.getsource(app._run_research_tournament_job)
+    initial_acquire = source.index("if not _acquire_market_data_lease(")
+    initial_timer = source.index("_start_research_session_work(job_id)", initial_acquire)
+    initial_log = source.index("Research tournament acquired expiring market-data lease", initial_acquire)
+    assert initial_acquire < initial_timer < initial_log
+
+    yield_check = source.index("check_research_checkpoint(f\"before_yield:{stage}\")")
+    yield_pause = source.index("_pause_research_session_work(job_id)", yield_check)
+    yield_release = source.index("_release_market_data_lease(market_data_lease_owner)", yield_check)
+    assert yield_check < yield_pause < yield_release
+
+    resumed_acquire = source.index("if not _acquire_market_data_lease(", initial_log + 1)
+    resumed_timer = source.index("_start_research_session_work(job_id)", resumed_acquire)
+    assert resumed_acquire < resumed_timer
+    assert "session.status IN ('running','starting','resume_queued')" in source
