@@ -301,3 +301,8 @@ The replay is still research-only and uses the current spread-only proxy; commis
 The protected shadow decision endpoint now also requires nonzero training, specialist-validation and independent switching-holdout counts from the completed job's persisted `specialist_partition_counts`. It sets the walk-forward-verified flag itself only after this server-side check; the caller cannot assert that property. Legacy completed jobs without the three-way partition evidence are rejected. The evidence hash binds the job ID, code revision, timeframe, history coverage, historical spread-cost report, specialist-validation report, partition counts and cost-model metadata.
 
 CI run 1921 passed 833 tests and container/startup checks for the three-way partition/replay implementation. Run 1924 passed all 833 tests, container build and startup/health smoke test, including the additional API partition gate and candidate filtering changes. Subsequent changes are documentation-only.
+
+
+### 16.1 Replay evidence sufficiency gate
+
+The independent replay report now distinguishes a replay that merely executed from evidence sufficient for research review. It requires at least 30 independent holdout clusters, 30 paired switching-versus-no-switch opportunities, and 5 actual switch events. Otherwise it records the specific insufficiency reason. Even when those thresholds pass, `promotion_eligible` remains false; the report is research-review evidence only. Spread-only proxy costs remain explicitly incomplete for production.
