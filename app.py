@@ -441,10 +441,14 @@ def _init_schema() -> None:
                 work_finished_at TIMESTAMPTZ,
                 work_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
                 progress_snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                progress_started_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                checkpoint_delta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
                 error_code TEXT,
                 UNIQUE (workflow_run_id, workflow_attempt)
             )
         """)
+        conn.execute("ALTER TABLE research_tournament_sessions ADD COLUMN IF NOT EXISTS progress_started_json JSONB NOT NULL DEFAULT '{}'::jsonb")
+        conn.execute("ALTER TABLE research_tournament_sessions ADD COLUMN IF NOT EXISTS checkpoint_delta_json JSONB NOT NULL DEFAULT '{}'::jsonb")
         conn.execute("""
             CREATE INDEX IF NOT EXISTS research_tournament_sessions_daily_idx
             ON research_tournament_sessions (session_date_eat, status)
@@ -2092,7 +2096,37 @@ def _attach_research_session_to_job(job_id: str) -> None:
             )
             UPDATE research_tournament_sessions AS session
             SET job_id=%s, status='running', work_started_at=NOW(),
-                work_finished_at=NULL
+                work_finished_at=NULL,
+                progress_started_json=COALESCE((
+                    SELECT jsonb_build_object(
+                        'job_status', job.status, 'progress_stage', job.progress_stage,
+                        'history_candles',
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'AUDUSD'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'EURUSD'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'GBPUSD'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'NZDUSD'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCAD'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCHF'->'candles'),0)+
+                            COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDJPY'->'candles'),0),
+                        'bid_ticks',
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'bid_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'bid_ticks'),0),
+                        'ask_ticks',
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'ask_ticks'),0)+
+                            COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'ask_ticks'),0)
+                    ) FROM research_tournament_jobs job WHERE job.job_id=%s
+                ), '{}'::jsonb),
+                checkpoint_delta_json='{}'::jsonb
             FROM candidate
             WHERE session.session_id=candidate.session_id
         """, (job_id, job_id))
@@ -2580,7 +2614,60 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                         progress_snapshot_json=jsonb_build_object(
                             'progress_stage', job.progress_stage,
                             'job_status', job.status,
-                            'updated_at', job.updated_at
+                            'updated_at', job.updated_at,
+                            'history_candles',
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'AUDUSD'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'EURUSD'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'GBPUSD'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'NZDUSD'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCAD'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCHF'->'candles'),0)+
+                                COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDJPY'->'candles'),0),
+                            'bid_ticks',
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'bid_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'bid_ticks'),0),
+                            'ask_ticks',
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'ask_ticks'),0)+
+                                COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'ask_ticks'),0)
+                        ),
+                        checkpoint_delta_json=jsonb_build_object(
+                            'history_candles_delta',
+                                (COALESCE(jsonb_array_length(job.history_checkpoint_json->'AUDUSD'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'EURUSD'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'GBPUSD'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'NZDUSD'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCAD'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDCHF'->'candles'),0)+
+                                 COALESCE(jsonb_array_length(job.history_checkpoint_json->'USDJPY'->'candles'),0))
+                                - COALESCE((session.progress_started_json->>'history_candles')::bigint,0),
+                            'bid_ticks_delta',
+                                (COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'bid_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'bid_ticks'),0))
+                                - COALESCE((session.progress_started_json->>'bid_ticks')::bigint,0),
+                            'ask_ticks_delta',
+                                (COALESCE(jsonb_array_length(job.spread_checkpoint_json->'AUDUSD'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'EURUSD'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'GBPUSD'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'NZDUSD'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCAD'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDCHF'->'quote_state'->'ask_ticks'),0)+
+                                 COALESCE(jsonb_array_length(job.spread_checkpoint_json->'USDJPY'->'quote_state'->'ask_ticks'),0))
+                                - COALESCE((session.progress_started_json->>'ask_ticks')::bigint,0)
                         )
                     FROM research_tournament_jobs AS job
                     WHERE session.job_id=job.job_id
