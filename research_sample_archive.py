@@ -93,7 +93,7 @@ def build_archive_payload(job_id: str, samples: list[dict[str, Any]]) -> dict[st
 
 def upload_samples(job_id: str, samples: list[dict[str, Any]], *, client=None) -> dict[str, Any]:
     """Upload one job archive and verify it by reading the exact object back."""
-    if not archive_configured() and client is None:
+    if client is None and not archive_configured():
         raise RuntimeError("R2 archive is not configured.")
     payload = build_archive_payload(job_id, samples)
     bucket = os.getenv("R2_BUCKET_NAME", "").strip()
