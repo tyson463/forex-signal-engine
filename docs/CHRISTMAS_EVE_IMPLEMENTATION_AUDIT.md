@@ -242,3 +242,10 @@ GitHub Actions run 1861 for commit 2bcfb1c completed successfully: full pytest s
 ### 12C. Live lease wait — 2026-12-25 01:48 UTC
 
 M15 remains running with a fresh heartbeat (01:46:45 UTC), but its last persisted progress is still EURUSD page 10, updated 01:41:18 UTC; the same timestamp is recorded as market_data_released_at. The shared lease remains active under the owner acquired at 01:41:27 UTC, with heartbeat 01:47:28 UTC. M1 request 1069 is still running and request 1077 is queued. M1 run 4338 at 01:46:58 again evaluated all seven symbols with no recorded errors and zero signals. The evidence is consistent with M15 having yielded its lease and waiting for M1; owner-to-worker mapping is still absent. The job is not stale because its heartbeat is fresh, but candle progress is paused during the M1 lease. The draft queue fix makes this a durable queued handoff rather than a long blocking lease-acquisition loop.
+
+
+### 13A. Session-ledger implementation added to draft PR — 2026-12-25
+
+PR #177 now contains an additive `research_tournament_sessions` table, workflow run/attempt/cron headers, EAT session numbering, a protected daily quota endpoint, actual worker-time accumulation, and stale-worker interval recovery. Monitor-only and queued-without-work events are explicitly excluded from the quota until measurable worker time exists. Manual workflow dispatch is not counted as a scheduled quota session. Tests were added for the daily count, monitor-only classification, and interruption/recovery path.
+
+This closes the design gap in the draft implementation, but not yet the production observability gap: the branch has not been deployed or exercised by a scheduled workflow against the production database. No production schema migration or research-job mutation was performed. The full quota remains ten sessions; the cron schedule is unchanged. CI status for the latest commits has not yet been confirmed.
