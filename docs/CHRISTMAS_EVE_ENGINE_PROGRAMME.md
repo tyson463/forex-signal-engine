@@ -49,6 +49,7 @@ Compare each family with existing lab strategies using net-of-cost expectancy, p
 ### 2. Fair and recoverable research orchestration
 
 - Maintain the daily target of 10 research sessions; do not silently reduce the quota.
+- Preserve the 14-hour East Africa operating window, 05:00–19:00 EAT, with the ten scheduled session starts at 05:00, 06:33, 08:07, 09:40, 11:13, 12:47, 14:20, 15:53, 17:27, and 19:00 EAT. Each session reuses the same durable job/checkpoints; a monitor handoff or one-hour pause is not a completed research run.
 - Design each session around the agreed approximately one-hour estimate while allowing longer runs, interruptions, and recovery time.
 - M1 gets priority for shared market-data access. Research yields the lease when M1 needs it and resumes after M1 completes. Both initial research acquisition and every checkpoint reacquisition must atomically check for queued/running M1 requests; a grace-period sleep alone is not a sufficient priority guarantee.
 - Make checkpoints durable and idempotent. A restart must resume from the last verified page/checkpoint, not silently restart or double-count.
