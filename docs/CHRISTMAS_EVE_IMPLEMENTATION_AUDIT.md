@@ -505,4 +505,4 @@ CI run 2012 passed **853 tests, 5 warnings**, container build, and startup plus 
 
 ## 29. Non-finite broker margin input hardening
 
-The MTF preflight now rejects non-finite free-margin values (including NaN and infinity) before margin sizing. Previously a NaN value could evade a simple `<= 0` check. The failure is recorded as a broker-margin pre-intent block; it does not lower volume or bypass a safeguard. A regression test verifies the finite-value gate precedes margin selection. CI run 2014 is validating this last increment; result pending.
+The MTF preflight now rejects non-finite free-margin values (including NaN and infinity) before margin sizing. Previously a NaN value could evade a simple `<= 0` check. The failure is recorded as a broker-margin pre-intent block; it does not lower volume or bypass a safeguard. A regression test verifies the finite-value gate precedes margin selection. CI run 2014 passed **854 tests, 5 warnings**, container build, and startup plus `/health` HTTP 200 smoke test. The smoke-test environment reported DEMO and `live_trading_enabled=false`.
