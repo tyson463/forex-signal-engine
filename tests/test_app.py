@@ -1303,3 +1303,51 @@ def test_broker_free_margin_must_be_finite_before_margin_selection():
     assert validation < selection
     assert "free_margin_value = float(\"nan\")" in source
     assert "free_margin=free_margin_value" in source
+
+
+def test_conditional_strategy_shadow_rejects_insufficient_switching_replay(monkeypatch):
+    from contextlib import contextmanager
+    from fastapi import HTTPException
+    import app as app_module
+
+    statements = []
+    job_row = _completed_specialist_job_row(
+        [], switching_evidence_status="INSUFFICIENT_PAIRED_OPPORTUNITIES",
+    )
+    class Result:
+        def fetchone(self): return job_row
+    class Connection:
+        def execute(self, query, params=None):
+            statements.append(" ".join(query.split()))
+            return Result()
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    monkeypatch.setattr(app_module, "_research_runs_paused", lambda: False)
+    monkeypatch.setenv("MODE", "DEMO")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+
+    with pytest.raises(HTTPException) as error:
+        app_module.record_conditional_strategy_shadow_decision(
+            payload={
+                "research_job_id": "insufficient-replay-job",
+                "context": {
+                    "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+                    "session": "LONDON", "exit_profile": "FIXED_1_5R",
+                },
+                "config": {
+                    "switch_margin_r": 0.0, "minimum_dwell_seconds": 0,
+                    "maximum_evidence_age_seconds": 999999999,
+                    "maximum_drawdown_r": 999, "confirmation_cycles": 1,
+                    "minimum_independent_clusters": 1, "minimum_trades": 1,
+                },
+            },
+            x_start_key="valid",
+        )
+    assert error.value.status_code == 409
+    assert "independent walk-forward switching replay" in error.value.detail
+    assert len(statements) == 1
+    assert "FOR SHARE" not in statements[0]
