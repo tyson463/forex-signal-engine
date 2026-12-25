@@ -249,3 +249,12 @@ M15 remains running with a fresh heartbeat (01:46:45 UTC), but its last persiste
 PR #177 now contains an additive `research_tournament_sessions` table, workflow run/attempt/cron headers, EAT session numbering, a protected daily quota endpoint, actual worker-time accumulation, and stale-worker interval recovery. Monitor-only and queued-without-work events are explicitly excluded from the quota until measurable worker time exists. Manual workflow dispatch is not counted as a scheduled quota session. Tests were added for the daily count, monitor-only classification, and interruption/recovery path.
 
 This closes the design gap in the draft implementation, but not yet the production observability gap: the branch has not been deployed or exercised by a scheduled workflow against the production database. No production schema migration or research-job mutation was performed. The full quota remains ten sessions; the cron schedule is unchanged. CI status for the latest commits has not yet been confirmed.
+
+
+### 13.1 Early scheduled-trigger registration correction (2026-12-25)
+
+The draft implementation now exposes a dedicated protected `POST /research/sessions/register` endpoint. The scheduled GitHub workflow calls it before the service health check and research runtime-switch check. This makes a scheduled opportunity visible in the EAT ledger when the API can accept the registration even if the subsequent health verification fails or the runtime switch is ON. Such a registration has zero worker seconds and does not consume the ten-session actual-work quota. The endpoint is idempotent by workflow run ID and attempt; the subsequent research-start request attaches the job to the same session record. The worker claim path accepts a registered session when it begins actual work.
+
+If Render/API connectivity is unavailable, or the start-key secret is unavailable, the workflow cannot write the event to the database; the GitHub Actions run remains the external evidence. Registration is best-effort only when the API transport itself fails. The route and workflow remain draft-only and have not been exercised against the production database.
+
+A CI run exposed direct-call default handling and a recovery-test expectation mismatch. Those were corrected in subsequent commits. The latest CI run must be checked for full test, container-build and startup-smoke completion before this audit is considered validated.
