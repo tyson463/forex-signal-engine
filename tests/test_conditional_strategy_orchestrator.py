@@ -267,14 +267,12 @@ def test_replay_keeps_regime_assignments_and_pending_switches_separate():
         (2, NOW + 1, {**CONTEXT, "regime": "RANGE"}, range_candidate),
         (3, NOW + 2, CONTEXT, trend),
     ):
-        outcomes = [
-            {"strategy": "specialist-a", "strategy_version": "v1",
-             "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
-             "session": "LONDON", "exit_profile": "fixed_1_5r", "net_r": 0.2},
-            {"strategy": "specialist-b", "strategy_version": "v1",
-             "symbol": "EURUSD", "direction": "BUY", "regime": "RANGE",
-             "session": "LONDON", "exit_profile": "fixed_1_5r", "net_r": 0.3},
-        ]
+        outcomes = [{
+            "strategy": selected["strategy"], "strategy_version": "v1",
+            "symbol": "EURUSD", "direction": "BUY", "regime": context["regime"],
+            "session": "LONDON", "exit_profile": "fixed_1_5r",
+            "net_r": 0.2 if context["regime"] == "TREND" else 0.3,
+        }]
         events.append({
             "opportunity_id": f"regime-{index}", "timestamp": timestamp,
             "context": context, "candidates": [selected], "outcomes": outcomes,
