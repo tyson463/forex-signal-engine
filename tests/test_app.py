@@ -471,7 +471,11 @@ def test_mtf_execution_fallback_preserves_stale_m15_wait_status(monkeypatch):
     import app as app_module
 
     monkeypatch.setattr(app_module, "_require_start_key", lambda value: None)
-    monkeypatch.setattr(app_module, "_record_preintent_block", lambda **kwargs: {"event_recorded": True})
+    recorded = []
+    monkeypatch.setattr(
+        app_module, "_record_preintent_block",
+        lambda **kwargs: recorded.append(kwargs) or {"event_recorded": True},
+    )
     monkeypatch.setenv("CANDLE_ENGINE_PRIMARY", "true")
     monkeypatch.setenv("ENABLE_MTF_DEMO_FALLBACK", "true")
     monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
@@ -490,6 +494,9 @@ def test_mtf_execution_fallback_preserves_stale_m15_wait_status(monkeypatch):
     assert result["status"] == "WAIT_M15_STALE"
     assert result["reason"].startswith("M15 completed candle remains stale")
     assert result["orders_submitted"] is False
+    assert len(recorded) == 1
+    assert recorded[0]["reason_code"] == "CANDIDATE_NOT_ELIGIBLE"
+    assert recorded[0]["stage"] == "candidate_evaluation"
 
 
 def test_queued_research_between_sessions_does_not_preempt_m1(monkeypatch):
