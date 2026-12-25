@@ -36,7 +36,7 @@ def record_rejection_event(conn, *, event_key, stage, reason_code, source_compon
     if side not in {None,"BUY","SELL"} or (context is not None and not isinstance(context,dict)):
         raise ValueError("invalid side or context")
     submitted = (context or {}).get("orders_submitted", False)
-    if submitted not in {True, False, None}:
+    if submitted is not None and not isinstance(submitted, bool):
         raise ValueError("orders_submitted must be true, false or unknown")
     cur=conn.execute("""
       INSERT INTO operational_rejection_events(event_key,correlation_id,intent_id,account_id,
