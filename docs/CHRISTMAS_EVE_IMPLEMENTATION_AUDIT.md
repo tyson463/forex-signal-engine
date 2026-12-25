@@ -506,3 +506,10 @@ CI run 2012 passed **853 tests, 5 warnings**, container build, and startup plus 
 ## 29. Non-finite broker margin input hardening
 
 The MTF preflight now rejects non-finite free-margin values (including NaN and infinity) before margin sizing. Previously a NaN value could evade a simple `<= 0` check. The failure is recorded as a broker-margin pre-intent block; it does not lower volume or bypass a safeguard. A regression test verifies the finite-value gate precedes margin selection. CI run 2014 passed **854 tests, 5 warnings**, container build, and startup plus `/health` HTTP 200 smoke test. The smoke-test environment reported DEMO and `live_trading_enabled=false`.
+
+
+## 30. Shadow switching calibration trust boundary
+
+A review of the shadow-assignment endpoint found that it was marking caller-supplied policy thresholds as walk-forward verified. That did not satisfy the intended evidence contract. The endpoint now refuses to persist an assignment unless the completed research job contains a switching replay marked `REPLAY_COMPLETED` and `ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY`, with the minimum independent replay gates met and a policy configuration tied to the replay's own validation-data hash. The active switch margin, dwell, confirmation and sample thresholds are now taken from that completed replay artifact; caller-supplied threshold values are ignored. The replay report is included in the canonical evidence hash. Insufficient replay evidence returns HTTP 409 before assignment writes. This remains shadow-only and never authorizes broker execution or promotion.
+
+Tests update the authoritative completed-job fixture and assert that caller-supplied low thresholds cannot override replay policy, and that an insufficient paired-opportunity replay cannot create a shadow assignment. CI run 2019 is validating this correction; result pending.
