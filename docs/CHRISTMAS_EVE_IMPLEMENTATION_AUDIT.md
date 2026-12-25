@@ -472,3 +472,8 @@ The daily strategy report now queries these events separately and exposes `prein
 Tests added for idempotent pre-intent writes, separate report counts, database event query, and dollar-quoted append-only schema guard. The earlier CI run 1979 validated the initial transition-event increment (844 passed, 5 warnings, container build and /health smoke test passed), but it predates the later pre-intent writer/report integration and DDL quoting correction. Those latest changes have not yet received a fresh CI run in this record and must not be represented as CI-verified.
 
 No production database migration or deployment has occurred. Startup schema creation will provision the new table/index/trigger only after the approved deployment; the production main branch does not yet have this event schema.
+
+
+## 25. CI correction for pre-intent route persistence
+
+The first CI attempt on the pre-intent integration (run 1992) reported 847 passed and one failed test. The failure was a test-isolation issue: the stale-M15 route test had no DATABASE_URL and the new production behavior correctly attempted to persist the blocked decision. The test now mocks only the persistence boundary and explicitly asserts that the stale-M15 decision is recorded with reason code `CANDIDATE_NOT_ELIGIBLE` and stage `candidate_evaluation`. A new CI run 1994 is underway on the corrected PR head; its result is pending. Do not treat the event/report integration as CI-green until that run passes tests, container build and /health startup.
