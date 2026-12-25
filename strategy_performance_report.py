@@ -76,6 +76,10 @@ def _empty_metrics():
         "rejected_intents": 0,
         "aborted_intents": 0,
         "rejection_reasons": {},
+        "directional_assessment_samples": 0,
+        "directional_agreements": 0,
+        "directional_disagreements": 0,
+        "directional_assessment_unavailable": 0,
     }
 
 
@@ -84,6 +88,27 @@ def _bucket(days, day, key):
     if key not in strategies:
         strategies[key] = _empty_metrics()
     return strategies[key]
+
+
+def _record_directional_comparison(metrics, details, actual_side):
+    """Count diagnostic side agreement without treating it as a proven edge."""
+    assessment = details.get("direction_assessment")
+    if not isinstance(assessment, dict):
+        assessment = details.get("directional_intelligence")
+    if not isinstance(assessment, dict):
+        metrics["directional_assessment_unavailable"] += 1
+        return
+    preferred = str(
+        assessment.get("preferred_side") or assessment.get("preferred_direction") or ""
+    ).upper()
+    if preferred not in {"BUY", "SELL"} or actual_side not in {"BUY", "SELL"}:
+        metrics["directional_assessment_unavailable"] += 1
+        return
+    metrics["directional_assessment_samples"] += 1
+    if preferred == actual_side:
+        metrics["directional_agreements"] += 1
+    else:
+        metrics["directional_disagreements"] += 1
 
 
 def build_daily_strategy_performance(rows, *, start_date, end_date):
@@ -118,6 +143,8 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
             metrics = _bucket(days, entry_day, key)
             metrics["executed_trades"] += 1
             totals["executed_trades"] += 1
+            _record_directional_comparison(metrics, details, key[2])
+            _record_directional_comparison(totals, details, key[2])
             if state == "PARTIAL":
                 metrics["partial_fills"] += 1
                 totals["partial_fills"] += 1
@@ -256,6 +283,7 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
             "daily_trade_count_date": "Nairobi-local intent creation date.",
             "daily_realized_pnl_date": "Nairobi-local broker P&L recorded date, falling back to intent update time.",
             "rejections": "REJECTED and ABORTED intents are separate; missing legacy reasons remain explicitly unclassified.",
+            "directional_comparison": "Counts agreement/disagreement between the executed BUY/SELL side and the recorded independent directional preference. This is diagnostic only; disagreement does not prove the alternate side would have won and never reverses or filters execution.",
         },
         "research_only": True,
         "orders_submitted": False,
