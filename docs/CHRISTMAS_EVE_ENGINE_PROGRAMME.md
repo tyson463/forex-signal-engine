@@ -41,7 +41,7 @@ Candidate outcomes must be explicit:
 
 - Maintain the daily target of 10 research sessions; do not silently reduce the quota.
 - Design each session around the agreed approximately one-hour estimate while allowing longer runs, interruptions, and recovery time.
-- M1 gets priority for shared market-data access. Research yields the lease when M1 needs it and resumes after M1 completes.
+- M1 gets priority for shared market-data access. Research yields the lease when M1 needs it and resumes after M1 completes. Both initial research acquisition and every checkpoint reacquisition must atomically check for queued/running M1 requests; a grace-period sleep alone is not a sufficient priority guarantee.
 - Make checkpoints durable and idempotent. A restart must resume from the last verified page/checkpoint, not silently restart or double-count.
 - Correct attempt/interruption accounting and stale-job detection. Distinguish a genuinely stalled job from a job that is alive but waiting for a lease.
 - Research pause/resume must be independent of M1.
