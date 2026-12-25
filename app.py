@@ -4424,7 +4424,7 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             )
             protection_gate_failed = (
                 decision.get("exit_trigger") == "MISSING_BROKER_STOP_LOSS"
-                and (fresh_target is None or fresh_target.get("stop_loss") is not None)
+                and (fresh_target is None or fresh_target.get("stop_loss") is None or float(fresh_target.get("stop_loss")) <= 0)
             )
             expected_keeper_id = decision.get("keep_position_id")
             keeper_state_invalid = (
