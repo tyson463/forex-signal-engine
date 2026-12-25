@@ -1206,3 +1206,40 @@ def test_research_session_finalizer_records_checkpoint_deltas():
     assert "bid_ticks_delta" in source
     assert "ask_ticks_delta" in source
     assert "progress_snapshot_json=jsonb_build_object" in source
+
+
+def test_preintent_event_dedupe_uses_candidate_identity_without_signal_key(monkeypatch):
+    from contextlib import nullcontext
+    import app as app_module
+
+    recorded = []
+    monkeypatch.setattr(app_module, "_connect", lambda: nullcontext(object()))
+    monkeypatch.setattr(
+        app_module, "record_preintent_decision_event",
+        lambda conn, **kwargs: recorded.append(kwargs) or {"event_recorded": True},
+    )
+    base = {
+        "strategy": "alpha",
+        "strategy_version": "alpha-v2",
+        "side": "BUY",
+        "market_regime": "RANGE",
+        "m15_timestamp": "2026-12-25T06:00:00Z",
+        "entry_price": 1.12345,
+    }
+    for _ in range(2):
+        app_module._record_preintent_block(
+            account_id=77, symbol="EURUSD", status="BLOCKED_RISK_PREFLIGHT",
+            reason="Risk preflight rejected.", reason_code="RISK_PREFLIGHT_BLOCKED",
+            stage="risk_preflight", candidate=base,
+        )
+    next_candle = {**base, "m15_timestamp": "2026-12-25T06:15:00Z"}
+    app_module._record_preintent_block(
+        account_id=77, symbol="EURUSD", status="BLOCKED_RISK_PREFLIGHT",
+        reason="Risk preflight rejected.", reason_code="RISK_PREFLIGHT_BLOCKED",
+        stage="risk_preflight", candidate=next_candle,
+    )
+    assert recorded[0]["dedupe_key"] == recorded[1]["dedupe_key"]
+    assert recorded[0]["dedupe_key"] != recorded[2]["dedupe_key"]
+    assert recorded[0]["details"]["strategy_version"] == "alpha-v2"
+    assert recorded[0]["details"]["side"] == "BUY"
+    assert recorded[0]["details"]["market_regime"] == "RANGE"
