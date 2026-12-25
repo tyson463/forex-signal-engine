@@ -23,26 +23,19 @@ Do not rebuild this feature. Audit its implementation and connect it to the new 
 
 ## 2. Active M15 research run
 
-Job `7bd78cfdb238479cb4f44a99b9aab733` is **paused, not completed or failed**:
-- status: `paused`;
-- error: `research_run_budget_reached`;
-- progress stage: `budget_paused`;
-- requested pages: 12;
-- attempts: 0; interruptions: 0;
-- last updated: 2026-12-25 00:37:14 UTC;
-- durable candle checkpoints are present for all seven major pairs.
+Job `7bd78cfdb238479cb4f44a99b9aab733` originally paused at its one-hour work-slice boundary, then was re-queued from its durable checkpoints. Latest check: **running**, progress `history_page:AUDUSD:11`, requested pages 12, attempts 1, interruptions 0, fresh heartbeat. It has yielded the shared lease to active M1 work and waits for M1 to finish before continuing. Durable candle checkpoints are present for all seven major pairs.
 
 Saved candle counts:
 | Pair | Candles saved |
 |---|---:|
-| AUDUSD | 4,999 |
+| AUDUSD | 5,499 |
 | EURUSD | 4,499 |
 | GBPUSD | 4,999 |
 | NZDUSD | 4,999 |
 | USDCAD | 4,999 |
 | USDCHF | 4,499 |
 | USDJPY | 4,499 |
-| **Total** | **33,493** |
+| **Total** | **33,993** |
 
 These are partial checkpoints. They do not constitute a completed M15 report or promotion evidence.
 
