@@ -485,6 +485,23 @@ def _init_schema() -> None:
             ON conditional_strategy_shadow_events (cell_key, observed_at DESC)
         """)
         conn.execute("""
+            CREATE OR REPLACE FUNCTION reject_conditional_strategy_shadow_event_mutation()
+            RETURNS trigger LANGUAGE plpgsql AS $
+            BEGIN
+                RAISE EXCEPTION 'conditional strategy shadow events are append-only';
+            END;
+            $
+        """)
+        conn.execute("""
+            DROP TRIGGER IF EXISTS conditional_strategy_shadow_events_immutable
+            ON conditional_strategy_shadow_events
+        """)
+        conn.execute("""
+            CREATE TRIGGER conditional_strategy_shadow_events_immutable
+            BEFORE UPDATE OR DELETE ON conditional_strategy_shadow_events
+            FOR EACH ROW EXECUTE FUNCTION reject_conditional_strategy_shadow_event_mutation()
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS research_runtime_control (
                 id SMALLINT PRIMARY KEY CHECK (id = 1),
                 enabled BOOLEAN NOT NULL DEFAULT TRUE,
