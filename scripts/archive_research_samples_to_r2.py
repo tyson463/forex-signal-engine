@@ -63,8 +63,11 @@ def main() -> int:
     totals = {"jobs": 0, "rows": 0, "chunks": 0,
               "uncompressed_bytes_estimate": 0, "compressed_bytes_estimate": 0}
     with psycopg.connect(database_url) as conn:
-        if not args.apply:
-            conn.execute("SET TRANSACTION READ ONLY")
+        # Use one stable snapshot for counts and streamed rows. Dry-run is strictly read-only.
+        if args.apply:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        else:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         exists = conn.execute(
             "SELECT to_regclass('public.research_supervised_sample_archive_chunks')"
         ).fetchone()[0] is not None
