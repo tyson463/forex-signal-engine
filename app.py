@@ -2440,6 +2440,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         with _connect() as conn:
             conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
             conn.execute("DELETE FROM research_supervised_sample_archives WHERE job_id=%s", (job_id,))
+            conn.execute("DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s", (job_id,))
             if supervised_rows:
                 _persist_research_supervised_samples(conn, job_id, supervised_rows)
             for trade in satan_rows:
