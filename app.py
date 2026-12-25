@@ -56,7 +56,7 @@ from profit_exit_manager import (
 )
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from strategy_performance_report import get_daily_strategy_performance, build_daily_strategy_performance
-from conditional_strategy_orchestrator import evaluate_strategy_switch
+from conditional_strategy_orchestrator import evaluate_strategy_switch, normalize_validated_specialist
 from strategy_lifecycle_store import ensure_strategy_lifecycle_schema, list_strategy_lifecycle_inventory, list_strategy_lifecycle_events
 from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
@@ -2599,10 +2599,11 @@ def record_conditional_strategy_shadow_decision(
             or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
         raise HTTPException(status_code=403, detail="Shadow strategy research requires DEMO-only configuration.")
     context = payload.get("context") if isinstance(payload, dict) else None
-    candidates = payload.get("candidates") if isinstance(payload, dict) else None
-    config = payload.get("config") if isinstance(payload, dict) else None
-    if not isinstance(context, dict) or not isinstance(candidates, list) or not isinstance(config, dict):
-        raise HTTPException(status_code=422, detail="context, candidates and config are required.")
+    research_job_id = payload.get("research_job_id") if isinstance(payload, dict) else None
+    policy_config = payload.get("config") if isinstance(payload, dict) else None
+    if (not isinstance(context, dict) or not isinstance(research_job_id, str)
+            or not research_job_id.strip() or not isinstance(policy_config, dict)):
+        raise HTTPException(status_code=422, detail="context, research_job_id and config are required.")
     fields = ("symbol", "direction", "regime", "session", "exit_profile")
     try:
         cell = {field: context[field].strip() for field in fields}
@@ -2615,6 +2616,76 @@ def record_conditional_strategy_shadow_decision(
         raise HTTPException(status_code=422, detail="A complete strategy context cell is required.")
     now = datetime.now(timezone.utc)
     now_seconds = now.timestamp()
+    with _connect() as conn:
+        job_row = conn.execute("""
+            SELECT status, result_json, updated_at
+            FROM research_tournament_jobs
+            WHERE job_id=%s
+        """, (research_job_id.strip(),)).fetchone()
+    if not job_row:
+        raise HTTPException(status_code=404, detail="Research job was not found.")
+    if job_row[0] != "completed" or not isinstance(job_row[1], dict):
+        raise HTTPException(status_code=409, detail="Only completed research jobs can supply specialist evidence.")
+    tournament_report = job_row[1].get("tournament")
+    specialist_report = tournament_report.get("specialist_validation") if isinstance(tournament_report, dict) else None
+    validation_rows = specialist_report.get("validation_results") if isinstance(specialist_report, dict) else None
+    if not isinstance(validation_rows, list):
+        raise HTTPException(status_code=409, detail="Completed job has no persisted specialist validation report.")
+    canonical_evidence = {
+        "research_job_id": research_job_id.strip(),
+        "specialist_validation": specialist_report,
+    }
+    validation_data_hash = hashlib.sha256(
+        json.dumps(canonical_evidence, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    validated_at = job_row[2].isoformat() if job_row[2] else None
+    if not validated_at:
+        raise HTTPException(status_code=409, detail="Research job completion timestamp is unavailable.")
+    candidates = []
+    evidence_rejections = []
+    for validation_row in validation_rows:
+        if not isinstance(validation_row, dict):
+            continue
+        if any(validation_row.get(field) != cell[field] for field in fields):
+            continue
+        if validation_row.get("status") != "VALIDATED_FOR_THIS_CELL":
+            continue
+        if validation_row.get("risk_metrics_status") != "COMPLETE" or validation_row.get("max_drawdown_r") is None:
+            evidence_rejections.append({
+                "strategy": validation_row.get("strategy"),
+                "strategy_version": validation_row.get("strategy_version"),
+                "reason": "HOLDOUT_RISK_METRICS_INCOMPLETE",
+            })
+            continue
+        risk_metrics = {**validation_row, "validation_data_hash": validation_data_hash}
+        try:
+            candidate = normalize_validated_specialist(
+                validation_row, risk_metrics,
+                validation_data_hash=validation_data_hash,
+                validated_at=validated_at,
+            )
+        except (TypeError, ValueError) as exc:
+            evidence_rejections.append({
+                "strategy": validation_row.get("strategy"),
+                "strategy_version": validation_row.get("strategy_version"),
+                "reason": "AUTHORITATIVE_EVIDENCE_INVALID",
+                "detail": str(exc),
+            })
+            continue
+        candidates.append(candidate)
+    config = {
+        **policy_config,
+        "calibration_id": f"research-job:{research_job_id.strip()}:{validation_data_hash[:16]}",
+        "validation_data_hash": validation_data_hash,
+    }
+    evidence_source = {
+        "type": "completed_research_tournament",
+        "research_job_id": research_job_id.strip(),
+        "validation_data_hash": validation_data_hash,
+        "validated_at": validated_at,
+        "candidate_count": len(candidates),
+        "rejected_candidate_count": len(evidence_rejections),
+    }
     with _connect() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (cell_key,))
         stored = conn.execute("""
@@ -2677,11 +2748,14 @@ def record_conditional_strategy_shadow_decision(
             selected.get("strategy"), selected.get("strategy_version"),
             incumbent.get("strategy"), incumbent.get("strategy_version"),
             decision.get("calibration_id"),
-            json.dumps(decision, allow_nan=False),
+            json.dumps({**decision, "evidence_source": evidence_source,
+                        "evidence_rejections": evidence_rejections}, allow_nan=False),
         ))
     return {
         **decision,
         "cell_key": cell_key,
+        "evidence_source": evidence_source,
+        "evidence_rejections": evidence_rejections,
         "persisted_assignment": next_assignment,
         "switch_state": next_state,
         "research_only": True, "execution_enabled": False,
