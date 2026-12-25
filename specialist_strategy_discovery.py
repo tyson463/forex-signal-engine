@@ -78,16 +78,26 @@ def _validation_risk_metrics(rows, value_key):
     losses = -sum(value for value in values if value < 0)
     profit_factor = round(gains / losses, 6) if losses > 0 else ("INF" if gains > 0 else 0.0)
 
-    timestamps = []
+    clusters = {}
     for row in rows:
         stamp = row.get("exit_timestamp", row.get("label_end_timestamp"))
         if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not isfinite(float(stamp)):
             return {"profit_factor": profit_factor, "max_drawdown_r": None,
                     "risk_metrics_status": "MISSING_CHRONOLOGICAL_EXIT_TIMESTAMPS"}
-        timestamps.append((float(stamp), _number(row.get(value_key), value_key)))
-    timestamps.sort(key=lambda item: item[0])
+        group = row.get("independence_group")
+        if not isinstance(group, str) or not group.strip():
+            group = "UNCLUSTERED"
+        clusters.setdefault(group, []).append((float(stamp), _number(row.get(value_key), value_key)))
+    # Use one equally weighted outcome per overlapping-market event so a burst
+    # of correlated signals cannot manufacture either independent evidence or DD.
+    chronological_clusters = sorted(
+        ((max(stamp for stamp, _ in items),
+          sum(value for _, value in items) / len(items))
+         for items in clusters.values()),
+        key=lambda item: item[0],
+    )
     equity = peak = max_drawdown = 0.0
-    for _, outcome in timestamps:
+    for _, outcome in chronological_clusters:
         equity += outcome
         peak = max(peak, equity)
         max_drawdown = max(max_drawdown, peak - equity)
