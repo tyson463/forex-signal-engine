@@ -46,7 +46,54 @@ Treat SATAN as the user's name for nuclear-grade experimental strategy research,
 
 Compare each family with existing lab strategies using net-of-cost expectancy, profit factor, drawdown, independent validation groups, BUY/SELL stability, regime coverage, and data quality. Preserve all originals and unsuccessful SATAN variants in the lab. Require `research_only=true`, `execution_enabled=false`, and `orders_submitted=false` throughout evaluation. No SATAN strategy is promoted or routed to the broker by this research programme.
 
-### 2. Fair and recoverable research orchestration
+### 2. Conditional Strategy Orchestration & Switching Layer
+
+This is a distinct engine layer, not merely another strategy or a research report. Its job is to decide **which eligible strategy or specialist should handle the current market condition**, when to switch, when to retain the current strategy, and when no strategy is sufficiently supported.
+
+#### Decision inputs evaluated continuously
+
+For each pair and decision cycle, assemble a timestamp-aligned context snapshot containing:
+- market regime: trend, range, breakout/transition, compression, or uncertain;
+- volatility state and change: low/normal/high or expanding/contracting, using calibrated pair/timeframe baselines;
+- market structure: displacement, momentum, pullback/retest, failed breakout/reclaim, range boundaries and trend integrity;
+- session/time-of-day context and liquidity conditions where reliable data exists;
+- spread, quote freshness, slippage/execution quality and data-quality status;
+- BUY and SELL evidence separately;
+- each strategy's current validation state and performance for this exact pair × direction × regime × session cell;
+- current strategy assignment, recent switch history, open exposure and any strategy-specific cooldown/state.
+
+#### Routing and switching behaviour
+
+1. **Regime/context classifier:** classify the current context and confidence; retain an explicit `UNCERTAIN` state instead of forcing a label.
+2. **Eligibility resolver:** retrieve strategies validated for the exact pair × direction × regime cell. Research-only, failed, unverified, stale-evidence or negative cells cannot enter the execution candidate set.
+3. **Specialist selector:** compare eligible candidates using independently validated, net-of-cost expectancy, drawdown, reliability, sample sufficiency, current regime fit and execution quality. Do not rank by win rate alone.
+4. **Switch controller:** switch the pair's active strategy assignment only when the incoming specialist is eligible and its evidence advantage clears a pre-calibrated switching margin for the required confirmation window. Use hysteresis and a minimum dwell/cooldown to prevent rapid flip-flopping. Calibrate these values from walk-forward research; do not invent fixed thresholds.
+5. **Direction resolver:** evaluate BUY and SELL independently. A strategy change must not silently reverse direction; the selected strategy and direction each need their own valid evidence.
+6. **Conflict resolver:** if multiple specialists disagree, use the pre-tested arbitration policy. If evidence is tied, stale, contradictory or insufficient, retain a still-valid incumbent where appropriate; otherwise return `NO_QUALIFIED_STRATEGY` rather than manufacture a trade.
+7. **Safety/execution gate:** pass the selected signal through all existing risk, broker, spread, freshness, position, stop-loss and daily-loss controls. The orchestration layer cannot override or weaken these controls.
+8. **Assignment lifecycle:** support `ACTIVE`, `CANDIDATE`, `COOLDOWN`, `SUSPENDED_FOR_CELL`, and `NO_QUALIFIED_STRATEGY` states. A failure in one cell suspends only that strategy's exact cell, not the entire strategy or other pairs.
+
+#### Required audit trail and measurements
+
+For every decision and every switch, persist:
+- timestamp, pair, timeframe, context snapshot, regime and classifier confidence;
+- incumbent strategy/version and all considered candidate versions;
+- eligibility reasons and evidence metrics for each candidate;
+- selected strategy/version and BUY/SELL direction, or explicit no-selection reason;
+- switch-from/switch-to, trigger condition, measured switching margin, confirmation count, dwell/cooldown state;
+- whether the decision reached signal, intent, risk gate, submission and broker execution;
+- subsequent realized outcome attributed to the strategy assignment that generated it.
+
+Expose daily counts for strategy activations, switches in/out, time active, signals, executed trades, rejected opportunities and net results. This must join the strategy daily performance/rejection report so we can answer: **which strategy was active, why it was selected, what condition caused a switch, how often it traded, and whether that assignment made or lost money.**
+
+#### Research and release rules
+
+- Replay the switching layer chronologically on unseen/walk-forward data; compare it against each fixed-strategy baseline and a no-switch baseline using identical opportunities and costs.
+- Measure switch frequency, false switches, delayed switches, time spent with no qualified strategy, missed opportunities, trade count, net expectancy and drawdown.
+- Test regime-boundary noise, missing/stale data, conflicting specialists, rapid alternation and restart/recovery.
+- The layer is initially shadow/research-only. It cannot route orders until independently validated, reviewed and explicitly approved for DEMO rollout. No live authorization is implied.
+
+### 3. Fair and recoverable research orchestration
 
 - Maintain the daily target of 10 research sessions; do not silently reduce the quota.
 - Preserve the 14-hour East Africa operating window, 05:00–19:00 EAT, with the ten scheduled session starts at 05:00, 06:33, 08:07, 09:40, 11:13, 12:47, 14:20, 15:53, 17:27, and 19:00 EAT. Each session reuses the same durable job/checkpoints; a monitor handoff or one-hour pause is not a completed research run.
@@ -57,7 +104,7 @@ Compare each family with existing lab strategies using net-of-cost expectancy, p
 - Research pause/resume must be independent of M1.
 - Track run ID, strategy/version, pair, timeframe, dataset range, page/candle/tick counts, gaps, attempts, interruptions, heartbeat, lease state, completion state, and error details.
 
-### 3. Quote and market-data integrity
+### 4. Quote and market-data integrity
 
 Before using tick/spread data for strategy evaluation:
 - validate bid/ask pairing, timestamps, ordering, stale and unmatched quotes, crossed quotes, zero spreads, outlier spreads, and price plausibility against corresponding candle ranges;
@@ -69,7 +116,7 @@ Before using tick/spread data for strategy evaluation:
 
 A research run is not complete merely because candle pages downloaded. It must pass data-quality gates and clearly report unavailable/incomplete components.
 
-### 4. BUY/SELL direction and market-regime validation
+### 5. BUY/SELL direction and market-regime validation
 
 Evaluate directional choices separately rather than assuming a strategy works symmetrically:
 - BUY and SELL outcomes independently;
@@ -81,7 +128,7 @@ Evaluate directional choices separately rather than assuming a strategy works sy
 
 Report sample size, coverage, expectancy, win rate, average win/loss, drawdown, net results after costs, and uncertainty. No direction is promoted because of in-sample accuracy alone.
 
-### 5. Exit and profit-protection research
+### 6. Exit and profit-protection research
 
 Compare the planned 1R, 1.5R, and 2R exit approaches using the same underlying event set and fair evaluation. Record:
 - gross and net outcome after costs;
@@ -93,7 +140,7 @@ Compare the planned 1R, 1.5R, and 2R exit approaches using the same underlying e
 
 Design and test protective profit handling and reconciliation. Fix the known `profit_exit_intents.target_volume` schema mismatch through a reviewed migration and tests. Do not apply a destructive or production database migration as part of this planning step; first inspect the schema, prepare a safe migration, and validate it on an isolated/test branch.
 
-### 6. Strategy Performance & Rejection Intelligence — newly added
+### 7. Strategy Performance & Rejection Intelligence — newly added
 
 Every strategy must have a daily performance ledger and report. It must show, at minimum:
 - executed trades per day;
@@ -119,13 +166,13 @@ Rejection intelligence must explain:
 
 The goal is to distinguish protective rejections from avoidable missed opportunities. Do not automatically loosen a gate because its rejection count is high.
 
-### 7. Trade-flow and execution reliability
+### 8. Trade-flow and execution reliability
 
 Restore reliable signal-to-broker traceability without bypassing safeguards. Correlate each intent through approval, order submission, broker response, fill, position, exit, and reconciliation. Investigate discrepancies such as an order filled at the broker but marked UNKNOWN internally. Every failure must have an explicit stage and reason. Never fabricate a fill or assume a trade executed from an intent alone.
 
 Monitor M1 continuity, cTrader DEMO connectivity, broker responses, stale data, order/position reconciliation, and stop-loss presence. Any missing required protective stop or uncertain broker state must be surfaced as a safety-critical incident.
 
-### 8. Evidence-based promotion and research retention
+### 9. Evidence-based promotion and research retention
 
 - Keep all strategies and their variants in the lab.
 - Rank candidates only after data-quality and independent validation gates pass.
@@ -135,7 +182,7 @@ Monitor M1 continuity, cTrader DEMO connectivity, broker responses, stale data, 
 - Re-evaluate after new independent evidence; preserve prior promotion decisions and their evidence snapshots.
 - No promotion is implied by a research run finishing or by a high raw win rate.
 
-### 9. Reporting and operator visibility
+### 10. Reporting and operator visibility
 
 Provide one coherent research/operations view with:
 - current M1 health and DEMO-only state;
