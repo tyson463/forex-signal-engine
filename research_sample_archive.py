@@ -124,7 +124,7 @@ def upload_samples(job_id: str, samples: list[dict[str, Any]], *, client=None) -
 
 def load_samples(manifest: dict[str, Any], *, client=None) -> list[dict[str, Any]]:
     """Read, checksum-verify and decode an archive manifest into ordered API records."""
-    if not archive_configured() and client is None:
+    if client is None and not archive_configured():
         raise RuntimeError("R2 archive is not configured.")
     bucket = os.getenv("R2_BUCKET_NAME", "").strip()
     if not bucket and client is None:
