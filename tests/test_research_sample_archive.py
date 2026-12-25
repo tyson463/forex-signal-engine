@@ -211,3 +211,26 @@ def test_chunk_upload_failure_cleans_unreferenced_objects(monkeypatch):
         )
     assert client.objects == {}
     assert len(client.deleted) == 2
+
+
+
+def test_delete_archive_objects_attempts_all_keys_even_when_one_delete_fails(monkeypatch):
+    monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
+
+    class PartiallyFailingDelete(FakeS3):
+        def __init__(self):
+            super().__init__()
+            self.attempted = []
+        def delete_object(self, *, Bucket, Key):
+            self.attempted.append(Key)
+            if Key == "bad-key":
+                raise RuntimeError("simulated delete failure")
+            self.objects.pop((Bucket, Key), None)
+
+    client = PartiallyFailingDelete()
+    client.objects[("forex-research", "bad-key")] = b"x"
+    client.objects[("forex-research", "good-key")] = b"y"
+    delete_archive_objects(["bad-key", "good-key", "good-key"], client=client)
+    assert client.attempted == ["bad-key", "good-key"]
+    assert ("forex-research", "good-key") not in client.objects
+    assert ("forex-research", "bad-key") in client.objects
