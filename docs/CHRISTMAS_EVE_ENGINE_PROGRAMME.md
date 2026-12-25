@@ -251,3 +251,12 @@ PR #177 now contains a standalone chronological replay harness alongside the pur
 #### M1 priority queue behaviour
 
 The draft implementation now checks M1 queued/running requests and active market-data leases before the research worker claims a job, as well as before initial and checkpoint lease acquisition. If M1 has priority, research yields at its safe checkpoint and returns to the durable queue; it does not wait for a long blocking lease timeout or repeatedly claim/requeue while M1 is active. Research resumes when the M1 queue and lease clear. This remains undeployed until PR review and explicit approval.
+
+
+### Scheduled research-session accounting — draft implementation
+
+The draft branch now adds an additive `research_tournament_sessions` ledger keyed idempotently by GitHub workflow run ID and attempt. The scheduled workflow passes its cron identity and attempt metadata to the API; manual dispatches do not consume the scheduled quota. The API records the EAT date/session number, linked research job, lifecycle status and measured worker seconds. It distinguishes accepted work, running work, budget pauses, M1-yield/resume handoffs, monitor-only starts, interruptions and failures.
+
+The protected `GET /research/sessions/daily` report exposes the ten-session quota and per-session records. Only sessions with measured worker seconds count toward the quota; monitor-only starts and queued handoffs with no worker time do not. Worker finalization accumulates actual elapsed time, and stale-worker recovery closes orphaned intervals before a resumable session is claimed again. Tests cover monitor-only classification, quota counting and interruption recovery.
+
+This is still draft code. It has not been deployed, migrated in production, or verified against a live scheduled workflow. CI must pass before the session-accounting implementation can be considered validated. The existing 10 daily cron schedule and 05:00–19:00 EAT window are unchanged.
