@@ -165,27 +165,25 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
             "orders_submitted": False,
         })
 
-    # One specialist per exact cell; retain every losing candidate in reports.
-    by_cell = {}
-    for report in reports:
-        key = tuple(report[field] for field in CELL_FIELDS)
-        if report["status"] == "RESEARCH_CANDIDATE":
-            by_cell.setdefault(key, []).append(report)
-    assignments = []
-    for key, candidates in sorted(by_cell.items()):
-        winner = max(candidates, key=lambda item: (
-            item["adjusted_lower_bound_r"], item["expectancy_r_per_cluster"],
-            item["strategy"], item["strategy_version"],
-        ))
-        assignments.append({
-            **dict(zip(CELL_FIELDS, key)),
-            "strategy": winner["strategy"],
-            "strategy_version": winner["strategy_version"],
-            "training_lower_bound_r": winner["adjusted_lower_bound_r"],
+    # Retain every evidence-qualified specialist in an exact cell. The
+    # conditional orchestrator, not this discovery stage, decides which one
+    # should be assigned as conditions change. Removing alternatives here
+    # would make a real challenger/switching policy impossible to evaluate.
+    assignments = [
+        {
+            **{field: report[field] for field in CELL_FIELDS},
+            "strategy": report["strategy"],
+            "strategy_version": report["strategy_version"],
+            "training_lower_bound_r": report["adjusted_lower_bound_r"],
+            "training_expectancy_r_per_cluster": report["expectancy_r_per_cluster"],
+            "training_independent_cluster_count": report["independent_cluster_count"],
+            "training_trade_count": report["trade_count"],
             "status": "RESEARCH_CANDIDATE",
             "research_only": True,
             "execution_enabled": False,
-        })
+        }
+        for report in reports if report["status"] == "RESEARCH_CANDIDATE"
+    ]
 
     return {
         "version": "specialist-discovery-0.1",
@@ -200,7 +198,7 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
             {field: row[field] for field in ("strategy",) + CELL_FIELDS}
             for row in reports if row["status"] == "INSUFFICIENT_EVIDENCE"
         ],
-        "policy": "cell_specific_only; bonferroni_adjusted_clustered_confidence; training_data_only",
+        "policy": "retain_all_evidence_qualified_specialists_per_exact_cell; bonferroni_adjusted_clustered_confidence; training_data_only",
         "research_only": True,
         "orders_submitted": False,
     }
