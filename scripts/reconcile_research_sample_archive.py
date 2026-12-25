@@ -37,7 +37,12 @@ def reconcile_objects(s3, *, bucket: str, referenced: set[str],
             s3.delete_object(Bucket=bucket, Key=item["key"])
             deleted += 1
     return {
-        **result,
+        "objects_scanned": scanned,
+        "referenced_objects": len(referenced),
+        "orphan_candidates": len(candidates),
+        "deleted": deleted,
+        "candidate_bytes": sum(item["size"] for item in candidates),
+        "candidates": candidates,
     }
 
 
@@ -82,15 +87,15 @@ def main() -> int:
         s3, bucket=bucket, referenced=referenced,
         grace_hours=args.grace_hours, apply=args.apply,
     )
-
     print(json.dumps({
-        "status": "complete", "mode": "apply" if args.apply else "dry_run",
-        "bucket": bucket, "prefix": PREFIX, "grace_hours": args.grace_hours,
-        "objects_scanned": scanned, "referenced_objects": len(referenced),
-        "orphan_candidates": len(candidates), "deleted": deleted,
-        "candidate_bytes": sum(item["size"] for item in candidates),
-        "candidates": candidates,
-        "source_rows_deleted": 0, "manifest_rows_changed": 0,
+        "status": "complete",
+        "mode": "apply" if args.apply else "dry_run",
+        "bucket": bucket,
+        "prefix": PREFIX,
+        "grace_hours": args.grace_hours,
+        **result,
+        "source_rows_deleted": 0,
+        "manifest_rows_changed": 0,
     }))
     return 0
 
