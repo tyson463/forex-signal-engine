@@ -124,6 +124,10 @@ def _execution_signal_audit_fields(decision, candidate):
         ),
         "executed_candle_timestamp": candidate.get("candle_timestamp"),
         "direction_selection": candidate.get("direction_selection"),
+        "planned_entry_price": candidate.get("entry_price"),
+        "planned_stop_loss_price": candidate.get("stop_loss"),
+        "planned_take_profit_price": candidate.get("take_profit"),
+        "planned_volume_protocol_units": candidate.get("volume_protocol_units"),
     }
 
 
