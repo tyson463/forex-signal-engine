@@ -91,7 +91,8 @@ def choose_weaker_position(snapshot: dict, history: dict, now_ms: int, peak_pnl:
             "reason": "multiple_engine_positions_missing_broker_stop_loss",
             "unprotected_position_ids": [row.get("position_id") for row in unprotected],
         }
-    try:        combined = float(snapshot["net_unrealized_pnl"])
+    try:
+        combined = float(snapshot["net_unrealized_pnl"])
         total = sum(float(row["net_unrealized_pnl"]) for row in positions)
         if not isfinite(combined) or not isfinite(total) or abs(total-combined) > 0.02:
             raise ValueError
