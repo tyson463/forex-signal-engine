@@ -101,7 +101,8 @@ def main() -> int:
                     samples = [_sample(row) for row in batch]
                     if args.apply:
                         manifests = upload_sample_chunks(
-                            str(job_id), samples, chunk_size=args.chunk_size
+                            str(job_id), samples, chunk_size=args.chunk_size,
+                            start_chunk_index=chunk_index, start_offset=offset,
                         )
                         manifest = manifests[0]
                         conn.execute("""
