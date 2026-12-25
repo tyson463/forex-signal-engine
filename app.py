@@ -2610,7 +2610,8 @@ def start_research_tournament(
                             ELSE NULL END
                     )
                     ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
-                    SET job_id=EXCLUDED.job_id, status='monitor_only'
+                    SET job_id=EXCLUDED.job_id,
+                        status=research_tournament_sessions.status
                 """, (session_id, run_id, run_attempt, x_research_schedule_cron,
                       active_job_id, active_status, x_research_schedule_cron))
             if active_status == "paused":
