@@ -15,7 +15,7 @@ def filled_event():
         clientOrderId="demo-123", orderStatus=2,
         executedVolume=1000, orderId=501,
     )
-    deal = Message(dealStatus=2, filledVolume=1000, dealId=601, positionId=701, symbolId=1)
+    deal = Message(dealStatus=2, filledVolume=1000, dealId=601, positionId=701, symbolId=1, executionPrice=1.1002, executionTimestamp=1766620800123)
     position = Message(
         positionStatus=1, positionId=701, price=1.1001,
         stopLoss=1.0951, takeProfit=1.1101,
@@ -40,6 +40,12 @@ def test_filled_event_requires_exact_volume_and_protected_open_position():
     assert result["status"] == "FILLED_AND_PROTECTED"
     assert result["protection_verified"] is True
     assert result["position_id"] == 701
+
+
+def test_filled_event_exposes_actual_broker_deal_price_and_timestamp():
+    result = verify_demo_execution_event(filled_event(), **kwargs())
+    assert result["deal_execution_price"] == 1.1002
+    assert result["deal_execution_timestamp"] == 1766620800123
 
 
 @pytest.mark.parametrize("execution_type,expected", [
