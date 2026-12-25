@@ -373,3 +373,16 @@ The main-branch workflow is therefore currently unable to resume the paused job 
 ## 20. Latest PR verification
 
 After adding fresh retained-position protection validation, scan-gate tests for `PROTECTION_INTERVENTION_REQUIRED`, and per-session starting/ending checkpoint snapshots with history-candle/bid-tick/ask-tick deltas, CI runs 1967 and 1969 passed. The test job reports 844 passing tests, 5 warnings, successful container build, and successful startup/health smoke test. The smoke-test environment explicitly reports `live_trading_enabled=false`; execution feature flags are disabled in that isolated smoke-test container. This verifies the draft branch only, not the production deployment.
+
+
+## 20. Entry-gate correction for unresolved unprotected-position closes
+
+A further control-flow review found that the durable one-shot close-intent behavior had an unsafe distinction missing. For ordinary profit exits, an already-attempted close intentionally does not block unrelated entry opportunities. But when the exit trigger is `MISSING_BROKER_STOP_LOSS`, the same fall-through could allow the unified autonomous tick to continue its entry scan while the still-open position remained unprotected. This is not an acceptable use of the ordinary profit-exit policy.
+
+Draft code now treats these cases separately:
+- On the first unprotected-position close attempt, any result other than broker-confirmed `RISK_EXIT_CONFIRMED` returns `PROTECTION_INTERVENTION_REQUIRED`, sets `new_entries_allowed=false`, marks manual intervention required, and does not retry.
+- On a later tick, if the same unprotected position is still present but its durable one-shot intent already exists, the manager returns the same entry-blocking intervention status rather than falling through to the entry scanner.
+- Normal profit-exit duplicate intents retain their existing no-duplicate-close behavior and may continue independent entry opportunities; this correction does not globally reduce trade frequency.
+- Ambiguous/possibly submitted closes are never automatically resubmitted. A human/broker reconciliation must establish the position state before any recovery action.
+
+Regression coverage now asserts that the manager contains the unprotected-trigger-specific intervention return and explicit entry-block fields, while preserving the existing ordinary profit-exit behavior. Changes are draft-only pending CI; no production deployment, migration, broker order, or live-trading change has occurred.
