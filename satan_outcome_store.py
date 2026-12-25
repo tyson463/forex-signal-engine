@@ -49,8 +49,8 @@ def ensure_satan_outcome_schema(conn):
 def record_satan_outcome(conn, *, account_id, strategy_name, strategy_version,
                          symbol, timeframe, side, regime, entry_timestamp,
                          entry_price, exit_profile, entry_context,
-                         spread_cost_pips, commission_cost_pips=0.0,
-                         slippage_cost_pips=0.0, financing_cost_pips=0.0,
+                         spread_cost_pips, commission_cost_pips=None,
+                         slippage_cost_pips=None, financing_cost_pips=None,
                          exit_timestamp=None, exit_price=None, gross_pips=None):
     if strategy_name not in SATAN_STRATEGIES:
         raise ValueError("unknown SATAN strategy identity")
