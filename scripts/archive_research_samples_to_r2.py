@@ -49,16 +49,28 @@ def main() -> int:
         parser.error("All R2 environment variables must be configured before --apply.")
 
     with psycopg.connect(database_url, autocommit=True) as conn:
-        conn.execute(MANIFEST_DDL)
-        query = """
-            SELECT samples.job_id
-            FROM research_supervised_samples AS samples
-            LEFT JOIN research_supervised_sample_archives AS archives
-              ON archives.job_id=samples.job_id
-            WHERE archives.job_id IS NULL
-            GROUP BY samples.job_id
-            ORDER BY samples.job_id
-        """
+        manifest_exists = conn.execute(
+            "SELECT to_regclass('public.research_supervised_sample_archives')"
+        ).fetchone()[0] is not None
+        if args.apply:
+            conn.execute(MANIFEST_DDL)
+            manifest_exists = True
+        if manifest_exists:
+            query = """
+                SELECT samples.job_id
+                FROM research_supervised_samples AS samples
+                LEFT JOIN research_supervised_sample_archives AS archives
+                  ON archives.job_id=samples.job_id
+                WHERE archives.job_id IS NULL
+                GROUP BY samples.job_id
+                ORDER BY samples.job_id
+            """
+        else:
+            query = """
+                SELECT DISTINCT job_id
+                FROM research_supervised_samples
+                ORDER BY job_id
+            """
         if args.limit is not None:
             query += " LIMIT %s"
             jobs = conn.execute(query, (args.limit,)).fetchall()
