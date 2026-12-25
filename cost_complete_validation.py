@@ -5,7 +5,7 @@ from math import isfinite
 COST_FIELDS=("spread_cost_pips","commission_cost_pips","slippage_cost_pips","financing_cost_pips")
 
 def net_trade_pips(*, gross_pips, spread_cost_pips, commission_cost_pips,
-                   slippage_cost_pips, financing_cost_pips=0.0):
+                   slippage_cost_pips, financing_cost_pips=None):
     values=[gross_pips,spread_cost_pips,commission_cost_pips,slippage_cost_pips,financing_cost_pips]
     if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not isfinite(float(v)) for v in values):
         raise ValueError("gross and cost values must be finite numbers")
