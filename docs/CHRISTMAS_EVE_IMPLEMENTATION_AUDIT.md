@@ -194,3 +194,10 @@ Read-only checks against the active Neon project and Render logs show:
 - GitHub Actions run 1846 (commit 12a77bd, containing the controller and its tests) completed successfully: unit tests, container build and container health-startup smoke test all passed. The subsequent commit 19e53ab only appended audit documentation. PR #177 remains draft and is not deployed.
 
 No production data was changed by these checks. No strategy was promoted, no orders were submitted by this work, no risk controls were changed, and no deployment was triggered.
+
+
+## 11. Switching replay harness and validation — 2026-12-25
+
+The shadow switching module now also includes replay_conditional_strategy_switching(). It consumes unique, chronological opportunity records with candidate evidence and per-strategy realized net-R outcomes, replays assignment/confirmation/dwell state, and reports switching-policy outcomes, a first-assignment no-switch baseline, each fixed-strategy baseline, paired same-opportunity deltas, and underperforming switch events. Missing outcomes remain missing rather than being treated as zero. The harness is offline research only and explicitly reports execution_enabled=false, orders_submitted=false and live_trading_enabled=false.
+
+CI run 1852 for commit 19f8bef completed successfully: full pytest suite, container build, and container health-startup smoke test all passed. An earlier failed run was caused by a malformed test import; the import was corrected, and the successful run includes the replay tests. The replay still needs a real, independent, walk-forward dataset and cost-complete outcomes before its metrics can support a promotion or DEMO routing decision. No real trading data was changed or synthetic broker execution created by this harness.
