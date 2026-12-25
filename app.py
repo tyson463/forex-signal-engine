@@ -2321,7 +2321,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         # Keep only the compact persisted summary and the supervised rows needed
         # for DB insertion. Release candles, simulated trades and spread inputs
         # before serializing/persisting to keep peak RSS below the service limit.
-        del tournament, history, usable_history, spread_costs, pip_sizes, spreads_pips, satan_rows
+        del tournament, history, usable_history, spread_costs, pip_sizes, spreads_pips
         gc.collect()
         _assert_research_enabled(job_id, "before_persisting_results")
         progress("persisting_research_results")
