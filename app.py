@@ -94,7 +94,11 @@ def initialize_database_schema() -> None:
         ensure_satan_outcome_schema(conn)
         ensure_rejection_event_schema(conn)
         ensure_broker_deal_audit_schema(conn)
-    _start_research_queue_worker()
+    if os.getenv("RESEARCH_QUEUE_WORKER_ENABLED", "true").strip().lower() == "true":
+        _start_research_queue_worker()
+        logger.info("Research queue worker enabled; mode=DEMO; live_trading_enabled=false")
+    else:
+        logger.info("Research queue worker disabled for API-only role; mode=DEMO; live_trading_enabled=false")
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
 
 
