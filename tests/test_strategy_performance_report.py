@@ -263,5 +263,7 @@ def test_daily_report_measures_directional_agreement_without_changing_trade_coun
     assert item["directional_agreements"] == 1
     assert item["directional_disagreements"] == 1
     assert item["directional_assessment_unavailable"] == 0
+    assert item["directional_agreement_rate"] == 0.5
     assert report["totals"]["directional_disagreements"] == 1
+    assert report["totals"]["directional_agreement_rate"] == 0.5
     assert "does not prove" in report["definitions"]["directional_comparison"]
