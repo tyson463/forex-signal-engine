@@ -111,6 +111,10 @@ def upload_sample_chunks(job_id: str, samples: list[dict[str, Any]], *, client=N
     """Upload bounded chunks and verify every object before returning its manifest."""
     if chunk_size < 1:
         raise ValueError("chunk_size must be positive.")
+    samples = sorted(samples, key=lambda row: (
+        int(row["entry_timestamp"]), str(row["symbol"]), str(row["direction"]),
+        str(row["strategy"]), int(row.get("sample_index", 0)),
+    ))
     manifests = []
     for local_index, start in enumerate(range(0, len(samples), chunk_size)):
         chunk_index = start_chunk_index + local_index
