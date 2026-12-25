@@ -486,4 +486,11 @@ A further audit found that session work time previously began when a job was att
 Regression tests cover timer start/pause SQL, assignment without starting the clock, and ordering around initial acquisition, M1 yield, and reacquisition. CI run 1998 is pending for this increment at the time of this note. This corrects the code-level accounting model; live quota accuracy remains unverified until the schema is deployed and observed in production. Crash recovery now caps any final accrued interval at the last job heartbeat, clears the active start marker, and closes starting/running/resume-queued session rows without inventing work for sessions that never acquired the lease. The heartbeat is refreshed at each timer start/pause boundary. This deliberately avoids counting service downtime after the last heartbeat; it may conservatively undercount at most the heartbeat interval during an abrupt crash.
 
 
-The earlier CI run 1998 validated the pre-timer-fix branch head only. Run 2004 is the fresh validation for the lease-bound timer and crash-recovery correction; result pending.
+The earlier CI run 1998 validated the pre-timer-fix branch head only. CI run 2006 passed **852 tests, 5 warnings**, container build, and startup plus `/health` HTTP 200 smoke test. The smoke-test environment reported DEMO and `live_trading_enabled=false`.
+
+
+## 27. Production read-only checkpoint after the timer correction
+
+Read-only Neon inspection at 2026-12-25 06:30 UTC confirmed that neither `research_tournament_sessions` nor `demo_order_decision_events` exists in the production public schema. Therefore the new event ledger and session accounting remain branch-only until the user explicitly authorizes merge/deployment and startup migration.
+
+The latest production research job remains M15 job `7bd78cfdb238479cb4f44a99b9aab733`, `paused / budget_paused`, `research_run_budget_reached`; no new M15 run has been started by this work. M1 request `1355` was running and request `1365` queued at the read time; the previous M1 request `1347` completed. The queue is still respecting M1 priority. No production rows were changed.
