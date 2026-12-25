@@ -2675,8 +2675,13 @@ def get_research_sessions_daily(
     _require_start_key(x_start_key)
     with _connect() as conn:
         rows = conn.execute("""
-            SELECT status, COUNT(*), COALESCE(SUM(work_seconds), 0),
-                   COUNT(*) FILTER (WHERE work_seconds > 0)
+            SELECT status, COUNT(*),
+                   COALESCE(SUM(work_seconds + CASE
+                       WHEN status='running' AND work_started_at IS NOT NULL
+                       THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - work_started_at)))
+                       ELSE 0 END), 0),
+                   COUNT(*) FILTER (WHERE work_seconds > 0 OR
+                       (status='running' AND work_started_at IS NOT NULL))
             FROM research_tournament_sessions
             WHERE session_date_eat=COALESCE(
                 %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date
@@ -2686,7 +2691,12 @@ def get_research_sessions_daily(
         details = conn.execute("""
             SELECT session_id, workflow_run_id, workflow_attempt, session_number,
                    scheduled_cron, job_id, status, requested_at, work_started_at,
-                   work_finished_at, work_seconds, error_code
+                   work_finished_at,
+                   work_seconds + CASE
+                       WHEN status='running' AND work_started_at IS NOT NULL
+                       THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - work_started_at)))
+                       ELSE 0 END,
+                   error_code
             FROM research_tournament_sessions
             WHERE session_date_eat=COALESCE(
                 %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date
