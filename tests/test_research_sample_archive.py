@@ -175,6 +175,9 @@ def test_archive_opt_in_requires_complete_credentials(monkeypatch):
     from research_sample_archive import archive_writes_enabled
 
     monkeypatch.setenv("RESEARCH_SAMPLE_R2_ARCHIVE_ENABLED", "true")
+    monkeypatch.setenv("R2_ENDPOINT_URL", "https://s3.example.invalid")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "key")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "secret")
     monkeypatch.delenv("R2_BUCKET_NAME", raising=False)
     with pytest.raises(RuntimeError, match="configuration is incomplete"):
         archive_writes_enabled()
