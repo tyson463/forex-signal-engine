@@ -56,8 +56,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run --detach --name forex-engine-startup-check \\
-            --publish 10000:10000 --env PORT=10000 \\
+          docker run --detach --name forex-engine-startup-check \
+            --publish 10000:10000 --env PORT=10000 \
             forex-signal-engine:startup-check
           cleanup() {
             docker logs forex-engine-startup-check || true
