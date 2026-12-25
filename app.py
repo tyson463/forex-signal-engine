@@ -741,6 +741,10 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
         return {"status": "SKIPPED", "reason": "verified_demo_account_missing"}
     lock_key = 2026122101
     with _connect() as lock_conn:
+        # The session-level advisory lock must survive while broker I/O runs,
+        # but an implicit transaction must not remain idle during that I/O.
+        # Autocommit keeps the lock session-scoped without holding a DB transaction.
+        lock_conn.autocommit = True
         acquired = lock_conn.execute(
             "SELECT pg_try_advisory_lock(%s)", (lock_key,)
         ).fetchone()[0]
