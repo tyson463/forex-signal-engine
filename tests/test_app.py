@@ -1030,3 +1030,27 @@ def test_conditional_strategy_shadow_read_endpoint_returns_cell_history(monkeypa
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
     assert len(statements) == 2
+
+
+def test_shadow_decision_event_schema_is_append_only(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    statements = []
+    class Connection:
+        def execute(self, query, params=None):
+            statements.append(" ".join(query.split()))
+            return None
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    app_module._init_schema()
+
+    assert any("CREATE OR REPLACE FUNCTION reject_conditional_strategy_shadow_event_mutation()" in q
+               for q in statements)
+    assert any("CREATE TRIGGER conditional_strategy_shadow_events_immutable" in q
+               for q in statements)
+    trigger = next(q for q in statements if "CREATE TRIGGER conditional_strategy_shadow_events_immutable" in q)
+    assert "BEFORE UPDATE OR DELETE" in trigger
