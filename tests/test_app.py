@@ -687,6 +687,7 @@ def test_daily_research_session_quota_counts_only_measured_worker_time(monkeypat
                     ("monitor_only", 1, 0.0, 0),
                     ("resume_queued", 1, 0.0, 0),
                     ("interrupted", 1, 300.0, 1),
+                    ("running", 1, 1200.0, 1),
                 ])
             return Result([])
 
@@ -699,8 +700,8 @@ def test_daily_research_session_quota_counts_only_measured_worker_time(monkeypat
     report = app_module.get_research_sessions_daily(x_start_key="valid")
 
     assert report["daily_quota"] == 10
-    assert report["sessions_with_actual_work"] == 2
-    assert report["quota_remaining"] == 8
+    assert report["sessions_with_actual_work"] == 3
+    assert report["quota_remaining"] == 7
     assert report["totals_by_status"]["monitor_only"]["sessions_with_work"] == 0
     assert report["totals_by_status"]["resume_queued"]["sessions_with_work"] == 0
     assert report["research_only"] is True
