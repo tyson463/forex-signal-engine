@@ -2468,9 +2468,31 @@ def start_research_tournament(
     """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
     _require_start_key(x_start_key)
     if _research_runs_paused():
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn, event_key=f"research-admission-paused:{uuid4().hex}",
+                    stage="SYSTEM", reason_code="RESEARCH_RUNTIME_SWITCH_PAUSED",
+                    source_component="start_research_tournament",
+                    event_status="BLOCKED", reason_detail="Research is paused by the runtime switch.",
+                    context={"timeframe": timeframe, "pages": pages, "orders_submitted": False},
+                )
+        except Exception:
+            logger.exception("Could not persist research admission pause event")
         raise HTTPException(status_code=423, detail="Research is paused by the runtime switch. Turn the switch OFF to resume.")
     if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
             or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn, event_key=f"research-admission-config:{uuid4().hex}",
+                    stage="ACCOUNT", reason_code="RESEARCH_DEMO_CONFIGURATION_REQUIRED",
+                    source_component="start_research_tournament",
+                    event_status="BLOCKED", reason_detail="Research requires DEMO-only configuration.",
+                    context={"mode": os.getenv("MODE", "DEMO"), "live_trading_enabled": os.getenv("LIVE_TRADING_ENABLED", "false")},
+                )
+        except Exception:
+            logger.exception("Could not persist research configuration block event")
         raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
     job_id = uuid4().hex
     with _connect() as conn:
