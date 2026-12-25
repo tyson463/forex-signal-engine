@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import os
+import uuid
 from typing import Any, Iterable
 
 DEFAULT_CHUNK_SIZE = 5000
@@ -128,22 +129,29 @@ def _upload_payload(payload: dict[str, Any], *, client=None) -> dict[str, Any]:
     if not bucket and client is None:
         raise RuntimeError("R2_BUCKET_NAME is required.")
     s3 = _s3_client(client)
+    # Never reuse a prior upload's object key. A retry gets a fresh immutable
+    # key so an orphan reconciler cannot mistake a newly written object for an
+    # old unreferenced object that it observed before the upload began.
+    upload_payload = dict(payload)
+    upload_payload["object_key"] = (
+        f'{payload["object_key"]}.upload-{uuid.uuid4().hex}'
+    )
     try:
-        s3.put_object(Bucket=bucket, Key=payload["object_key"], Body=payload["body"],
+        s3.put_object(Bucket=bucket, Key=upload_payload["object_key"], Body=upload_payload["body"],
             ContentType="application/x-ndjson", ContentEncoding="gzip",
-            Metadata={"sha256": payload["sha256"], "row-count": str(payload["row_count"])})
-        stored = s3.get_object(Bucket=bucket, Key=payload["object_key"])["Body"].read()
-        if hashlib.sha256(stored).hexdigest() != payload["sha256"]:
+            Metadata={"sha256": upload_payload["sha256"], "row-count": str(upload_payload["row_count"])})
+        stored = s3.get_object(Bucket=bucket, Key=upload_payload["object_key"])["Body"].read()
+        if hashlib.sha256(stored).hexdigest() != upload_payload["sha256"]:
             raise RuntimeError("R2 archive read-back checksum did not match the uploaded payload.")
-        rows = _decode_payload(stored, payload)
-        if len(rows) != payload["row_count"]:
+        rows = _decode_payload(stored, upload_payload)
+        if len(rows) != upload_payload["row_count"]:
             raise RuntimeError("R2 archive read-back row count did not match the uploaded payload.")
     except Exception as exc:
         orphaned = []
-        if not _delete_object_quietly(s3, bucket, payload["object_key"]):
-            orphaned.append(payload["object_key"])
+        if not _delete_object_quietly(s3, bucket, upload_payload["object_key"]):
+            orphaned.append(upload_payload["object_key"])
         raise ArchiveUploadError(str(exc), orphaned) from exc
-    return {key: value for key, value in payload.items() if key != "body"}
+    return {key: value for key, value in upload_payload.items() if key != "body"}
 
 
 def _decode_payload(compressed: bytes, manifest: dict[str, Any]) -> list[dict[str, Any]]:
