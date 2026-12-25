@@ -2096,7 +2096,7 @@ def _attach_research_session_to_job(job_id: str) -> None:
                 FOR UPDATE SKIP LOCKED
             )
             UPDATE research_tournament_sessions AS session
-            SET job_id=%s, status='running', work_started_at=NOW(),
+            SET job_id=%s, status='starting', work_started_at=NULL,
                 work_finished_at=NULL,
                 progress_started_json=COALESCE((
                     SELECT jsonb_build_object(
@@ -2131,6 +2131,33 @@ def _attach_research_session_to_job(job_id: str) -> None:
             FROM candidate
             WHERE session.session_id=candidate.session_id
         """, (job_id, job_id))
+
+
+def _start_research_session_work(job_id: str) -> None:
+    """Start/count a work interval only after the worker owns the market-data lease."""
+    with _connect() as conn:
+        conn.execute("""
+            UPDATE research_tournament_sessions
+            SET status='running', work_started_at=NOW(), work_finished_at=NULL
+            WHERE job_id=%s
+              AND status IN ('starting','resume_queued','interrupted')
+              AND work_started_at IS NULL
+        """, (job_id,))
+
+
+def _pause_research_session_work(job_id: str) -> None:
+    """Close the active work interval before yielding the lease to M1."""
+    with _connect() as conn:
+        conn.execute("""
+            UPDATE research_tournament_sessions
+            SET work_seconds = work_seconds + CASE
+                    WHEN work_started_at IS NOT NULL
+                    THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - work_started_at)))
+                    ELSE 0 END,
+                work_finished_at=NOW(), work_started_at=NULL,
+                status='resume_queued'
+            WHERE job_id=%s AND status='running'
+        """, (job_id,))
 
 
 def _research_queue_worker_loop() -> None:
@@ -2302,6 +2329,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         """Yield between broker requests so M1 can run, then resume this job."""
         nonlocal market_data_lease_thread, market_data_lease_stop, market_data_lease_lost
         check_research_checkpoint(f"before_yield:{stage}")
+        _pause_research_session_work(job_id)
         logger.info("RESEARCH_JOB stage=market_data_yield job_id=%s checkpoint=%s", job_id, stage)
         market_data_lease_stop.set()
         if market_data_lease_thread is not None:
@@ -2342,6 +2370,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             daemon=True,
         )
         market_data_lease_thread.start()
+        _start_research_session_work(job_id)
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, f"after_yield_reacquire:{stage}")
         logger.info("RESEARCH_JOB stage=market_data_resumed job_id=%s checkpoint=%s", job_id, stage)
@@ -2372,6 +2401,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             daemon=True,
         )
         market_data_lease_thread.start()
+        _start_research_session_work(job_id)
         logger.info("Research tournament acquired expiring market-data lease; job_id=%s", job_id)
 
         with _connect() as conn:
@@ -2672,8 +2702,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                         )
                     FROM research_tournament_jobs AS job
                     WHERE session.job_id=job.job_id
-                      AND session.status='running'
-                      AND session.work_started_at IS NOT NULL
+                      AND session.status IN ('running','starting','resume_queued')
                 """)
         except Exception:
             logger.exception("Could not close research work-session interval; job_id=%s", job_id)
