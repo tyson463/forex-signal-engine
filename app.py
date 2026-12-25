@@ -2832,6 +2832,20 @@ def record_conditional_strategy_shadow_decision(
     validation_rows = specialist_report.get("validation_results") if isinstance(specialist_report, dict) else None
     if not isinstance(validation_rows, list):
         raise HTTPException(status_code=409, detail="Completed job has no persisted specialist validation report.")
+    switching_report = tournament_report.get("conditional_strategy_switching_replay")
+    replay_policy = switching_report.get("policy_config") if isinstance(switching_report, dict) else None
+    if (not isinstance(switching_report, dict)
+            or switching_report.get("status") != "REPLAY_COMPLETED"
+            or switching_report.get("evidence_status") != "ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY"
+            or switching_report.get("research_review_eligible") is not True
+            or switching_report.get("promotion_eligible") is not False
+            or not isinstance(replay_policy, dict)
+            or replay_policy.get("walk_forward_verified") is not True
+            or replay_policy.get("validation_data_hash") != switching_report.get("validation_data_hash")):
+        raise HTTPException(
+            status_code=409,
+            detail="Completed job lacks sufficient independent walk-forward switching replay calibration.",
+        )
     canonical_evidence = {
         "research_job_id": research_job_id.strip(),
         "code_revision": job_row[1].get("code_revision"),
@@ -2839,6 +2853,7 @@ def record_conditional_strategy_shadow_decision(
         "history_coverage": job_row[1].get("history_coverage"),
         "historical_spread_costs": job_row[1].get("historical_spread_costs"),
         "specialist_validation": specialist_report,
+        "conditional_strategy_switching_replay": switching_report,
         "specialist_partition_counts": partition_counts,
         "cost_model": tournament_report.get("cost_model"),
     }
@@ -2880,8 +2895,10 @@ def record_conditional_strategy_shadow_decision(
             })
             continue
         candidates.append(candidate)
+    # Caller-supplied thresholds are never trusted. The exact policy values
+    # must come from the completed job's independently replayed, later holdout.
     config = {
-        **policy_config,
+        **replay_policy,
         "walk_forward_verified": True,
         "calibration_id": f"research-job:{research_job_id.strip()}:{validation_data_hash[:16]}",
         "validation_data_hash": validation_data_hash,
