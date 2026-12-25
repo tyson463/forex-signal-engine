@@ -146,7 +146,7 @@ def main() -> int:
                               start_chunk_index=chunk_index, start_offset=offset,
                           )
                           uploaded_object_keys.extend(m["object_key"] for m in manifests)
-manifest = manifests[0]
+                          manifest = manifests[0]
                           conn.execute("""
                               INSERT INTO research_supervised_sample_archive_chunks
                               (job_id,chunk_index,start_offset,object_key,row_count,
