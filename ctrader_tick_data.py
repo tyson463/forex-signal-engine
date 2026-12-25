@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from decimal import Decimal, InvalidOperation
+from math import isfinite
 
 MAX_TICK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 MAX_TO_TIMESTAMP_MS = 2_147_483_646_000
