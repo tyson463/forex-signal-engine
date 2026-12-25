@@ -213,3 +213,10 @@ The market_data_scan_leases row remained active while the M15 job heartbeat cont
 ### 12A. Recovery after the delayed M1 request — 2026-12-25 01:42 UTC
 
 Request 1061 completed at 01:41:14 UTC. Its corresponding M1 run 4336 scanned and evaluated all seven symbols in DEMO, with zero recorded errors and zero signals. Request 1069 began at 01:41:27 UTC and remained running in the latest check. The shared market-data lease was acquired at 01:41:27 and remained active with heartbeat 01:41:57; the owner ID is not directly attributable from the inspected tables. M15 remained running with a fresh heartbeat but its last persisted progress stage was still history_page:EURUSD:10 (updated 01:41:18). This is consistent with the unresolved pre-scan delay and lease-reacquisition race; it does not prove which worker owns the current lease. Keep PR #177's queue-aware lease fix as a required release gate.
+
+
+## 13. Ten-session quota observability gap
+
+The main-branch research-tournament workflow is configured with ten daily cron starts in the stated 05:00–19:00 EAT window. However, the workflow currently monitors the persisted research job for up to ten minutes and exits; the database stores job attempts/interruptions but does not persist one auditable record per scheduled session with workflow run ID, session number, actual worker work interval, elapsed work time, checkpoint delta and outcome. Therefore the configured ten starts cannot currently be reconciled to ten actual completed work sessions. A workflow trigger, API 202 response, monitor-only handoff or queued job must not be counted as a completed session.
+
+Required next implementation: add an idempotent per-session ledger keyed by GitHub run ID plus run attempt, record EAT session number/date and linked job, distinguish actual work completion/budget pause/interruption/monitor-only/resume-queued/failure, and expose a daily EAT quota report. This is a newly identified implementation gap; no production schema change has been made.
