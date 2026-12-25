@@ -3152,6 +3152,21 @@ def ctrader_demo_candidate(
             if m15_age > TIMEFRAME_FRESHNESS_LIMITS["M15"]:
                 stamp = feature_sets["M15"]["last_timestamp"]
                 close_timestamp = float(stamp) + TIMEFRAME_SECONDS["M15"]
+                try:
+                    with _connect() as event_conn:
+                        record_rejection_event(
+                            event_conn,
+                            event_key=f"candidate-m15-stale:{account_id}:{str(symbol).upper()}:{int(stamp)}",
+                            stage="MARKET_DATA", reason_code="M15_COMPLETED_CANDLE_STALE",
+                            source_component="ctrader_demo_candidate",
+                            event_status="BLOCKED", account_id=account_id,
+                            symbol=symbol, reason_detail="M15 remained stale after one broker refresh.",
+                            context={"age_seconds": round(m15_age, 1),
+                                     "max_age_seconds": TIMEFRAME_FRESHNESS_LIMITS["M15"],
+                                     "last_timestamp": stamp, "research_only": bool(research_only)},
+                        )
+                except Exception:
+                    logger.exception("Could not persist M15 stale rejection event for %s", symbol)
                 return {
                     "mode": "DEMO",
                     "status": "WAIT_M15_STALE",
@@ -3200,6 +3215,22 @@ def ctrader_demo_candidate(
                     now_timestamp=candidate_now.timestamp(),
                     research_only=research_only,
                 )
+                if not candidate.get("candidate"):
+                    try:
+                        with _connect() as event_conn:
+                            record_rejection_event(
+                                event_conn,
+                                event_key=f"candidate-not-eligible:{account_id}:{str(symbol).upper()}:{int(candidate_now.timestamp())}",
+                                stage="STRATEGY", reason_code=str(candidate.get("classification") or "NO_ELIGIBLE_CANDIDATE").upper()[:80],
+                                source_component="ctrader_demo_candidate",
+                                event_status="BLOCKED", account_id=account_id, symbol=symbol,
+                                side=candidate.get("signal") if candidate.get("signal") in {"BUY","SELL"} else None,
+                                reason_detail=str(candidate.get("reason") or "Candidate was not eligible.")[:1000],
+                                context={"research_only": bool(research_only),
+                                         "score": candidate.get("score")},
+                            )
+                    except Exception:
+                        logger.exception("Could not persist candidate rejection event for %s", symbol)
                 break
             except (CandidateError, CTraderAuthError) as exc:
                 retryable_quote_error = str(exc) in {
