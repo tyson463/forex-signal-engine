@@ -227,3 +227,8 @@ The programme is not complete until:
 - the full assessment states remaining uncertainties and blockers honestly.
 
 **No profitability guarantee is implied.** This programme is designed to make decisions measurable, auditable, and safer—not to promise profits.
+
+
+### Shadow switching replay implementation status
+
+PR #177 now contains a standalone chronological replay harness alongside the pure shadow assignment controller. It compares the switching policy with a first-assignment no-switch baseline and per-strategy fixed baselines on the same opportunity records, reports paired net-R deltas, and keeps missing outcomes distinct from zero. CI has passed for the controller, adapter, replay tests, container build and health-startup smoke test. This does not complete the orchestration work: the caller still needs durable assignment/switch-event storage, a production adapter for real validated cell evidence, and independent walk-forward replay using real quote/cost-adjusted outcomes. No execution routing is enabled.
