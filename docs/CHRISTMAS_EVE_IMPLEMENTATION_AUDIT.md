@@ -452,3 +452,23 @@ The event write occurs in the same caller transaction as the intent-state update
 Scope limitation: this first increment records order-intent lifecycle transitions. It does not yet capture every decision rejected before an intent is created. Pre-intent rejection call sites still need to be routed through an idempotent event writer, and the daily report still needs to consume those event rows without double-counting terminal intent states. Do not describe the full immutable rejection-event lifecycle as complete until that wiring and report integration are tested.
 
 CI run 1979 was triggered for this code increment and is pending at the time this note was written. No production migration or deployment has occurred.
+
+
+## 24. Pre-intent rejection lifecycle and daily-report integration
+
+The append-only event ledger has been extended beyond intent-state transitions. A new idempotent writer records blocked decisions made before an order intent exists. Events carry account, symbol, strategy/version when available, side, regime, status, stable reason code, pipeline stage, a deterministic deduplication key, and an explicit `orders_submitted=false` / `live_trading_enabled=false` assertion. The writer does not run schema DDL on every scan; startup provisions the table and indexes once.
+
+The DEMO MTF execution route now records:
+- Candidate-evaluation no-trade and stale-M15 decisions.
+- Symbol-scoped unresolved-intent blocks.
+- Risk-preflight rejections at both preflight checkpoints.
+- Pending-order margin uncertainty.
+- Unverified broker contract/free-margin responses.
+- Invalid expected-margin responses.
+- Insufficient free-margin decisions.
+
+The daily strategy report now queries these events separately and exposes `preintent_blocked_decisions`; these are never counted as executed trades and remain distinct from terminal REJECTED/ABORTED order intents. Reason/stage counts include the pre-intent events. Where strategy metadata is available, events retain the strategy/pair/side/regime cohort; otherwise the report explicitly uses unknown metadata rather than inventing attribution. Deterministic keys use the signal or candle identity where available to avoid repeated scan duplication.
+
+Tests added for idempotent pre-intent writes, separate report counts, database event query, and dollar-quoted append-only schema guard. The earlier CI run 1979 validated the initial transition-event increment (844 passed, 5 warnings, container build and /health smoke test passed), but it predates the later pre-intent writer/report integration and DDL quoting correction. Those latest changes have not yet received a fresh CI run in this record and must not be represented as CI-verified.
+
+No production database migration or deployment has occurred. Startup schema creation will provision the new table/index/trigger only after the approved deployment; the production main branch does not yet have this event schema.
