@@ -1,0 +1,101 @@
+name: Forex Research Worker Session
+
+on:
+  workflow_call:
+    secrets:
+      DATABASE_URL:
+        required: true
+      CTRADER_CLIENT_ID:
+        required: true
+      CTRADER_CLIENT_SECRET:
+        required: true
+      TOKEN_ENCRYPTION_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  research:
+    if: github.repository_visibility == 'public' && vars.FOREX_RESEARCH_RUNNER_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      CTRADER_CLIENT_ID: ${{ secrets.CTRADER_CLIENT_ID }}
+      CTRADER_CLIENT_SECRET: ${{ secrets.CTRADER_CLIENT_SECRET }}
+      TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
+      MODE: DEMO
+      LIVE_TRADING_ENABLED: "false"
+      DEMO_AUTONOMOUS_TRADING_ENABLED: "false"
+      ENABLE_CANDLE_DEMO_EXECUTION: "false"
+      ENABLE_MTF_DEMO_FALLBACK: "false"
+      CANDLE_ENGINE_PRIMARY: "false"
+      PORT: "10000"
+    steps:
+      - name: Check out the checkpoint-recovery worker
+        uses: actions/checkout@v4
+        with:
+          ref: fix/resume-budget-paused-research
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Verify research-only database target
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${DATABASE_URL:-}" || -z "${CTRADER_CLIENT_ID:-}" || -z "${CTRADER_CLIENT_SECRET:-}" || -z "${TOKEN_ENCRYPTION_KEY:-}" ]]; then
+            echo "::error::Required research-runner secrets are missing."
+            exit 1
+          fi
+          if [[ "$DATABASE_URL" == *"neon.tech"* ]]; then
+            echo "::error::Refusing a 24-hour session against Neon Free compute. Complete the external PostgreSQL migration and storage archive first."
+            exit 1
+          fi
+          echo "Research runner preflight passed; credentials are not printed."
+
+      - name: Start isolated research queue consumer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -u -m uvicorn app:app --host 127.0.0.1 --port 10000 &
+          server_pid=$!
+          cleanup() {
+            kill -TERM "$server_pid" 2>/dev/null || true
+            wait "$server_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          healthy=0
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:10000/health >/dev/null; then
+              healthy=1
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              echo "::error::Research worker process exited during startup."
+              exit 1
+            fi
+            sleep 5
+          done
+          if [[ "$healthy" != "1" ]]; then
+            echo "::error::Research worker did not become healthy within five minutes."
+            exit 1
+          fi
+
+          echo "Research-only queue consumer is healthy. Running this bounded session for 350 minutes."
+          for minute in $(seq 1 350); do
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              echo "::error::Research worker process exited unexpectedly."
+              exit 1
+            fi
+            sleep 60
+          done
+          echo "Research session completed its planned window."
