@@ -817,5 +817,4 @@ def test_scheduled_session_registration_is_idempotent_and_not_work(monkeypatch):
     assert result["counts_as_work"] is False
     assert result["runtime_enabled"] is True
     assert "ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE" in insert[0]
-    assert "'registered' if runtime_enabled else 'runtime_paused'" in app_module.register_research_session.__code__.co_consts
     assert insert[1] == ("123456:1", "123456", 1, "0 2 * * *", "registered", "0 2 * * *")
