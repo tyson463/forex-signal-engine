@@ -50,6 +50,27 @@ def record_rejection_event(conn, *, event_key, stage, reason_code, source_compon
     row=cur.fetchone()
     return int(row[0]) if row else None
 
+def daily_rejection_event_summary(conn, *, account_id=None, since=None):
+    """Daily operational blocks/rejections, retaining exact reasons and send certainty."""
+    rows = conn.execute("""
+      SELECT (occurred_at AT TIME ZONE 'UTC')::date,
+        strategy_name, symbol, side, stage, reason_code, event_status,
+        orders_submitted, COUNT(*)
+      FROM operational_rejection_events
+      WHERE (%s IS NULL OR account_id=%s)
+        AND (%s IS NULL OR occurred_at >= %s)
+      GROUP BY (occurred_at AT TIME ZONE 'UTC')::date,
+        strategy_name, symbol, side, stage, reason_code, event_status, orders_submitted
+      ORDER BY 1,2,3,4,5,6,7,8
+    """, (account_id, account_id, since, since)).fetchall()
+    return [{
+      "utc_day": r[0].isoformat() if hasattr(r[0], "isoformat") else str(r[0]),
+      "strategy": r[1], "symbol": r[2], "side": r[3], "stage": r[4],
+      "reason_code": r[5], "status": r[6], "orders_submitted": r[7],
+      "count": int(r[8]),
+    } for r in rows]
+
+
 def rejection_event_summary(conn, *, since=None):
     rows=conn.execute("""
       SELECT stage,reason_code,event_status,source_component,orders_submitted,COUNT(*)
