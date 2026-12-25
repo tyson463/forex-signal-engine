@@ -202,6 +202,7 @@ def summarize_bid_ask_tick_maps(bid_prices, ask_prices, *, pip_size: float, max_
                     "aligned_quote_event_count": 0,
                     "stale_or_unmatched_event_count": event_count,
                     "crossed_quote_event_count": 0,
+                    "implausible_spread_quote_count": 0,
                     "positive_spread_quote_count": 0,
                 }}
     event_times = sorted(set(bid_times).union(ask_times))
