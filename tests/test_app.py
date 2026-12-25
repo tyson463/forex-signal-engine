@@ -344,7 +344,7 @@ def test_research_tournament_summary_persists_complete_specialist_reports():
     from app import _research_tournament_summary
 
     report_keys = (
-        "symbols", "trade_count", "tournament", "directional_tournament",
+        "symbols", "trade_count", "daily_strategy_outcomes", "tournament", "directional_tournament",
         "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
         "specialist_promotion_gate", "specialist_validation",
         "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
