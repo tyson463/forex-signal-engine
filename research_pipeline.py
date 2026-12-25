@@ -3,6 +3,10 @@
 # Validation trigger: exercise production quote paging and market-data lease safeguards.
 from __future__ import annotations
 
+import hashlib
+import json
+from datetime import datetime, timezone
+
 from candidate_generator import generate_research_candidates
 from ctrader_trendbars import PERIOD_SECONDS
 from research_tournament import (evaluate_directional_tournament, evaluate_tournament,
@@ -11,6 +15,9 @@ from research_dataset import (assign_overlapping_market_groups, assign_time_bloc
 from research_model import evaluate_supervised_walk_forward
 from specialist_strategy_discovery import (discover_specialists, validate_specialist_assignments)
 from research_promotion_gate import (DEFAULT_STRATEGIES, promotion_gate, rank_strategy_cells, rolling_purged_oos)
+from conditional_strategy_orchestrator import (
+    normalize_validated_specialist, replay_conditional_strategy_switching,
+)
 
 
 def _utc_session(timestamp):
@@ -26,6 +33,135 @@ def _utc_session(timestamp):
     if hour < 21:
         return "NEW_YORK_UTC"
     return "ROLLOVER_UTC"
+
+
+def _build_independent_switching_replay(
+    validation_report, validation_trades, replay_trades, *,
+    switch_margin_r=0.05, minimum_dwell_seconds=900,
+    maximum_evidence_age_seconds=30 * 86400, maximum_drawdown_r=2.0,
+    confirmation_cycles=2, minimum_trades=24, minimum_independent_clusters=15,
+):
+    """Build a strictly later replay set using candidates validated on a prior holdout."""
+    if not isinstance(validation_report, dict):
+        raise ValueError("specialist validation report is required")
+    validation_rows = validation_report.get("validation_results")
+    if not isinstance(validation_rows, list):
+        raise ValueError("specialist validation results are missing")
+
+    hash_rows = []
+    for row in validation_trades:
+        hash_rows.append({
+            field: row.get(field) for field in (
+                "strategy", "strategy_version", "symbol", "direction", "regime",
+                "session", "exit_profile", "entry_timestamp", "exit_timestamp",
+                "independence_group", "net_r",
+            )
+        })
+    canonical = {
+        "specialist_validation": validation_report,
+        "validation_observations": sorted(
+            hash_rows,
+            key=lambda row: (
+                str(row.get("symbol")), str(row.get("direction")),
+                str(row.get("strategy")), str(row.get("strategy_version")),
+                int(row.get("entry_timestamp") or 0),
+            ),
+        ),
+    }
+    validation_data_hash = hashlib.sha256(
+        json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+
+    cell_fields = ("symbol", "direction", "regime", "session", "exit_profile")
+    candidates_by_cell = {}
+    for row in validation_rows:
+        if (not isinstance(row, dict) or row.get("status") != "VALIDATED_FOR_THIS_CELL"
+                or row.get("risk_metrics_status") != "COMPLETE"
+                or row.get("max_drawdown_r") is None):
+            continue
+        identity = tuple(row.get(field) for field in cell_fields)
+        matching = [
+            trade for trade in validation_trades
+            if tuple(trade.get(field) for field in cell_fields) == identity
+            and trade.get("strategy") == row.get("strategy")
+            and trade.get("strategy_version") == row.get("strategy_version")
+        ]
+        if not matching:
+            continue
+        validated_at_seconds = max(float(trade["exit_timestamp"]) for trade in matching)
+        validated_at = datetime.fromtimestamp(
+            validated_at_seconds, tz=timezone.utc
+        ).isoformat()
+        risk_metrics = {**row, "validation_data_hash": validation_data_hash}
+        candidate = normalize_validated_specialist(
+            row, risk_metrics, validation_data_hash=validation_data_hash,
+            validated_at=validated_at,
+        )
+        candidates_by_cell.setdefault(identity, []).append(candidate)
+
+    grouped = {}
+    for trade in replay_trades:
+        cell = tuple(trade.get(field) for field in cell_fields)
+        key = cell + (int(trade["entry_timestamp"]),)
+        grouped.setdefault(key, []).append(trade)
+
+    config = {
+        "calibration_id": f"independent-switch-replay-v1:{validation_data_hash[:16]}",
+        "validation_data_hash": validation_data_hash,
+        "switch_margin_r": switch_margin_r,
+        "minimum_dwell_seconds": minimum_dwell_seconds,
+        "maximum_evidence_age_seconds": maximum_evidence_age_seconds,
+        "maximum_drawdown_r": maximum_drawdown_r,
+        "confirmation_cycles": confirmation_cycles,
+        "minimum_independent_clusters": minimum_independent_clusters,
+        "minimum_trades": minimum_trades,
+    }
+    events = []
+    for key, trades in sorted(grouped.items(), key=lambda item: (item[0][-1], item[0][0])):
+        cell = key[:-1]
+        timestamp = key[-1]
+        context = dict(zip(cell_fields, cell))
+        outcome_groups = {}
+        for trade in trades:
+            outcome_key = (trade["strategy"], trade["strategy_version"])
+            outcome_groups.setdefault(outcome_key, []).append(float(trade["net_r"]))
+        outcomes = [{
+            **dict(zip(("strategy", "strategy_version"), identity)),
+            **context,
+            "net_r": round(sum(values) / len(values), 8),
+        } for identity, values in sorted(outcome_groups.items())]
+        opportunity_id = hashlib.sha256(
+            json.dumps(key, separators=(",", ":"), default=str).encode("utf-8")
+        ).hexdigest()
+        events.append({
+            "opportunity_id": opportunity_id,
+            "timestamp": timestamp,
+            "context": context,
+            "candidates": candidates_by_cell.get(cell, []),
+            "outcomes": outcomes,
+        })
+
+    if not events:
+        return {
+            "status": "NO_INDEPENDENT_REPLAY_OPPORTUNITIES",
+            "validation_data_hash": validation_data_hash,
+            "event_count": 0,
+            "candidate_cell_count": len(candidates_by_cell),
+            "research_only": True, "execution_enabled": False,
+            "orders_submitted": False, "live_trading_enabled": False,
+        }
+    report = replay_conditional_strategy_switching(events, config=config)
+    return {
+        **report,
+        "status": "REPLAY_COMPLETED",
+        "validation_data_hash": validation_data_hash,
+        "candidate_cell_count": len(candidates_by_cell),
+        "validation_observation_count": len(validation_trades),
+        "independent_holdout_observation_count": len(replay_trades),
+        "policy_config": config,
+        "holdout_partition": "chronologically_later_20_percent_after_separate_20_percent_specialist_validation",
+        "cost_model": "per_trade_spread_only_proxy_commission_slippage_swap_excluded",
+    }
 
 
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
@@ -252,24 +388,47 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     # must start and finish within the holdout. Gaps never join segments.
     specialist_training = []
     specialist_validation = []
+    specialist_switching_holdout = []
     for trade in all_trades:
         segment_key = (trade["symbol"], trade["segment_number"])
         segment_length = segment_lengths.get(segment_key)
         if not segment_length:
             continue
-        split = int(segment_length * 0.70)
-        if trade["label_end_index"] < split:
+        training_split = int(segment_length * 0.60)
+        validation_split = int(segment_length * 0.80)
+        if trade["label_end_index"] < training_split:
             specialist_training.append(trade)
-        elif trade["entry_index"] >= split and trade["label_end_index"] < segment_length:
+        elif (trade["entry_index"] >= training_split
+              and trade["label_end_index"] < validation_split):
             specialist_validation.append(trade)
-    # Purge any holdout observation sharing a market-event cluster with training.
-    training_cluster_ids = {
-        trade.get("independence_group") for trade in specialist_training
-        if trade.get("independence_group")
-    }
+        elif (trade["entry_index"] >= validation_split
+              and trade["label_end_index"] < segment_length):
+            specialist_switching_holdout.append(trade)
+
+    # Purge any market-event cluster shared by training, specialist validation,
+    # or the later switching-policy holdout. No event can vote in two partitions.
+    partition_groups = []
+    for partition in (specialist_training, specialist_validation, specialist_switching_holdout):
+        partition_groups.append({
+            trade.get("independence_group") for trade in partition
+            if trade.get("independence_group")
+        })
+    group_counts = {}
+    for groups in partition_groups:
+        for group in groups:
+            group_counts[group] = group_counts.get(group, 0) + 1
+    shared_groups = {group for group, count in group_counts.items() if count > 1}
+    specialist_training = [
+        trade for trade in specialist_training
+        if trade.get("independence_group") not in shared_groups
+    ]
     specialist_validation = [
         trade for trade in specialist_validation
-        if trade.get("independence_group") not in training_cluster_ids
+        if trade.get("independence_group") not in shared_groups
+    ]
+    specialist_switching_holdout = [
+        trade for trade in specialist_switching_holdout
+        if trade.get("independence_group") not in shared_groups
     ]
     specialist_discovery = discover_specialists(
         specialist_training, min_trades=48, min_independent_clusters=30,
@@ -280,6 +439,9 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         min_trades=48, min_independent_clusters=30,
         validation_min_trades=24, validation_min_independent_clusters=15,
         min_edge_r=0.0, value_key="net_r", alpha=0.01,
+    )
+    conditional_strategy_switching_replay = _build_independent_switching_replay(
+        specialist_validation_report, specialist_validation, specialist_switching_holdout,
     )
     supervised_rows = supervised_dataset["rows"]
     check("before_supervised_model_evaluation")
@@ -333,6 +495,13 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "specialist_rolling_oos": specialist_rolling_oos,
         "specialist_promotion_gate": specialist_promotion_gate,
         "specialist_validation": specialist_validation_report,
+        "conditional_strategy_switching_replay": conditional_strategy_switching_replay,
+        "specialist_partition_counts": {
+            "training_observations": len(specialist_training),
+            "specialist_validation_observations": len(specialist_validation),
+            "independent_switching_holdout_observations": len(specialist_switching_holdout),
+            "shared_market_event_clusters_purged": len(shared_groups),
+        },
         "cost_sensitivity": {
             "baseline": evaluate_tournament(all_trades),
             "spread_1_5x": evaluate_tournament(all_trades, value_key="stress_net_pips_1_5x_spread"),
