@@ -231,3 +231,38 @@ def test_successful_close_does_not_receive_rejection_diagnostics():
     payload = json.loads(conn.update_params[3])
     assert "reason_code" not in payload
     assert "rejection_stage" not in payload
+
+
+def test_preintent_event_is_idempotent_and_never_marks_execution(monkeypatch):
+    import json
+    import order_ledger
+
+    calls = []
+    class Connection:
+        def execute(self, sql, params):
+            calls.append((sql, params))
+            return TransitionCursor(None)
+
+    monkeypatch.setattr(order_ledger, "ensure_order_ledger", lambda conn: None)
+    result = order_ledger.record_preintent_decision_event(
+        Connection(), account_id=77, symbol="eurusd",
+        status="BLOCKED_INSUFFICIENT_MARGIN",
+        reason="Insufficient free margin.",
+        reason_code="INSUFFICIENT_FREE_MARGIN",
+        rejection_stage="broker_margin_preflight",
+        dedupe_key="same-decision",
+        details={"strategy_version": "alpha-v1", "side": "BUY"},
+    )
+    assert result["event_recorded"] is True
+    sql, params = calls[0]
+    assert "ON CONFLICT (dedupe_key)" in sql
+    assert params[0:5] == (
+        77, "same-decision", "INSUFFICIENT_FREE_MARGIN",
+        "broker_margin_preflight",
+        json.dumps({
+            "strategy_version": "alpha-v1", "side": "BUY",
+            "symbol": "EURUSD", "status": "BLOCKED_INSUFFICIENT_MARGIN",
+            "reason": "Insufficient free margin.",
+            "orders_submitted": False, "live_trading_enabled": False,
+        }),
+    )
