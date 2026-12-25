@@ -98,7 +98,29 @@ def test_rejection_event_accepts_each_operational_stage_and_is_idempotent():
         assert result==9
         assert conn.args[7]=="SELL"
         assert conn.args[8]==stage
-        assert conn.args[-1]=='{"detail": "captured"}'
+        assert conn.args[-2]=='{"detail": "captured"}'
+        assert conn.args[-1] is False
+
+
+def test_rejection_event_preserves_true_and_unknown_submission_states():
+    class Cursor:
+        def fetchone(self): return (10,)
+    class Conn:
+        def execute(self,sql,args): self.args=args; return Cursor()
+    for context, expected in (({"orders_submitted": True}, True),
+                              ({"orders_submitted": None}, None)):
+        conn=Conn()
+        record_rejection_event(conn,event_key="submission-"+str(expected),
+          stage="BROKER",reason_code="TEST",source_component="unit-test",
+          event_status="FAILED",context=context)
+        assert conn.args[-1] is expected
+
+
+def test_rejection_event_rejects_invalid_submission_state():
+    with pytest.raises(ValueError,match="orders_submitted"):
+        record_rejection_event(object(),event_key="invalid-submission",
+          stage="BROKER",reason_code="TEST",source_component="unit-test",
+          context={"orders_submitted":"maybe"})
 
 
 def test_rejection_event_rejects_unknown_stage():
