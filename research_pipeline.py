@@ -29,6 +29,41 @@ def _utc_session(timestamp):
     return "ROLLOVER_UTC"
 
 
+def _daily_strategy_outcome_metrics(trades):
+    """UTC-day research outcomes by strategy/pair/side/regime/exit profile.
+
+    Net values are spread-proxy simulation results, not verified live P&L.
+    """
+    from datetime import datetime, timezone
+    groups = {}
+    for trade in trades:
+        timestamp = int(trade["entry_timestamp"])
+        day = datetime.fromtimestamp(timestamp, tz=timezone.utc).date().isoformat()
+        key = (day, trade["strategy"], trade["symbol"], trade["timeframe"],
+               trade["direction"], trade["regime"], trade["exit_profile"])
+        row = groups.setdefault(key, {
+            "trades": 0, "wins": 0, "losses": 0, "breakeven": 0,
+            "win_profit_pips": 0.0, "loss_amount_pips": 0.0,
+            "gross_pips": 0.0, "spread_proxy_net_pips": 0.0,
+        })
+        net = float(trade["net_pips"])
+        row["trades"] += 1
+        row["wins"] += int(net > 0)
+        row["losses"] += int(net < 0)
+        row["breakeven"] += int(net == 0)
+        row["win_profit_pips"] += max(0.0, net)
+        row["loss_amount_pips"] += abs(min(0.0, net))
+        row["gross_pips"] += float(trade["gross_pips"])
+        row["spread_proxy_net_pips"] += net
+    return [
+        {"utc_day": key[0], "strategy": key[1], "symbol": key[2],
+         "timeframe": key[3], "side": key[4], "regime": key[5],
+         "exit_profile": key[6], **{name: round(value, 8) for name, value in values.items()},
+         "result_basis": "simulated_spread_proxy_not_live_pnl"}
+        for key, values in sorted(groups.items())
+    ]
+
+
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                             max_holding_bars=16, spreads_pips_by_utc_hour=None,
                             checkpoint=None):
@@ -356,6 +391,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
 
     return {
         "symbols": symbol_reports, "trade_count": len(all_trades),
+        "daily_strategy_outcomes": _daily_strategy_outcome_metrics(all_trades),
         "trades": all_trades, "tournament": evaluate_tournament(all_trades),
         "directional_tournament": evaluate_directional_tournament(all_trades),
         "specialist_discovery": specialist_discovery,
