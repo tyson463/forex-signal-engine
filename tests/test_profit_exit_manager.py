@@ -467,3 +467,9 @@ def test_multiple_positions_without_stop_loss_block_new_entry_cycle():
     result = choose_weaker_position(data, {}, 230000)
     assert result["action"] == "PROTECTION_INTERVENTION_REQUIRED"
     assert result["reason"] == "multiple_engine_positions_missing_broker_stop_loss"
+
+def test_missing_stop_loss_exit_survives_fresh_pnl_recheck():
+    decision = {"exit_trigger": "MISSING_BROKER_STOP_LOSS"}
+    assert fresh_exit_still_valid(
+        decision, fresh_target_pnl=-0.2, fresh_combined_pnl=-0.2,
+    )
