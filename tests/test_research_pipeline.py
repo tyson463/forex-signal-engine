@@ -375,6 +375,9 @@ def test_independent_switch_replay_uses_validated_middle_partition_and_later_hol
     assert report["validation_observation_count"] == 60
     assert report["independent_holdout_observation_count"] == 8
     assert report["holdout_partition"].startswith("chronologically_later_20_percent")
+    assert report["evidence_status"] == "INSUFFICIENT_INDEPENDENT_REPLAY_CLUSTERS"
+    assert report["research_review_eligible"] is False
+    assert report["promotion_eligible"] is False
     assert report["research_only"] is True
     assert report["execution_enabled"] is False
     assert report["orders_submitted"] is False
