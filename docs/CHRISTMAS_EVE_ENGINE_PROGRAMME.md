@@ -148,7 +148,7 @@ Reports must distinguish verified facts, estimates, unavailable data, and hypoth
 4. Implement strategy/version lineage and specialist-cell evaluation while preserving originals.
 5. Implement the daily strategy ledger and rejection reason/event lifecycle, with tests for attribution and non-double-counting.
 6. Validate BUY/SELL and 1R/1.5R/2R exit research on independent holdouts with realistic costs.
-7. Repair and test profit-exit schema/reconciliation using a safe migration workflow.
+7. Complete the profit-exit schema/consumer contract audit; add a safe additive migration only if a persisted target-volume snapshot is required, then test reconciliation.
 8. Integrate and regression-test the complete programme in a separate branch. Verify DEMO-only and every existing safeguard.
 9. Produce a full evidence-based assessment and deployment checklist. Deploy only the approved, tested software changes; do not change live permissions, place live trades, or promote strategies without separate explicit authorization.
 
