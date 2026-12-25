@@ -2128,6 +2128,7 @@ def _research_tournament_summary(tournament: dict) -> dict:
         "symbols", "trade_count", "tournament", "directional_tournament",
         "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
         "specialist_promotion_gate", "specialist_validation",
+        "conditional_strategy_switching_replay", "specialist_partition_counts",
         "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
         "totals", "supervised_dataset_summary", "supervised_model_evaluation",
     )
