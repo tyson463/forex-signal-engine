@@ -30,6 +30,10 @@ def test_daily_report_separates_executions_from_reconciled_realized_results():
                 "broker_reconciliation_complete": True,
                 "broker_close_deal_confirmed": True,
                 "realized_pnl_account_currency": 4.25,
+                "realized_gross_profit_account_currency": 4.5,
+                "realized_commission_account_currency": -0.25,
+                "realized_swap_account_currency": 0.0,
+                "realized_pnl_conversion_fee_account_currency": 0.0,
                 "realized_pnl_recorded_at": "2026-12-24T05:00:00+00:00",
             },
         ),
@@ -44,6 +48,10 @@ def test_daily_report_separates_executions_from_reconciled_realized_results():
                 "broker_reconciliation_complete": True,
                 "broker_close_deal_confirmed": True,
                 "realized_pnl_account_currency": -1.75,
+                "realized_gross_profit_account_currency": -1.5,
+                "realized_commission_account_currency": -0.25,
+                "realized_swap_account_currency": 0.0,
+                "realized_pnl_conversion_fee_account_currency": 0.0,
                 "realized_pnl_recorded_at": "2026-12-24T06:00:00+00:00",
             },
         ),
@@ -57,8 +65,13 @@ def test_daily_report_separates_executions_from_reconciled_realized_results():
     assert alpha["closed_trades"] == 2
     assert alpha["wins"] == 1
     assert alpha["losses"] == 1
-    assert alpha["gross_profit"] == 4.25
-    assert alpha["gross_loss"] == 1.75
+    assert alpha["gross_profit"] == 4.5
+    assert alpha["gross_loss"] == 1.5
+    assert alpha["commission_total"] == -0.5
+    assert alpha["swap_total"] == 0.0
+    assert alpha["conversion_fee_total"] == 0.0
+    assert alpha["gross_pnl_unavailable"] == 0
+    assert alpha["cost_components_missing"] == 0
     assert alpha["net_realized_pnl"] == 2.5
     assert alpha["win_rate"] == 0.5
 
@@ -150,6 +163,10 @@ def test_closed_trade_pnl_is_reported_on_realization_day_even_if_entry_was_earli
                 "broker_reconciliation_complete": True,
                 "broker_close_deal_confirmed": True,
                 "realized_pnl_account_currency": -2.0,
+                "realized_gross_profit_account_currency": -1.8,
+                "realized_commission_account_currency": -0.2,
+                "realized_swap_account_currency": 0.0,
+                "realized_pnl_conversion_fee_account_currency": 0.0,
                 "realized_pnl_recorded_at": "2026-12-24T05:00:00+00:00",
             },
         ),
