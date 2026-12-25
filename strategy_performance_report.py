@@ -67,6 +67,11 @@ def _empty_metrics():
         "breakeven": 0,
         "gross_profit": 0.0,
         "gross_loss": 0.0,
+        "commission_total": 0.0,
+        "swap_total": 0.0,
+        "conversion_fee_total": 0.0,
+        "gross_pnl_unavailable": 0,
+        "cost_components_missing": 0,
         "net_realized_pnl": 0.0,
         "rejected_intents": 0,
         "aborted_intents": 0,
@@ -137,16 +142,38 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
                         if pnl > 0:
                             metrics["wins"] += 1
                             totals["wins"] += 1
-                            metrics["gross_profit"] += pnl
-                            totals["gross_profit"] += pnl
                         elif pnl < 0:
                             metrics["losses"] += 1
                             totals["losses"] += 1
-                            metrics["gross_loss"] += abs(pnl)
-                            totals["gross_loss"] += abs(pnl)
                         else:
                             metrics["breakeven"] += 1
                             totals["breakeven"] += 1
+
+                        gross = _finite_number(details.get("realized_gross_profit_account_currency"))
+                        if gross is None:
+                            metrics["gross_pnl_unavailable"] += 1
+                            totals["gross_pnl_unavailable"] += 1
+                        elif gross > 0:
+                            metrics["gross_profit"] += gross
+                            totals["gross_profit"] += gross
+                        elif gross < 0:
+                            metrics["gross_loss"] += abs(gross)
+                            totals["gross_loss"] += abs(gross)
+
+                        cost_values = (
+                            ("realized_commission_account_currency", "commission_total"),
+                            ("realized_swap_account_currency", "swap_total"),
+                            ("realized_pnl_conversion_fee_account_currency", "conversion_fee_total"),
+                        )
+                        for source_key, target_key in cost_values:
+                            cost_value = _finite_number(details.get(source_key))
+                            if cost_value is None:
+                                metrics["cost_components_missing"] += 1
+                                totals["cost_components_missing"] += 1
+                            else:
+                                metrics[target_key] += cost_value
+                                totals[target_key] += cost_value
+
                         metrics["net_realized_pnl"] += pnl
                         totals["net_realized_pnl"] += pnl
                     else:
@@ -225,7 +252,7 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
         "totals": clean_metrics(totals),
         "definitions": {
             "executed_trades": "Broker-state-confirmed PROTECTED, PARTIAL, or CLOSED intents; research signals are excluded.",
-            "realized_results": "Only CLOSED intents with complete broker reconciliation, confirmed close-deal volume, and realized P&L are counted.",
+            "realized_results": "Only CLOSED intents with complete broker reconciliation, confirmed close-deal volume, and realized P&L are counted. Wins/losses use broker net P&L; gross trading profit/loss and commission/swap/conversion-fee components are reported separately.",
             "daily_trade_count_date": "Nairobi-local intent creation date.",
             "daily_realized_pnl_date": "Nairobi-local broker P&L recorded date, falling back to intent update time.",
             "rejections": "REJECTED and ABORTED intents are separate; missing legacy reasons remain explicitly unclassified.",
