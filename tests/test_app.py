@@ -471,6 +471,7 @@ def test_mtf_execution_fallback_preserves_stale_m15_wait_status(monkeypatch):
     import app as app_module
 
     monkeypatch.setattr(app_module, "_require_start_key", lambda value: None)
+    monkeypatch.setattr(app_module, "_record_preintent_block", lambda **kwargs: {"event_recorded": True})
     monkeypatch.setenv("CANDLE_ENGINE_PRIMARY", "true")
     monkeypatch.setenv("ENABLE_MTF_DEMO_FALLBACK", "true")
     monkeypatch.setenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "true")
