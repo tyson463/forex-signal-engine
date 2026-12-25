@@ -62,7 +62,8 @@ from research_history import fetch_demo_research_history
 from research_pipeline import run_research_tournament
 from research_spread_costs import collect_empirical_spread_costs
 from satan_outcome_store import ensure_satan_outcome_schema, record_satan_outcome
-from rejection_events import ensure_rejection_event_schema, record_rejection_event
+from rejection_events import (ensure_rejection_event_schema, record_rejection_event,
+                              daily_rejection_event_summary, rejection_event_summary)
 from cost_complete_validation import m15_data_freshness
 
 logger = logging.getLogger(__name__)
@@ -2462,6 +2463,26 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 _release_market_data_lease(market_data_lease_owner)
             except Exception:
                 logger.exception("Could not release research market-data lease; job_id=%s", job_id)
+
+
+@app.get("/research/rejection-events")
+def get_research_rejection_events(
+    account_id: int | None = Query(default=None, gt=0),
+    since_utc: datetime | None = Query(default=None),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read-only daily operational rejection/block counts with exact reason and send state."""
+    _require_start_key(x_start_key)
+    with _connect() as conn:
+        return {
+            "daily": daily_rejection_event_summary(
+                conn, account_id=account_id, since=since_utc,
+            ),
+            "summary": rejection_event_summary(conn, since=since_utc),
+            "account_id": account_id,
+            "since_utc": since_utc.isoformat() if since_utc else None,
+            "read_only": True, "research_only": True, "orders_submitted": False,
+        }
 
 
 @app.get("/research/control")
