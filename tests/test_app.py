@@ -127,7 +127,7 @@ def test_research_sample_inspection_is_authorized_and_paginated(monkeypatch):
                 def fetchone(self):
                     return row
                 def fetchall(self):
-                    return [row]
+                    return [] if row is None else [row]
             return Result()
 
     @contextmanager
