@@ -195,9 +195,16 @@ def main() -> int:
                   "uncompressed_bytes": job_uncompressed_bytes, "compressed_bytes": job_bytes,
                   "compression_ratio": round(job_uncompressed_bytes / job_bytes, 3) if job_bytes else None}))
 
-    except Exception:
+    except Exception as original_error:
         if args.apply and uploaded_object_keys:
-            delete_archive_objects(uploaded_object_keys)
+            orphaned = delete_archive_objects(uploaded_object_keys)
+            if orphaned:
+                print(json.dumps({
+                    "status": "cleanup_incomplete",
+                    "orphan_object_keys": orphaned,
+                    "original_error": str(original_error),
+                    "reconciliation_command": "python scripts/reconcile_research_sample_archive.py",
+                }), file=sys.stderr)
         raise
 
     print(json.dumps({"status": "complete", "mode": "apply" if args.apply else "dry_run",
