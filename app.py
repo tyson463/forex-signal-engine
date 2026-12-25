@@ -424,6 +424,30 @@ def _init_schema() -> None:
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_tournament_sessions (
+                session_id TEXT PRIMARY KEY,
+                workflow_run_id TEXT NOT NULL,
+                workflow_attempt INTEGER NOT NULL DEFAULT 1,
+                session_date_eat DATE NOT NULL,
+                session_number SMALLINT,
+                scheduled_cron TEXT,
+                session_kind TEXT NOT NULL DEFAULT 'scheduled',
+                job_id TEXT REFERENCES research_tournament_jobs(job_id) ON DELETE SET NULL,
+                status TEXT NOT NULL,
+                requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                work_started_at TIMESTAMPTZ,
+                work_finished_at TIMESTAMPTZ,
+                work_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+                progress_snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                error_code TEXT,
+                UNIQUE (workflow_run_id, workflow_attempt)
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS research_tournament_sessions_daily_idx
+            ON research_tournament_sessions (session_date_eat, status)
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS research_runtime_control (
                 id SMALLINT PRIMARY KEY CHECK (id = 1),
                 enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -1950,6 +1974,26 @@ def _claim_next_research_job():
         """).fetchone()
 
 
+def _attach_research_session_to_job(job_id: str) -> None:
+    """Bind one accepted/resume-queued workflow session to a real work slice."""
+    with _connect() as conn:
+        conn.execute("""
+            WITH candidate AS (
+                SELECT session_id FROM research_tournament_sessions
+                WHERE status IN ('accepted','resume_queued')
+                  AND (job_id IS NULL OR job_id=%s)
+                ORDER BY requested_at ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE research_tournament_sessions AS session
+            SET job_id=%s, status='running', work_started_at=NOW(),
+                work_finished_at=NULL
+            FROM candidate
+            WHERE session.session_id=candidate.session_id
+        """, (job_id, job_id))
+
+
 def _research_queue_worker_loop() -> None:
     """Durable DB-backed queue consumer; any healthy app instance can resume work."""
     logger.info("RESEARCH_QUEUE stage=worker_started")
@@ -1959,6 +2003,7 @@ def _research_queue_worker_loop() -> None:
             job = _claim_next_research_job()
             if job:
                 job_id, timeframe, pages, attempts = job
+                _attach_research_session_to_job(str(job_id))
                 logger.info("RESEARCH_QUEUE stage=job_claimed job_id=%s attempt=%s", job_id, attempts)
                 _run_research_tournament_job(str(job_id), str(timeframe), int(pages))
         except Exception:
@@ -2410,6 +2455,35 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         except Exception:
             logger.exception("Could not persist research job failure; job_id=%s", job_id)
     finally:
+        # Count only actual worker execution, never queue wait or monitor polling.
+        try:
+            with _connect() as session_conn:
+                session_conn.execute("""
+                    UPDATE research_tournament_sessions AS session
+                    SET work_seconds = work_seconds + GREATEST(
+                            0, EXTRACT(EPOCH FROM (NOW() - session.work_started_at))
+                        ),
+                        work_finished_at=NOW(),
+                        status=CASE
+                            WHEN job.status='completed' THEN 'completed'
+                            WHEN job.status='paused' AND job.error_code='research_run_budget_reached' THEN 'budget_paused'
+                            WHEN job.status='queued' THEN 'resume_queued'
+                            WHEN job.status='failed' THEN 'failed'
+                            ELSE 'interrupted'
+                        END,
+                        error_code=job.error_code,
+                        progress_snapshot_json=jsonb_build_object(
+                            'progress_stage', job.progress_stage,
+                            'job_status', job.status,
+                            'updated_at', job.updated_at
+                        )
+                    FROM research_tournament_jobs AS job
+                    WHERE session.job_id=job.job_id
+                      AND session.status='running'
+                      AND session.work_started_at IS NOT NULL
+                """)
+        except Exception:
+            logger.exception("Could not close research work-session interval; job_id=%s", job_id)
         heartbeat_stop.set()
         if heartbeat_thread is not None:
             heartbeat_thread.join(timeout=2)
@@ -2463,6 +2537,9 @@ def start_research_tournament(
     timeframe: str = Query(default="M15", pattern="^(M15|H1)$"),
     pages: int = Query(default=12, ge=1, le=12),
     x_start_key: str | None = Header(default=None),
+    x_research_session_id: str | None = Header(default=None),
+    x_research_session_attempt: str | None = Header(default=None),
+    x_research_schedule_cron: str | None = Header(default=None),
 ):
     """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
     _require_start_key(x_start_key)
@@ -2471,6 +2548,16 @@ def start_research_tournament(
     if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
             or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
         raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
+    # Scheduled workflow run/attempt is the idempotency key. Manual starts
+    # without these headers do not consume the daily session quota.
+    session_id = (x_research_session_id or "").strip()
+    run_id = session_id.split(":", 1)[0] if session_id else ""
+    try:
+        run_attempt = max(1, int(x_research_session_attempt or "1"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid research session attempt.")
+    if session_id and (len(session_id) > 160 or not run_id):
+        raise HTTPException(status_code=400, detail="Invalid research session identifier.")
     job_id = uuid4().hex
     with _connect() as conn:
         # Serialize queue admission so simultaneous requests cannot start two
@@ -2488,6 +2575,18 @@ def start_research_tournament(
         """).fetchone()
         if active:
             active_job_id, active_status, active_timeframe, active_pages = active
+            if session_id:
+                conn.execute("""
+                    INSERT INTO research_tournament_sessions (
+                        session_id, workflow_run_id, workflow_attempt, session_date_eat,
+                        scheduled_cron, job_id, status
+                    ) VALUES (
+                        %s, %s, %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date,
+                        %s, %s, 'monitor_only'
+                    )
+                    ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
+                    SET job_id=EXCLUDED.job_id, status='monitor_only'
+                """, (session_id, run_id, run_attempt, x_research_schedule_cron, active_job_id))
             if active_status == "paused":
                 conn.execute("""
                     UPDATE research_tournament_jobs
@@ -2511,12 +2610,74 @@ def start_research_tournament(
             INSERT INTO research_tournament_jobs (job_id,status,timeframe,pages)
             VALUES (%s,'queued',%s,%s)
         """, (job_id, timeframe, pages))
+        if session_id:
+            conn.execute("""
+                INSERT INTO research_tournament_sessions (
+                    session_id, workflow_run_id, workflow_attempt, session_date_eat,
+                    scheduled_cron, job_id, status
+                ) VALUES (
+                    %s, %s, %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date,
+                    %s, %s, 'accepted'
+                )
+                ON CONFLICT (workflow_run_id, workflow_attempt) DO UPDATE
+                SET job_id=EXCLUDED.job_id
+            """, (session_id, run_id, run_attempt, x_research_schedule_cron, job_id))
     logger.info("RESEARCH_QUEUE stage=job_queued job_id=%s timeframe=%s pages=%s", job_id, timeframe, pages)
     return {
         "job_id": job_id, "status": "queued", "timeframe": timeframe,
         "pages": pages, "symbols": list(MAJOR_PAIRS),
         "research_only": True, "execution_enabled": False,
         "orders_submitted": False,
+    }
+
+
+@app.get("/research/sessions/daily")
+def get_research_sessions_daily(
+    session_date: date | None = Query(default=None),
+    x_start_key: str | None = Header(default=None),
+):
+    """Auditable EAT daily accounting; monitor-only starts never count as work."""
+    _require_start_key(x_start_key)
+    with _connect() as conn:
+        rows = conn.execute("""
+            SELECT status, COUNT(*), COALESCE(SUM(work_seconds), 0),
+                   COUNT(*) FILTER (WHERE work_seconds > 0)
+            FROM research_tournament_sessions
+            WHERE session_date_eat=COALESCE(
+                %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date
+            )
+            GROUP BY status
+        """, (session_date,)).fetchall()
+        details = conn.execute("""
+            SELECT session_id, workflow_run_id, workflow_attempt, session_number,
+                   scheduled_cron, job_id, status, requested_at, work_started_at,
+                   work_finished_at, work_seconds, error_code
+            FROM research_tournament_sessions
+            WHERE session_date_eat=COALESCE(
+                %s, (NOW() AT TIME ZONE 'Africa/Nairobi')::date
+            )
+            ORDER BY requested_at
+        """, (session_date,)).fetchall()
+    totals = {str(row[0]): {"sessions": int(row[1]), "work_seconds": float(row[2]),
+                            "sessions_with_work": int(row[3])} for row in rows}
+    work_sessions = sum(item["sessions"] for key, item in totals.items()
+                        if key in ("completed", "budget_paused", "resume_queued",
+                                   "interrupted", "failed"))
+    return {
+        "session_date_eat": (session_date or date.today()).isoformat(),
+        "daily_quota": 10, "sessions_with_actual_work": work_sessions,
+        "quota_remaining": max(0, 10 - work_sessions),
+        "totals_by_status": totals,
+        "sessions": [{
+            "session_id": row[0], "workflow_run_id": row[1],
+            "workflow_attempt": row[2], "session_number": row[3],
+            "scheduled_cron": row[4], "job_id": row[5], "status": row[6],
+            "requested_at": row[7].isoformat() if row[7] else None,
+            "work_started_at": row[8].isoformat() if row[8] else None,
+            "work_finished_at": row[9].isoformat() if row[9] else None,
+            "work_seconds": float(row[10] or 0), "error_code": row[11],
+        } for row in details],
+        "research_only": True, "execution_enabled": False, "orders_submitted": False,
     }
 
 
