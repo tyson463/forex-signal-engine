@@ -3683,6 +3683,7 @@ def ctrader_execute_demo_candidate(
                         "retry_allowed": True,
                     },
                 )
+            journal_block("BROKER","ORDER_NOT_SENT",reason,status="FAILED",client_order_id=candidate["client_order_id"],side=candidate.get("side"),context={"retry_allowed":True,"submission_state":"NOT_SENT"})
             return {
                 "mode": "DEMO", "status": "NOT_SENT",
                 "orders_submitted": False,
@@ -3705,6 +3706,7 @@ def ctrader_execute_demo_candidate(
                         "retry_allowed": False,
                     },
                 )
+            journal_block("BROKER","ORDER_SUBMISSION_OUTCOME_UNKNOWN",reason,status="FAILED",client_order_id=candidate["client_order_id"],side=candidate.get("side"),context={"retry_allowed":False,"submission_state":"UNKNOWN"})
             return {
                 "mode": "DEMO", "status": "UNKNOWN",
                 "orders_submitted": None,
@@ -3727,6 +3729,10 @@ def ctrader_execute_demo_candidate(
             transitions = ("PARTIAL", "UNKNOWN")
         else:
             transitions = ("UNKNOWN",)
+        if status == "REJECTED":
+            journal_block("BROKER","BROKER_ORDER_REJECTED",result.get("reason") or result.get("message") or "Broker rejected the DEMO order.",status="REJECTED",client_order_id=candidate["client_order_id"],side=candidate.get("side"),context={"broker_status":status})
+        elif status in {"NOT_SENT","EMERGENCY_CLOSE_UNCONFIRMED","FILLED_POSITION_NOT_OPEN"}:
+            journal_block("BROKER",str(status).upper(),result.get("reason") or "Broker execution returned a non-final or protected outcome.",status="FAILED",client_order_id=candidate["client_order_id"],side=candidate.get("side"),context={"broker_status":status})
         with _connect() as conn:
             for state in transitions:
                 transition_order_intent(
@@ -3748,6 +3754,8 @@ def ctrader_execute_demo_candidate(
         raise
     except (DemoExecutionError, OrderLedgerError, CTraderAuthError,
             InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        stage = "BROKER" if isinstance(exc, CTraderAuthError) else "EXECUTION_PRECHECK"
+        journal_block(stage,type(exc).__name__.upper()[:80],str(exc)[:1000],status="FAILED")
         raise HTTPException(status_code=503, detail="DEMO execution was blocked by a safety check.") from exc
 
 
