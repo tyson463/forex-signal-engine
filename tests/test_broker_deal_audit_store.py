@@ -36,7 +36,7 @@ class FakeConn:
         return self
 
     def fetchone(self):
-        return (3, 2, 1, 1, 3, 2)
+        return (4, 3, 2, 1, 1, 3, 2)
 
 
 def test_persists_raw_deal_evidence_idempotently_and_preserves_unknown_costs(monkeypatch):
@@ -95,7 +95,8 @@ def test_summary_reports_field_coverage_without_claiming_net_profit():
     result = broker_deal_evidence_summary(
         conn, account_id=1, from_timestamp=100, to_timestamp=200,
     )
-    assert result["persisted_deals"] == 3
+    assert result["persisted_deals"] == 4
+    assert result["executed_deals"] == 3
     assert result["deals_with_commission_field"] == 2
     assert result["missing_commission_field"] == 1
     assert result["net_profit_certified"] is False
