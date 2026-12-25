@@ -4361,10 +4361,14 @@ def ctrader_execute_demo_candidate(
                 "symbol": symbol, "orders_submitted": False, "reason": blocked_reason,
             }
         free_margin = account_state.get("free_margin")
+        try:
+            free_margin_value = float(free_margin)
+        except (TypeError, ValueError, OverflowError):
+            free_margin_value = float("nan")
         if (contract_response.get("mode") != "DEMO"
                 or contract_response.get("account_id") != account_id
                 or not account_state.get("used_margin_verified")
-                or free_margin is None or float(free_margin) <= 0):
+                or not isfinite(free_margin_value) or free_margin_value <= 0):
             blocked_reason = "Broker contract or available margin could not be verified."
             _record_preintent_block(
                 account_id=account_id, symbol=symbol, candidate=candidate, status="BLOCKED_MARGIN_UNVERIFIED",
@@ -4411,7 +4415,7 @@ def ctrader_execute_demo_candidate(
             }
         margin_choice = select_margin_compatible_volume(
             margins=margin_snapshot["margins"], side=candidate["side"],
-            free_margin=float(free_margin), reserve_fraction=0.50,
+            free_margin=free_margin_value, reserve_fraction=0.50,
         )
         if margin_choice is None:
             blocked_reason = "Broker minimum volume exceeds the reserved free-margin limit."
@@ -4419,12 +4423,12 @@ def ctrader_execute_demo_candidate(
                 account_id=account_id, symbol=symbol, candidate=candidate, status="BLOCKED_INSUFFICIENT_MARGIN",
                 reason=blocked_reason, reason_code="INSUFFICIENT_FREE_MARGIN",
                 stage="broker_margin_preflight", identity=candidate.get("signal_key"),
-                details={"free_margin": float(free_margin)},
+                details={"free_margin": free_margin_value},
             )
             return {
                 "mode": "DEMO", "status": "BLOCKED_INSUFFICIENT_MARGIN",
                 "symbol": symbol, "orders_submitted": False,
-                "reason": blocked_reason, "free_margin": float(free_margin),
+                "reason": blocked_reason, "free_margin": free_margin_value,
             }
         original_volume = int(candidate["volume_protocol_units"])
         selected_volume = int(margin_choice["volume"])
