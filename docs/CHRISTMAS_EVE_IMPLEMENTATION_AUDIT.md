@@ -237,3 +237,8 @@ The queue-aware lease fix has been strengthened beyond the initial acquisition p
 ### 14A. M1 priority hardening CI result
 
 GitHub Actions run 1861 for commit 2bcfb1c completed successfully: full pytest suite, container build, and container health-startup smoke test all passed. This includes tests that the research queue claimant defers to queued/running M1 requests and active market-data leases, and that both initial and checkpoint research lease acquisition use the cooperative yield/requeue path. The subsequent documentation-only commits do not change the tested code. This remains a draft-only fix and has not been deployed.
+
+
+### 12C. Live lease wait — 2026-12-25 01:48 UTC
+
+M15 remains running with a fresh heartbeat (01:46:45 UTC), but its last persisted progress is still EURUSD page 10, updated 01:41:18 UTC; the same timestamp is recorded as market_data_released_at. The shared lease remains active under the owner acquired at 01:41:27 UTC, with heartbeat 01:47:28 UTC. M1 request 1069 is still running and request 1077 is queued. M1 run 4338 at 01:46:58 again evaluated all seven symbols with no recorded errors and zero signals. The evidence is consistent with M15 having yielded its lease and waiting for M1; owner-to-worker mapping is still absent. The job is not stale because its heartbeat is fresh, but candle progress is paused during the M1 lease. The draft queue fix makes this a durable queued handoff rather than a long blocking lease-acquisition loop.
