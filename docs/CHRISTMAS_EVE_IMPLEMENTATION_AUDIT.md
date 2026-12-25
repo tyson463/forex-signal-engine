@@ -121,7 +121,7 @@ This confirms service startup and DEMO connectivity/scan dispatch, not that ever
 1. Verify deployed image revision and reconcile the research endpoint's page contract.
 2. Requeue/resume the existing M15 job from its durable candle and spread checkpoints; verify the deployed spread filter actually cleans the old tick arrays before use.
 3. Complete the M15 history and spread collection; produce per-pair quote quality and coverage reports. Keep the run ineligible where quote evidence is insufficient.
-4. Fix and test the `from_ms` unbound-local error on the exact abort path; add regression coverage so a data-window construction failure is explicit and cannot masquerade as a market rejection.
+4. Trace the three 2026-12-21 `from_ms` aborts to their historical source revision; verify the current initialized code path with regression coverage rather than blindly changing the current implementation.
 5. Investigate all 14 protection-failure records against broker evidence and test the profit manager's protection/reconciliation path.
 6. Design and implement normalized rejection-event and executed-trade attribution, plus daily strategy P&L/rejection reporting.
 7. Reconcile the `profit_exit_intents.target_volume` schema/code contract through an isolated migration and tests.
