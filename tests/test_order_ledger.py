@@ -131,3 +131,91 @@ def test_unknown_reconciliation_persists_broker_ids_without_changing_state():
     assert conn.params[0:2] == (1234, 5678)
     assert conn.params[3:] == (99, "FSE-test")
     assert '"orders_submitted": true' in conn.params[2]
+
+
+
+class TransitionCursor:
+    def __init__(self, row):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class TransitionConnection:
+    def __init__(self, state="PREPARED"):
+        self.state = state
+        self.update_params = None
+
+    def execute(self, sql, params):
+        if sql.lstrip().startswith("SELECT state"):
+            return TransitionCursor((self.state,))
+        self.update_params = params
+        return TransitionCursor(None)
+
+
+def test_aborted_intent_persists_stable_stale_quote_reason_and_stage():
+    import json
+    from order_ledger import transition_order_intent
+
+    conn = TransitionConnection()
+    transition_order_intent(
+        conn, account_id=7, client_order_id="FSE-test",
+        target_state="ABORTED",
+        details={
+            "reason": "Fresh executable bid or ask is stale.",
+            "orders_submitted": False,
+        },
+    )
+    payload = json.loads(conn.update_params[3])
+    assert payload["reason_code"] == "STALE_EXECUTABLE_QUOTE"
+    assert payload["rejection_stage"] == "quote_validation"
+    assert payload["reason"] == "Fresh executable bid or ask is stale."
+
+
+def test_rejected_intent_with_missing_reason_is_explicitly_unclassified():
+    import json
+    from order_ledger import transition_order_intent
+
+    conn = TransitionConnection(state="SENT")
+    transition_order_intent(
+        conn, account_id=7, client_order_id="FSE-test",
+        target_state="REJECTED", details={"orders_submitted": True},
+    )
+    payload = json.loads(conn.update_params[3])
+    assert payload["reason_code"] == "REASON_MISSING"
+    assert payload["rejection_stage"] == "broker_or_execution_response"
+
+
+def test_explicit_rejection_code_and_stage_are_preserved():
+    import json
+    from order_ledger import transition_order_intent
+
+    conn = TransitionConnection()
+    transition_order_intent(
+        conn, account_id=7, client_order_id="FSE-test",
+        target_state="ABORTED",
+        details={
+            "reason": "custom diagnostic",
+            "reason_code": "CUSTOM_GATE",
+            "rejection_stage": "custom_stage",
+            "orders_submitted": False,
+        },
+    )
+    payload = json.loads(conn.update_params[3])
+    assert payload["reason_code"] == "CUSTOM_GATE"
+    assert payload["rejection_stage"] == "custom_stage"
+
+
+def test_successful_close_does_not_receive_rejection_diagnostics():
+    import json
+    from order_ledger import transition_order_intent
+
+    conn = TransitionConnection(state="PROTECTED")
+    transition_order_intent(
+        conn, account_id=7, client_order_id="FSE-test",
+        target_state="CLOSED", details={"realized_pnl_account_currency": 2.0},
+    )
+    payload = json.loads(conn.update_params[3])
+    assert "reason_code" not in payload
+    assert "rejection_stage" not in payload
