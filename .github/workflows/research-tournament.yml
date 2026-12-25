@@ -33,6 +33,9 @@ jobs:
       - name: Start or resume and briefly monitor read-only research
         env:
           OAUTH_START_KEY: ${{ secrets.OAUTH_START_KEY }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
         shell: bash
         run: |
           set -euo pipefail
@@ -67,10 +70,19 @@ jobs:
           fi
 
           response="$(mktemp)"
+          session_headers=()
+          # Only cron-triggered runs consume the ten scheduled EAT sessions.
+          # Manual workflow_dispatch runs remain uncounted maintenance actions.
+          if [ -n "${SCHEDULE_CRON}" ]; then
+            session_headers+=(--header "X-Research-Session-Id: ${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}")
+            session_headers+=(--header "X-Research-Session-Attempt: ${GITHUB_RUN_ATTEMPT}")
+            session_headers+=(--header "X-Research-Schedule-Cron: ${SCHEDULE_CRON}")
+          fi
           code="$(curl --silent --show-error --max-time 30 \
             --output "${response}" --write-out "%{http_code}" \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
+            "${session_headers[@]}" \
             "${base}/research/tournament?timeframe=M15&pages=12")"
           if [ "${code}" != "202" ]; then
             echo "::error::Research job was not accepted or resumed (HTTP ${code})."
