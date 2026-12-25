@@ -486,11 +486,11 @@ def _init_schema() -> None:
         """)
         conn.execute("""
             CREATE OR REPLACE FUNCTION reject_conditional_strategy_shadow_event_mutation()
-            RETURNS trigger LANGUAGE plpgsql AS $
+            RETURNS trigger LANGUAGE plpgsql AS $function$
             BEGIN
                 RAISE EXCEPTION 'conditional strategy shadow events are append-only';
             END;
-            $
+            $function$
         """)
         conn.execute("""
             DROP TRIGGER IF EXISTS conditional_strategy_shadow_events_immutable
