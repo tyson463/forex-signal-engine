@@ -253,6 +253,10 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
                 round(metrics["wins"] / metrics["closed_trades"], 4)
                 if metrics["closed_trades"] else None
             )
+            row["directional_agreement_rate"] = (
+                round(metrics["directional_agreements"] / metrics["directional_assessment_samples"], 4)
+                if metrics["directional_assessment_samples"] else None
+            )
             strategy_rows.append(row)
         output_days.append({"date": day, "strategies": strategy_rows})
 
@@ -269,6 +273,10 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
             round(metrics["wins"] / metrics["closed_trades"], 4)
             if metrics["closed_trades"] else None
         )
+        cleaned["directional_agreement_rate"] = (
+            round(metrics["directional_agreements"] / metrics["directional_assessment_samples"], 4)
+            if metrics["directional_assessment_samples"] else None
+        )
         return cleaned
 
     return {
@@ -283,7 +291,7 @@ def build_daily_strategy_performance(rows, *, start_date, end_date):
             "daily_trade_count_date": "Nairobi-local intent creation date.",
             "daily_realized_pnl_date": "Nairobi-local broker P&L recorded date, falling back to intent update time.",
             "rejections": "REJECTED and ABORTED intents are separate; missing legacy reasons remain explicitly unclassified.",
-            "directional_comparison": "Counts agreement/disagreement between the executed BUY/SELL side and the recorded independent directional preference. This is diagnostic only; disagreement does not prove the alternate side would have won and never reverses or filters execution.",
+            "directional_comparison": "Counts agreement/disagreement between the executed BUY/SELL side and the recorded independent directional preference, grouped by intent-creation day; directional_agreement_rate is the share of assessable intents that agree. This is diagnostic only, not proven directional accuracy: disagreement does not prove the alternate side would have won and never reverses or filters execution.",
         },
         "research_only": True,
         "orders_submitted": False,
