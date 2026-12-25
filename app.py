@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import Body, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ctrader_auth import CTraderAuthError, exchange_authorization_code, refresh_access_token
@@ -56,6 +56,7 @@ from profit_exit_manager import (
 )
 from strategy_observations import ensure_strategy_observation_schema, record_strategy_observations, get_strategy_observation_summary, resolve_strategy_observations
 from strategy_performance_report import get_daily_strategy_performance, build_daily_strategy_performance
+from conditional_strategy_orchestrator import evaluate_strategy_switch
 from strategy_lifecycle_store import ensure_strategy_lifecycle_schema, list_strategy_lifecycle_inventory, list_strategy_lifecycle_events
 from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
@@ -446,6 +447,38 @@ def _init_schema() -> None:
         conn.execute("""
             CREATE INDEX IF NOT EXISTS research_tournament_sessions_daily_idx
             ON research_tournament_sessions (session_date_eat, status)
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS conditional_strategy_shadow_assignments (
+                cell_key TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                regime TEXT NOT NULL,
+                session TEXT NOT NULL,
+                exit_profile TEXT NOT NULL,
+                assignment_json JSONB,
+                switch_state_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS conditional_strategy_shadow_events (
+                event_id BIGSERIAL PRIMARY KEY,
+                cell_key TEXT NOT NULL,
+                observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                decision_status TEXT NOT NULL,
+                decision_reason TEXT NOT NULL,
+                selected_strategy TEXT,
+                selected_version TEXT,
+                incumbent_strategy TEXT,
+                incumbent_version TEXT,
+                calibration_id TEXT,
+                decision_json JSONB NOT NULL,
+                research_only BOOLEAN NOT NULL DEFAULT TRUE,
+                execution_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                orders_submitted BOOLEAN NOT NULL DEFAULT FALSE,
+                live_trading_enabled BOOLEAN NOT NULL DEFAULT FALSE
+            )
         """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS research_runtime_control (
@@ -2547,6 +2580,109 @@ def set_research_control(
             "updated_at": row[1].isoformat(), "updated_by": row[2],
             "active_jobs_pause_at_safe_checkpoint": not bool(row[0]),
             "research_only": True, "execution_enabled": False, "orders_submitted": False}
+
+
+@app.post("/research/strategy-switch/shadow")
+def record_conditional_strategy_shadow_decision(
+    payload: dict = Body(...),
+    x_start_key: str | None = Header(default=None),
+):
+    """Persist one exact-cell strategy assignment decision in shadow mode only."""
+    _require_start_key(x_start_key)
+    if _research_runs_paused():
+        raise HTTPException(status_code=423, detail="Research is paused by the runtime switch.")
+    if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
+            or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
+        raise HTTPException(status_code=403, detail="Shadow strategy research requires DEMO-only configuration.")
+    context = payload.get("context") if isinstance(payload, dict) else None
+    candidates = payload.get("candidates") if isinstance(payload, dict) else None
+    config = payload.get("config") if isinstance(payload, dict) else None
+    if not isinstance(context, dict) or not isinstance(candidates, list) or not isinstance(config, dict):
+        raise HTTPException(status_code=422, detail="context, candidates and config are required.")
+    fields = ("symbol", "direction", "regime", "session", "exit_profile")
+    try:
+        cell = {field: context[field].strip() for field in fields}
+        for field in ("symbol", "direction", "regime", "session"):
+            cell[field] = cell[field].upper()
+        cell_key = hashlib.sha256(
+            json.dumps(cell, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+    except (KeyError, AttributeError, TypeError):
+        raise HTTPException(status_code=422, detail="A complete strategy context cell is required.")
+    now = datetime.now(timezone.utc)
+    now_seconds = now.timestamp()
+    with _connect() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (cell_key,))
+        stored = conn.execute("""
+            SELECT assignment_json, switch_state_json
+            FROM conditional_strategy_shadow_assignments
+            WHERE cell_key=%s
+            FOR UPDATE
+        """, (cell_key,)).fetchone()
+        current_assignment = stored[0] if stored else None
+        switch_state = stored[1] if stored and isinstance(stored[1], dict) else {}
+        try:
+            decision = evaluate_strategy_switch(
+                context=context, candidates=candidates,
+                current_assignment=current_assignment,
+                switch_state=switch_state, now=now_seconds, config=config,
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        next_assignment = current_assignment
+        next_state = dict(switch_state)
+        if decision["status"] in {"PROPOSE_INITIAL_ASSIGNMENT", "PROPOSE_SWITCH"}:
+            next_assignment = decision.get("selected")
+            next_state = {
+                "pending_challenger": None,
+                "consecutive_confirmations": 0,
+                "incumbent_assigned_at": now.isoformat(),
+            }
+        elif decision["status"] == "HOLD_CANDIDATE":
+            next_state["pending_challenger"] = decision.get("pending_challenger")
+            next_state["consecutive_confirmations"] = decision.get("consecutive_confirmations", 0)
+        else:
+            next_state["pending_challenger"] = None
+            next_state["consecutive_confirmations"] = 0
+        conn.execute("""
+            INSERT INTO conditional_strategy_shadow_assignments (
+                cell_key, symbol, direction, regime, session, exit_profile,
+                assignment_json, switch_state_json, updated_at
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,NOW())
+            ON CONFLICT (cell_key) DO UPDATE SET
+                assignment_json=EXCLUDED.assignment_json,
+                switch_state_json=EXCLUDED.switch_state_json,
+                updated_at=NOW()
+        """, (
+            cell_key, cell["symbol"], cell["direction"], cell["regime"],
+            cell["session"], cell["exit_profile"],
+            json.dumps(next_assignment, allow_nan=False) if next_assignment is not None else None,
+            json.dumps(next_state, allow_nan=False),
+        ))
+        selected = decision.get("selected") or {}
+        incumbent = decision.get("incumbent") or {}
+        conn.execute("""
+            INSERT INTO conditional_strategy_shadow_events (
+                cell_key, decision_status, decision_reason, selected_strategy,
+                selected_version, incumbent_strategy, incumbent_version,
+                calibration_id, decision_json, research_only,
+                execution_enabled, orders_submitted, live_trading_enabled
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,TRUE,FALSE,FALSE,FALSE)
+        """, (
+            cell_key, decision["status"], decision["reason"],
+            selected.get("strategy"), selected.get("strategy_version"),
+            incumbent.get("strategy"), incumbent.get("strategy_version"),
+            decision.get("calibration_id"),
+            json.dumps(decision, allow_nan=False),
+        ))
+    return {
+        **decision,
+        "cell_key": cell_key,
+        "persisted_assignment": next_assignment,
+        "switch_state": next_state,
+        "research_only": True, "execution_enabled": False,
+        "orders_submitted": False, "live_trading_enabled": False,
+    }
 
 
 @app.post("/research/sessions/register", status_code=202)
