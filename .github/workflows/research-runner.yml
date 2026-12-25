@@ -1,0 +1,37 @@
+name: Forex 24h Research Worker
+
+on:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: forex-research-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  session_1:
+    if: github.repository_visibility == 'public' && vars.FOREX_RESEARCH_RUNNER_ENABLED == 'true'
+    uses: ./.github/workflows/research-runner-session.yml
+    secrets: inherit
+
+  session_2:
+    needs: session_1
+    if: needs.session_1.result == 'success' && github.repository_visibility == 'public' && vars.FOREX_RESEARCH_RUNNER_ENABLED == 'true'
+    uses: ./.github/workflows/research-runner-session.yml
+    secrets: inherit
+
+  session_3:
+    needs: session_2
+    if: needs.session_2.result == 'success' && github.repository_visibility == 'public' && vars.FOREX_RESEARCH_RUNNER_ENABLED == 'true'
+    uses: ./.github/workflows/research-runner-session.yml
+    secrets: inherit
+
+  session_4:
+    needs: session_3
+    if: needs.session_3.result == 'success' && github.repository_visibility == 'public' && vars.FOREX_RESEARCH_RUNNER_ENABLED == 'true'
+    uses: ./.github/workflows/research-runner-session.yml
+    secrets: inherit
