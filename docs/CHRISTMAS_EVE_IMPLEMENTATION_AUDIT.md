@@ -403,3 +403,40 @@ The branch correction for the unresolved unprotected-close entry gate passed CI 
 Read-only inspection of the production `demo_order_intents` ledger found multiple broker-reconciled GBPUSD closes with realized PnL recorded, including recent negative outcomes. However, the historical result JSON for those intents does not retain the intended entry/stop-loss/take-profit prices or the broker-confirmed protection prices. The ledger can establish the symbol, side, broker position/order IDs, close reconciliation and realized PnL, but it cannot prove whether the particular manually closed GBP position had a valid broker stop-loss immediately before the manual close. Therefore the specific reported GBP incident remains un-attributed; no stop-loss failure should be inferred from the realized PnL alone.
 
 The draft now persists planned entry, stop-loss and take-profit prices and volume in the signal audit metadata before sending the order, plus the relative protection distances. The existing broker execution verification already returns actual broker-confirmed entry/SL/TP prices when a fill is reconciled; those are retained in the final intent details. This will make future missing-stop-loss and manual-close investigations auditable without weakening preflight or broker verification. Historical records cannot be retroactively reconstructed from the intent table alone.
+
+
+## 22. Programme-wide completion register (evidence as of 2026-12-25 06:10 UTC)
+
+This register distinguishes code present in the draft branch from evidence and production operation. A passing CI run does not mean a live research run, independent profitability validation, merge, or deployment has happened.
+
+| Programme requirement | Status | Evidence / remaining work |
+|---|---|---|
+| DEMO-only execution; live disabled; broker safeguards retained | Implemented and verified | Branch tests and startup smoke tests pass; live configuration remains DEMO. No LIVE authorization. |
+| Broker-confirmed finite positive SL/TP; protective close serialization and failure diagnostics | Implemented in draft; not deployed | Regression tests pass. Broker-side orientation/price-distance checks and live post-deploy verification remain separate validation work. |
+| Unprotected position must block new entries until resolved | Implemented in draft; CI passed | New first-failure and already-attempted paths return intervention-required and block entries; CI 1973: 844 passed, container build and health smoke test passed. Not live. |
+| Profit manager targets, adverse movement, stagnation, loss protection and giveback logic | Implemented in draft; not independently validated | Existing decision rules and unit tests exist. Need forward DEMO evidence by pair/strategy/regime and exit profile; thresholds must not be tuned by guesswork. |
+| Daily loss cap and Nairobi-midnight accounting | Implemented; live risk gate exists | Broker history/balance reconciliation fails closed. The daily cap blocks new entries, not an automatic liquidation of every open position. Verify current live risk status before any entry. |
+| All original strategies retained; specialist discovery keeps qualified variants | Implemented in draft | Discovery and lineage code/tests exist. Weak strategies stay in the lab; no blanket deletion. |
+| Conditional strategy switching by pair, BUY/SELL, regime, session and exit profile | Partial | Shadow controller, exact-cell state and switch event history exist. Real independent walk-forward switching-policy replay and M1 shadow adapter remain missing; no execution routing. |
+| At most two promoted strategies, positive pair-specific cells only | Policy defined; no promotion | Promotion remains blocked until independent cost-complete evidence; negative pair/cells excluded. |
+| SATAN strategy families remain isolated research-only | Implemented as research-only candidates; outcomes incomplete | Three families and tests exist; persisted evaluation/outcome evidence and promotion records are not established. |
+| Ten daily research sessions, EAT 05:00–19:00, actual work-time accounting | Draft implementation; production blocked | Workflow and session ledger/report are in branch. Production DB lacks `research_tournament_sessions`; production scheduler currently fails because main API caps pages at 8 while workflow requests 12. PR #177 contains the contract fix; merge/deploy approval required. |
+| M1 priority and safe M15 yield/resume | Draft implementation; live state partial | Branch lease logic yields to M1. Live M1 request 1331 was running at 06:08 UTC; M15 job remains paused. No manual checkpoint mutation. |
+| M15 history and quote integrity across seven pairs | Blocked by incomplete data | Historical candles exist, but spread checkpoints cover only two pairs and remain incomplete; no seven-pair cost-complete validation. Holiday/closed-market stale data cannot support current direction conclusions. |
+| BUY/SELL directional accuracy and same-opportunity alternate-side comparison | Diagnostic only; validation blocked | Daily report tracks agreement/disagreement/unavailable. Seven-day historical cohorts are small and negative; do not reverse trades from the diagnostic score. Need paired, cost-adjusted, independent holdout outcomes. |
+| 1R / 1.5R / 2R exit-profile comparison | Implemented as research simulation; cost validation partial | Replay simulates all three fixed-R targets. Current cost model is a spread-only proxy with 1.5x/2x spread stress; commission, swap, slippage and broker-realistic fill modelling are not fully established. |
+| Daily strategy report: wins/losses/P&L/costs/rejections by strategy/pair/side/regime | Partial | Read-only daily report aggregates broker-reconciled outcomes and intent-level rejection/abort reasons. A normalized immutable event lifecycle for every pre-intent block remains missing; legacy reason attribution may be incomplete. |
+| Rejection accounting distinguishes executed trades from rejected/blocked intents | Partial | Intent states and reason codes exist. Pre-intent decision blocks that never create an intent are not yet fully represented as durable events. |
+| Profit-exit intent persistence and reconciliation | Partial | Durable one-shot intent prevents duplicate closes. Additive target-volume snapshot design remains an audit item; live ambiguous-close recovery remains manual by design. |
+| Production rollout and end-to-end operational verification | Blocked pending explicit approval | PR #177 remains draft/unmerged; production DB migration and deployment have not occurred. Do not bypass the user's approval boundary. |
+
+### Exact blockers to programme completion
+
+1. The user must explicitly authorize merge/deployment before the tested draft changes can reach Render or production Neon. This is an authorization dependency, not a coding task.
+2. The live main-branch M15 scheduler contract remains incompatible (workflow requests 12 pages; deployed API accepts at most 8). The draft fixes the contract, but it is not live.
+3. The live M15 research job is paused at its budget checkpoint; M1 request processing has priority. No complete M15 quote-quality evidence exists across seven pairs.
+4. Christmas market closure and stale candles prevent fresh directional/exit validation now. Resume when market data are genuinely fresh; do not count old candles or monitor-only cron runs as research.
+5. Switching policy, directional selection, and 1R/1.5R/2R exits need independent, chronological, cost-complete outcomes before any promotion or execution integration.
+6. Rejection-event coverage must include pre-intent blocks and remain immutable/idempotent, not only terminal intent states.
+
+These are the remaining items; they are not silently marked complete. The safe code work can continue in the draft branch, but production operation and market-dependent evidence cannot be truthfully completed without the required authorization and fresh market conditions.
