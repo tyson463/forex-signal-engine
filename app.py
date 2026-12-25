@@ -1883,6 +1883,23 @@ def _recover_research_queue_jobs() -> None:
             WHERE status IN ('starting','running')
               AND COALESCE(heartbeat_at, updated_at) < NOW() - INTERVAL '5 minutes'
         """)
+        # Close orphaned work intervals after a process crash. The next claim
+        # can resume this same workflow session without losing accrued seconds.
+        conn.execute("""
+            UPDATE research_tournament_sessions AS session
+            SET work_seconds = work_seconds + GREATEST(
+                    0, EXTRACT(EPOCH FROM (NOW() - session.work_started_at))
+                ),
+                work_finished_at=NOW(),
+                status=CASE WHEN job.status='queued' THEN 'interrupted' ELSE 'failed' END,
+                error_code='worker_interrupted'
+            FROM research_tournament_jobs AS job
+            WHERE session.job_id=job.job_id
+              AND session.status='running'
+              AND session.work_started_at IS NOT NULL
+              AND job.status IN ('queued','failed')
+              AND job.error_code='worker_interrupted'
+        """)
         # Supersede older queued jobs when a newer run has already taken priority.
         conn.execute("""
             UPDATE research_tournament_jobs AS older
@@ -1980,7 +1997,7 @@ def _attach_research_session_to_job(job_id: str) -> None:
         conn.execute("""
             WITH candidate AS (
                 SELECT session_id FROM research_tournament_sessions
-                WHERE status IN ('accepted','resume_queued')
+                WHERE status IN ('accepted','resume_queued','interrupted')
                   AND (job_id IS NULL OR job_id=%s)
                 ORDER BY requested_at ASC
                 LIMIT 1
