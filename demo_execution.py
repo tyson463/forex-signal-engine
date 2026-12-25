@@ -414,19 +414,29 @@ def execute_reserved_demo_market_order(*, client_id, client_secret, access_token
                 pass
             if isinstance(value, dict) and execution_quote_evidence is not None:
                 value = {**value, "execution_quote_evidence": execution_quote_evidence}
-                if value.get("status") == "FILLED_AND_PROTECTED" and value.get("entry_price") is not None:
-                    try:
-                        value["fill_slippage"] = measure_fill_slippage(
-                            quote_evidence=execution_quote_evidence,
-                            actual_fill_price=float(value["entry_price"]),
-                        )
-                        value["execution_quote_evidence"] = {
-                            **execution_quote_evidence, "slippage_status": "MEASURED",
-                        }
-                    except (TypeError, ValueError):
+                if value.get("status") == "FILLED_AND_PROTECTED":
+                    actual_fill = value.get("deal_execution_price")
+                    if actual_fill is not None:
+                        try:
+                            value["fill_slippage"] = {
+                                **measure_fill_slippage(
+                                    quote_evidence=execution_quote_evidence,
+                                    actual_fill_price=float(actual_fill),
+                                ),
+                                "broker_deal_execution_timestamp": value.get("deal_execution_timestamp"),
+                            }
+                            value["execution_quote_evidence"] = {
+                                **execution_quote_evidence, "slippage_status": "MEASURED",
+                            }
+                        except (TypeError, ValueError):
+                            value["fill_slippage"] = {
+                                "status": "UNAVAILABLE",
+                                "reason": "broker_fill_or_reference_quote_invalid",
+                            }
+                    else:
                         value["fill_slippage"] = {
                             "status": "UNAVAILABLE",
-                            "reason": "broker_fill_or_reference_quote_invalid",
+                            "reason": "broker_execution_price_missing",
                         }
             result.set_result(value)
 
