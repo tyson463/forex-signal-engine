@@ -29,13 +29,16 @@ def test_fernet_round_trip(monkeypatch):
 
 
 
-def test_position_requires_both_positive_protection_levels():
+def test_position_requires_both_finite_positive_protection_levels():
     from app import _position_has_verified_protection
 
     assert _position_has_verified_protection({"stop_loss": 1.1, "take_profit": 1.2})
     assert not _position_has_verified_protection({"stop_loss": 1.1, "take_profit": None})
     assert not _position_has_verified_protection({"stop_loss": 0, "take_profit": 1.2})
     assert not _position_has_verified_protection({"stop_loss": "invalid", "take_profit": 1.2})
+    assert not _position_has_verified_protection({"stop_loss": float("inf"), "take_profit": 1.2})
+    assert not _position_has_verified_protection({"stop_loss": 1.1, "take_profit": float("inf")})
+    assert not _position_has_verified_protection({"stop_loss": float("nan"), "take_profit": 1.2})
     assert not _position_has_verified_protection(None)
 
 
@@ -1113,3 +1116,15 @@ def test_conditional_strategy_shadow_rejects_unfinished_research_job(monkeypatch
     assert error.value.status_code == 409
     assert len(statements) == 1
     assert "FROM research_tournament_jobs" in statements[0]
+
+
+def test_position_stop_loss_must_be_finite_and_positive():
+    from app import _position_has_verified_stop_loss
+
+    assert _position_has_verified_stop_loss({"stop_loss": 1.1})
+    assert not _position_has_verified_stop_loss({"stop_loss": None})
+    assert not _position_has_verified_stop_loss({"stop_loss": 0})
+    assert not _position_has_verified_stop_loss({"stop_loss": -1})
+    assert not _position_has_verified_stop_loss({"stop_loss": float("inf")})
+    assert not _position_has_verified_stop_loss({"stop_loss": float("nan")})
+    assert not _position_has_verified_stop_loss({"stop_loss": "bad"})
