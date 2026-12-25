@@ -440,3 +440,15 @@ This register distinguishes code present in the draft branch from evidence and p
 6. Rejection-event coverage must include pre-intent blocks and remain immutable/idempotent, not only terminal intent states.
 
 These are the remaining items; they are not silently marked complete. The safe code work can continue in the draft branch, but production operation and market-dependent evidence cannot be truthfully completed without the required authorization and fresh market conditions.
+
+
+
+## 23. Append-only order decision-event ledger (draft implementation)
+
+The order ledger now provisions `demo_order_decision_events` alongside the intent table. Every successful state transition writes a same-transaction event containing the account, intent ID, client order ID, prior state, target state, stable reason code/stage when applicable, full transition details, and event timestamp. A database trigger rejects UPDATE and DELETE operations on the event table. This preserves an audit trail even as the current intent row advances through its state machine.
+
+The event write occurs in the same caller transaction as the intent-state update, so a failed event insert also rolls back the state transition. The event table is provisioned by the existing order-ledger setup path.
+
+Scope limitation: this first increment records order-intent lifecycle transitions. It does not yet capture every decision rejected before an intent is created. Pre-intent rejection call sites still need to be routed through an idempotent event writer, and the daily report still needs to consume those event rows without double-counting terminal intent states. Do not describe the full immutable rejection-event lifecycle as complete until that wiring and report integration are tested.
+
+CI run 1979 was triggered for this code increment and is pending at the time this note was written. No production migration or deployment has occurred.
