@@ -55,6 +55,18 @@ def _delete_object_quietly(s3, bucket: str, key: str) -> None:
         pass
 
 
+def delete_archive_objects(object_keys: Iterable[str], *, client=None) -> None:
+    """Best-effort removal of uploaded objects whose database transaction failed."""
+    if client is None and not archive_configured():
+        raise RuntimeError("R2 archive is not configured.")
+    bucket = os.getenv("R2_BUCKET_NAME", "").strip()
+    if not bucket and client is None:
+        raise RuntimeError("R2_BUCKET_NAME is required.")
+    s3 = _s3_client(client)
+    for key in dict.fromkeys(str(key) for key in object_keys):
+        _delete_object_quietly(s3, bucket, key)
+
+
 def _normalise_sample(sample: dict[str, Any], index: int) -> dict[str, Any]:
     return {
         "sample_index": int(sample.get("sample_index", index)),
