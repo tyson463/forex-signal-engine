@@ -67,6 +67,21 @@ def test_upload_readback_and_load_preserve_sample_fields(monkeypatch):
     assert manifest["compressed_bytes"] > 0
 
 
+def test_retries_use_distinct_object_keys_to_protect_reconciliation(monkeypatch):
+    monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
+    client = FakeS3()
+    samples = [_sample(1, 100)]
+
+    first = upload_samples("job-retry", samples, client=client)
+    second = upload_samples("job-retry", samples, client=client)
+
+    assert first["sha256"] == second["sha256"]
+    assert first["object_key"] != second["object_key"]
+    assert ("forex-research", first["object_key"]) in client.objects
+    assert ("forex-research", second["object_key"]) in client.objects
+    assert load_samples(first, client=client) == load_samples(second, client=client)
+
+
 def test_load_rejects_corrupt_archive(monkeypatch):
     monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
     client = FakeS3()
