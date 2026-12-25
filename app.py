@@ -61,7 +61,7 @@ from daily_profit_objective import evaluate_daily_profit_objective
 from research_history import fetch_demo_research_history
 from research_pipeline import run_research_tournament
 from research_spread_costs import collect_empirical_spread_costs
-from satan_outcome_store import ensure_satan_outcome_schema
+from satan_outcome_store import ensure_satan_outcome_schema, record_satan_outcome
 from rejection_events import ensure_rejection_event_schema
 
 logger = logging.getLogger(__name__)
@@ -2314,10 +2314,14 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "orders_submitted": False,
         })
         supervised_rows = tournament.get("supervised_dataset", {}).get("rows", [])
+        satan_rows = [
+            trade for trade in tournament.get("trades", [])
+            if str(trade.get("strategy", "")).startswith("satan_")
+        ]
         # Keep only the compact persisted summary and the supervised rows needed
         # for DB insertion. Release candles, simulated trades and spread inputs
         # before serializing/persisting to keep peak RSS below the service limit.
-        del tournament, history, usable_history, spread_costs, pip_sizes, spreads_pips
+        del tournament, history, usable_history, spread_costs, pip_sizes, spreads_pips, satan_rows
         gc.collect()
         _assert_research_enabled(job_id, "before_persisting_results")
         progress("persisting_research_results")
@@ -2325,6 +2329,25 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
             if supervised_rows:
                 _persist_research_supervised_samples(conn, job_id, supervised_rows)
+            for trade in satan_rows:
+                record_satan_outcome(
+                    conn, account_id=account_id,
+                    strategy_name=trade["strategy"],
+                    strategy_version=trade["strategy_version"],
+                    symbol=trade["symbol"], timeframe=trade["timeframe"],
+                    side=trade["direction"], regime=trade["regime"],
+                    entry_timestamp=trade["entry_timestamp"],
+                    entry_price=trade["entry_price"],
+                    exit_profile=trade["exit_profile"],
+                    entry_context=trade.get("market_context") or {},
+                    spread_cost_pips=trade.get("costs_pips"),
+                    commission_cost_pips=None,
+                    slippage_cost_pips=None,
+                    financing_cost_pips=None,
+                    exit_timestamp=trade["exit_timestamp"],
+                    exit_price=trade["exit_price"],
+                    gross_pips=trade["gross_pips"],
+                )
             conn.execute("""
                 UPDATE research_tournament_jobs
                 SET status='completed', result_json=%s::jsonb, error_code=NULL,
