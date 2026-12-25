@@ -60,7 +60,7 @@ PR #176's historical-spread outlier filter has been merged and deployed, but the
 
 ### Source/runtime contract mismatch to verify
 
-The current GitHub `app.py` source's `/research/tournament` endpoint declares `pages` in the range 1–8, while the persisted active job has `pages=12`. The endpoint reuses an existing active/paused job, so this may be harmless for resuming that exact job, but it is a source/runtime contract mismatch that must be reconciled before changing page limits or creating new jobs. Verify the deployed image's source revision against GitHub main.
+The current GitHub main `app.py` source's `/research/tournament` endpoint declared `pages` in the range 1–8, while the scheduled GitHub Actions workflow requests `pages=12` and the persisted active job stores `pages=12`. This would cause the scheduled POST to fail validation before it could resume the paused job. PR #177 now raises the endpoint's validated maximum/default to 12 and adds an OpenAPI contract test. This fix is not deployed until the PR is reviewed, merged, and the service is deployed.
 
 ## 3. Daily strategy performance and rejection reporting gap
 
