@@ -215,10 +215,10 @@ def test_chronological_replay_compares_switching_with_no_switch_and_fixed_baseli
     result = replay_conditional_strategy_switching(events, config=CONFIG)
     assert result["initial_assignments"] == 1
     assert result["switch_count"] == 1
-    assert result["no_switch_baseline"]["net_r"] == 0.3
-    assert result["switching_policy"]["net_r"] == 0.5
-    assert result["paired_opportunity_comparison"]["count"] == 3
-    assert result["paired_opportunity_comparison"]["mean_switch_minus_no_switch_r"] == pytest.approx(0.066667)
+    assert result["no_switch_baseline"]["net_r"] == 0.4
+    assert result["switching_policy"]["net_r"] == 0.8
+    assert result["paired_opportunity_comparison"]["count"] == 4
+    assert result["paired_opportunity_comparison"]["mean_switch_minus_no_switch_r"] == pytest.approx(0.1)
     assert {row["strategy"] for row in result["fixed_strategy_baselines"]} == {
         "specialist-a", "specialist-b",
     }
@@ -236,14 +236,15 @@ def test_replay_marks_worse_switches_and_never_treats_missing_outcomes_as_zero()
         replay_event(3, NOW + 120, [a_incumbent, b], a_result=0.2, b_result=-0.1),
         replay_event(4, NOW + 181, [a_incumbent, b], a_result=0.2, b_result=-0.1),
     ]
-    events[3]["outcomes"] = [
+    events.append(replay_event(5, NOW + 240, [b], a_result=0.2, b_result=-0.1))
+    events[4]["outcomes"] = [
         {"strategy": "specialist-a", "strategy_version": "v1", "net_r": 0.2},
     ]
     result = replay_conditional_strategy_switching(events, config=CONFIG)
     assert result["switch_count"] == 1
-    assert result["false_switch_count"] == 0
-    assert result["switching_policy"]["opportunities_with_observed_outcome"] == 2
-    assert result["paired_opportunity_comparison"]["count"] == 1
+    assert result["false_switch_count"] == 1
+    assert result["switching_policy"]["opportunities_with_observed_outcome"] == 3
+    assert result["paired_opportunity_comparison"]["count"] == 3
 
 
 def test_replay_rejects_duplicate_or_non_chronological_opportunities():
