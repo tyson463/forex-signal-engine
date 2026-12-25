@@ -78,8 +78,10 @@ def test_persists_absent_commission_as_null_not_zero(monkeypatch):
     assert conn.rows[0][13] is None
 
 
-def test_rejects_duplicate_or_missing_broker_deal_ids():
+def test_rejects_duplicate_or_missing_broker_deal_ids(monkeypatch):
     import pytest
+    from google.protobuf import json_format
+    monkeypatch.setattr(json_format, "MessageToDict", lambda deal, preserving_proto_field_name: {"dealId": getattr(deal, "dealId", None)})
     with pytest.raises(ValueError, match="unique"):
         persist_broker_deals(object(), account_id=1, deals=[
             ProtoLike(dealId=2), ProtoLike(dealId=2),
