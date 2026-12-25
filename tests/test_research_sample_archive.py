@@ -181,3 +181,33 @@ def test_archive_opt_in_requires_complete_credentials(monkeypatch):
     monkeypatch.delenv("R2_BUCKET_NAME", raising=False)
     with pytest.raises(RuntimeError, match="configuration is incomplete"):
         archive_writes_enabled()
+
+
+
+def test_chunk_upload_failure_cleans_unreferenced_objects(monkeypatch):
+    monkeypatch.setenv("R2_BUCKET_NAME", "forex-research")
+
+    class FailingSecondReadback(FakeS3):
+        def __init__(self):
+            super().__init__()
+            self.puts = 0
+            self.deleted = []
+        def put_object(self, **kwargs):
+            self.puts += 1
+            super().put_object(**kwargs)
+        def get_object(self, **kwargs):
+            if self.puts == 2:
+                raise RuntimeError("simulated read-back outage")
+            return super().get_object(**kwargs)
+        def delete_object(self, *, Bucket, Key):
+            self.deleted.append(Key)
+            self.objects.pop((Bucket, Key), None)
+
+    client = FailingSecondReadback()
+    with pytest.raises(RuntimeError, match="simulated read-back outage"):
+        upload_sample_chunks(
+            "job-cleanup", [_sample(i, i) for i in range(1, 5)],
+            client=client, chunk_size=2,
+        )
+    assert client.objects == {}
+    assert len(client.deleted) == 2
