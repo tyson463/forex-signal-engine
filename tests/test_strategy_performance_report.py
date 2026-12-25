@@ -208,3 +208,60 @@ def test_database_reader_scopes_to_verified_account_and_nairobi_range():
     assert params[0] == 123
     assert params[1].hour == 21
     assert params[2].hour == 21
+
+
+def test_daily_report_measures_directional_agreement_without_changing_trade_counts():
+    rows = [
+        (
+            "CLOSED", utc(3), utc(5),
+            {
+                "strategy_version": "impulse-v1", "symbol": "GBPUSD", "side": "SELL",
+                "direction_assessment": {
+                    "preferred_side": "BUY", "score": 73.96,
+                    "market_regime": "RANGE", "research_only": True,
+                },
+                "realized_pnl_status": "COMPLETE",
+                "broker_reconciliation_complete": True,
+                "broker_close_deal_confirmed": True,
+                "realized_pnl_account_currency": -2.17,
+                "realized_gross_profit_account_currency": -2.17,
+                "realized_commission_account_currency": 0.0,
+                "realized_swap_account_currency": 0.0,
+                "realized_pnl_conversion_fee_account_currency": 0.0,
+                "realized_pnl_recorded_at": "2026-12-24T05:00:00+00:00",
+            },
+        ),
+        (
+            "CLOSED", utc(3), utc(6),
+            {
+                "strategy_version": "impulse-v1", "symbol": "GBPUSD", "side": "SELL",
+                "direction_assessment": {
+                    "preferred_side": "SELL", "score": -90.0,
+                    "market_regime": "RANGE", "research_only": True,
+                },
+                "realized_pnl_status": "COMPLETE",
+                "broker_reconciliation_complete": True,
+                "broker_close_deal_confirmed": True,
+                "realized_pnl_account_currency": 1.0,
+                "realized_gross_profit_account_currency": 1.0,
+                "realized_commission_account_currency": 0.0,
+                "realized_swap_account_currency": 0.0,
+                "realized_pnl_conversion_fee_account_currency": 0.0,
+                "realized_pnl_recorded_at": "2026-12-24T06:00:00+00:00",
+            },
+        ),
+    ]
+    report = build_daily_strategy_performance(
+        rows, start_date=date(2026, 12, 24), end_date=date(2026, 12, 24),
+    )
+    item = report["days"][0]["strategies"][0]
+    assert item["executed_trades"] == 2
+    assert item["closed_trades"] == 2
+    assert item["wins"] == 1
+    assert item["losses"] == 1
+    assert item["directional_assessment_samples"] == 2
+    assert item["directional_agreements"] == 1
+    assert item["directional_disagreements"] == 1
+    assert item["directional_assessment_unavailable"] == 0
+    assert report["totals"]["directional_disagreements"] == 1
+    assert "does not prove" in report["definitions"]["directional_comparison"]
