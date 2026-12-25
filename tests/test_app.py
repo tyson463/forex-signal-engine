@@ -271,7 +271,10 @@ def test_research_queue_claim_is_guarded_by_runtime_switch(monkeypatch):
     assert app_module._claim_next_research_job() is None
     assert "research_runtime_control" in captured[0]
     assert "control.enabled=TRUE" in captured[0]
-
+    assert "m1_scan_requests" in captured[0]
+    assert "status IN ('queued','running')" in captured[0]
+    assert "market_data_scan_leases" in captured[0]
+    assert "lease_until > NOW()" in captured[0]
 
 
 def test_completed_research_job_exposes_persisted_safety_flags(monkeypatch):
@@ -576,6 +579,8 @@ def test_research_initial_and_checkpoint_lease_acquisition_both_yield_to_m1():
 
     source = inspect.getsource(app_module._run_research_tournament_job)
     assert source.count("yield_to_m1=True") == 2
+    assert source.count('ResearchPaused("research_yield_to_m1")') == 2
+    assert "wait_seconds=0" in source
 
 
 def test_m1_lease_can_take_priority_over_a_starting_research_job(monkeypatch):
@@ -635,3 +640,30 @@ def test_research_market_data_lease_can_start_when_m1_queue_is_empty(monkeypatch
     assert "NOT EXISTS" in query
     assert "m1_scan_requests" in query
     assert "status IN ('queued','running')" in query
+
+
+def test_research_queue_claim_does_not_spin_while_m1_has_priority(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    captured = []
+    class Result:
+        def fetchone(self):
+            return None
+
+    class Connection:
+        def execute(self, query, params=None):
+            captured.append(query)
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    assert app_module._claim_next_research_job() is None
+    query = captured[0]
+    assert "m1_scan_requests" in query
+    assert "status IN ('queued','running')" in query
+    assert "market_data_scan_leases" in query
+    assert "lease_until > NOW()" in query
