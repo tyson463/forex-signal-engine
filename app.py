@@ -61,6 +61,8 @@ from daily_profit_objective import evaluate_daily_profit_objective
 from research_history import fetch_demo_research_history
 from research_pipeline import run_research_tournament
 from research_spread_costs import collect_empirical_spread_costs
+from satan_outcome_store import ensure_satan_outcome_schema
+from rejection_events import ensure_rejection_event_schema
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -84,6 +86,8 @@ def initialize_database_schema() -> None:
         ensure_order_ledger(conn)
         ensure_strategy_observation_schema(conn)
         ensure_strategy_lifecycle_schema(conn)
+        ensure_satan_outcome_schema(conn)
+        ensure_rejection_event_schema(conn)
     _start_research_queue_worker()
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
 
