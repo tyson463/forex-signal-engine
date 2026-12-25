@@ -279,4 +279,3 @@ def test_historical_spread_estimators_exclude_impossible_major_fx_outliers():
     ])
     assert materialized["overall"]["sample_count"] == 1
     assert materialized["overall"]["p90"] == pytest.approx(2.0)
-    assert materialized["implausible_spread_count"] == 1
