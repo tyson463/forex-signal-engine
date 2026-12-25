@@ -50,7 +50,7 @@ These are partial checkpoints. They do not constitute a completed M15 report or 
 
 The current source defines `RESEARCH_RUN_BUDGET_SECONDS = 60 * 60`. At a safe checkpoint the worker raises `research_run_budget_reached` after one hour and persists the job as `paused`. The `/research/tournament` endpoint is designed to requeue and reuse an existing paused job, preserving the checkpoint. The durable research runtime switch is currently enabled.
 
-The job is resumable, but it must be explicitly re-queued by the research endpoint or the scheduled caller. A paused row is not claimed by the queue worker until it is re-queued. Confirm that the 10-session scheduler reliably performs this requeue and counts sessions correctly; do not count a one-hour pause as a completed research session.
+The job was re-queued from its existing durable checkpoints during this work. Latest DB check shows `starting`, attempt 1, fresh heartbeat, and no market-data lease yet because M1 request 1016 still owns the shared lease (with another M1 request queued). This is expected priority behaviour: the research worker waits rather than pre-empting M1. Confirm the job transitions to `running` only after M1 releases the lease; do not count a one-hour pause as a completed research session.
 
 ### Spread checkpoints are not usable yet
 
