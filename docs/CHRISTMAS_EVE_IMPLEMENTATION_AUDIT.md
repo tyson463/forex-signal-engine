@@ -39,6 +39,14 @@ Required implementation stages:
 
 Until these stages are implemented, tested and explicitly approved for DEMO rollout, the existing execution path remains unchanged. The orchestrator must never override risk gates, force a trade, reduce trade flow by arbitrary filtering, or route research-only/unverified/negative cells.
 
+### 1C. Shadow controller implementation started on PR #177
+
+A first pure-Python controller now exists in `conditional_strategy_orchestrator.py`, with focused tests in `tests/test_conditional_strategy_orchestrator.py`. It evaluates only exact symbol × BUY/SELL × regime × session × exit-profile cells and rejects candidates that are not independently validated, are tied to a different validation-data hash, have stale/future evidence, inadequate sample size, non-positive adjusted lower bound/expectancy, profit factor at or below 1, or excessive drawdown.
+
+The controller requires an explicitly walk-forward-verified calibration configuration. It implements challenger margin, repeated confirmation, minimum incumbent dwell, uncertain-regime/data-quality refusal, and a strict shadow-only result contract (`execution_enabled=false`, `orders_submitted=false`, `live_trading_enabled=false`). It has no broker or order dependencies.
+
+**This is a first isolated decision component, not a completed runtime feature.** It is not yet wired to the specialist-validation pipeline, does not persist assignment/switch state, has no production-calibrated thresholds or current validation-data hash, and is not called by the M1 execution path. The adapter, durable audit event store, chronological replay against fixed/no-switch baselines, and explicit DEMO approval remain mandatory before any execution integration. No strategy routing or trade-flow change has been made.
+
 ## 2. Active M15 research run
 
 Job `7bd78cfdb238479cb4f44a99b9aab733` originally paused at its one-hour work-slice boundary, then was re-queued from its durable checkpoints. Latest check: **running**, progress `history_page:AUDUSD:11`, requested pages 12, attempts 1, interruptions 0, fresh heartbeat. It has yielded the shared lease to active M1 work and waits for M1 to finish before continuing. Durable candle checkpoints are present for all seven major pairs.
