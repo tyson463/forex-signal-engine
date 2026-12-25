@@ -163,7 +163,9 @@ def test_research_queue_recovers_deploy_interrupted_jobs_separately_from_attempt
     superseded_sql, _ = connection.calls[2]
     retry_sql, _ = connection.calls[3]
     assert "work_seconds = work_seconds +" in session_recovery_sql
-    assert "status='running'" in session_recovery_sql
+    assert "COALESCE(job.heartbeat_at, session.work_started_at)" in session_recovery_sql
+    assert "work_started_at=NULL" in session_recovery_sql
+    assert "status IN ('running','starting','resume_queued')" in session_recovery_sql
     assert "status IN ('starting','running')" in first_sql
     assert "interruptions < 3" in first_sql
     assert "attempts < 3" not in first_sql
@@ -241,12 +243,15 @@ def test_research_session_timer_starts_and_pauses_only_around_lease_ownership(mo
     assert "status IN ('starting','resume_queued','interrupted')" in start_sql
     assert start_params == ("job-lease-1",)
 
+    assert "UPDATE research_tournament_jobs SET heartbeat_at=NOW()" in connection.calls[1][0]
+
     app._pause_research_session_work("job-lease-1")
-    pause_sql, pause_params = connection.calls[1]
+    pause_sql, pause_params = connection.calls[2]
     assert "work_seconds = work_seconds + CASE" in pause_sql
     assert "work_started_at=NULL" in pause_sql
     assert "status='resume_queued'" in pause_sql
     assert pause_params == ("job-lease-1",)
+    assert "UPDATE research_tournament_jobs SET heartbeat_at=NOW()" in connection.calls[3][0]
 
 
 def test_research_session_assignment_does_not_start_work_clock():
