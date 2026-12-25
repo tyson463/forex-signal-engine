@@ -255,3 +255,31 @@ def test_replay_rejects_duplicate_or_non_chronological_opportunities():
     events = [replay_event(1, NOW + 2, [a]), replay_event(2, NOW + 1, [a])]
     with pytest.raises(ValueError):
         replay_conditional_strategy_switching(events, config=CONFIG)
+
+
+def test_replay_keeps_regime_assignments_and_pending_switches_separate():
+    trend = candidate("specialist-a", 0.12, 0.25)
+    range_candidate = candidate("specialist-b", 0.12, 0.25)
+    range_candidate["regime"] = "RANGE"
+    events = []
+    for index, timestamp, context, selected in (
+        (1, NOW, CONTEXT, trend),
+        (2, NOW + 1, {**CONTEXT, "regime": "RANGE"}, range_candidate),
+        (3, NOW + 2, CONTEXT, trend),
+    ):
+        outcomes = [
+            {"strategy": "specialist-a", "strategy_version": "v1",
+             "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+             "session": "LONDON", "exit_profile": "fixed_1_5r", "net_r": 0.2},
+            {"strategy": "specialist-b", "strategy_version": "v1",
+             "symbol": "EURUSD", "direction": "BUY", "regime": "RANGE",
+             "session": "LONDON", "exit_profile": "fixed_1_5r", "net_r": 0.3},
+        ]
+        events.append({
+            "opportunity_id": f"regime-{index}", "timestamp": timestamp,
+            "context": context, "candidates": [selected], "outcomes": outcomes,
+        })
+
+    result = replay_conditional_strategy_switching(events, config=CONFIG)
+    assert result["initial_assignments"] == 2
+    assert result["switch_count"] == 0
