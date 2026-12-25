@@ -1,0 +1,141 @@
+# Christmas Eve programme — implementation and live-state audit
+
+**Audit date:** 2026-12-25 UTC  
+**Repository:** `tyson463/forex-signal-engine`  
+**Audit scope:** read-only inspection of GitHub main, active Neon project schema/data, and Render service logs. No production database writes, trading changes, or strategy promotions were made.
+
+## 1. Existing work to build on
+
+### Pair/context specialist discovery is already merged
+
+PR [#148](https://github.com/tyson463/forex-signal-engine/pull/148) was merged on 2026-12-23. Its design covers:
+- strategy family and preserved version × symbol × direction × regime × UTC session × exit profile;
+- independent original/experimental versions;
+- 1R, 1.5R, 2R exits on identical entry signals;
+- overlapping-market-event independence clusters;
+- Bonferroni-adjusted confidence bounds;
+- purged, untouched final 30% holdout after fitting on the first 70%;
+- cell-specific failure/exclusion, not global strategy deletion;
+- explicit WAIT when evidence is insufficient;
+- no broker integration, execution routing, lifecycle promotion, or live changes.
+
+Do not rebuild this feature. Audit its implementation and connect it to the new reporting layer.
+
+## 2. Active M15 research run
+
+Job `7bd78cfdb238479cb4f44a99b9aab733` is **paused, not completed or failed**:
+- status: `paused`;
+- error: `research_run_budget_reached`;
+- progress stage: `budget_paused`;
+- requested pages: 12;
+- attempts: 0; interruptions: 0;
+- last updated: 2026-12-25 00:37:14 UTC;
+- durable candle checkpoints are present for all seven major pairs.
+
+Saved candle counts:
+| Pair | Candles saved |
+|---|---:|
+| AUDUSD | 4,999 |
+| EURUSD | 4,499 |
+| GBPUSD | 4,999 |
+| NZDUSD | 4,999 |
+| USDCAD | 4,999 |
+| USDCHF | 4,499 |
+| USDJPY | 4,499 |
+| **Total** | **33,493** |
+
+These are partial checkpoints. They do not constitute a completed M15 report or promotion evidence.
+
+### Why it paused
+
+The current source defines `RESEARCH_RUN_BUDGET_SECONDS = 60 * 60`. At a safe checkpoint the worker raises `research_run_budget_reached` after one hour and persists the job as `paused`. The `/research/tournament` endpoint is designed to requeue and reuse an existing paused job, preserving the checkpoint. The durable research runtime switch is currently enabled.
+
+The job is resumable, but it must be explicitly re-queued by the research endpoint or the scheduled caller. A paused row is not claimed by the queue worker until it is re-queued. Confirm that the 10-session scheduler reliably performs this requeue and counts sessions correctly; do not count a one-hour pause as a completed research session.
+
+### Spread checkpoints are not usable yet
+
+Only AUDUSD and EURUSD have saved spread checkpoints, both marked incomplete. The saved AUDUSD checkpoint contains many bid/ask values around `0.00001` while the M15 candle prices are around `0.69`. These are plainly implausible for AUDUSD and must not enter a spread estimate or strategy evaluation.
+
+PR #176's historical-spread outlier filter has been merged and deployed, but the existing checkpoint must be reloaded through the deployed filtering logic and its resulting valid paired-quote counts inspected. Do not mark the run complete merely because candle checkpoints exist. Retain the 500-valid-paired-quote minimum and all quote-quality exclusions.
+
+### Source/runtime contract mismatch to verify
+
+The current GitHub `app.py` source's `/research/tournament` endpoint declares `pages` in the range 1–8, while the persisted active job has `pages=12`. The endpoint reuses an existing active/paused job, so this may be harmless for resuming that exact job, but it is a source/runtime contract mismatch that must be reconciled before changing page limits or creating new jobs. Verify the deployed image's source revision against GitHub main.
+
+## 3. Daily strategy performance and rejection reporting gap
+
+The active database contains:
+- `strategy_observations`: 47 resolved research observations, across 3 strategy names and 4 symbols. These are research outcomes, not executed broker trades.
+- `directional_outcome_observations`: 14,234 resolved directional observations across 3 strategy versions. These are forward outcome observations, not broker fills.
+- `demo_order_intents`: 78 persisted intents: 54 CLOSED, 20 ABORTED, 4 REJECTED.
+
+Across the 54 currently recorded CLOSED intents:
+- 54 have a realized-PnL field;
+- 11 have positive realized P&L;
+- 41 have negative realized P&L;
+- 2 are zero-P&L;
+- recorded net realized P&L sums to -68.15 in account currency across this retained ledger sample.
+
+This is a historical ledger-wide sample, not a current-day performance figure or a validated estimate of future results.
+
+The order-intent JSON contains some strategy version, pair, side, P&L, and rejection/abort details. It is not yet a normalized, complete strategy-performance ledger:
+- 20 ABORTED intents include 10 with no `reason` value;
+- 3 ABORTED intents record the error `cannot access local variable 'from_ms' where it is not associated with a value`;
+- other abort reasons include stale executable quotes, conversion quote timeout, and price repricing limits;
+- the 4 REJECTED intents need a reason-completeness audit;
+- research outcome observations must never be counted as executed trades.
+
+Implementation requirement: add explicit lifecycle/rejection events and a daily aggregate/report keyed by strategy version × pair × BUY/SELL × regime where attribution exists. Each rejected/aborted event must include a stage, stable reason code, human-readable reason, measured value/threshold where available, and whether an order was ever submitted. The daily report must count only broker-confirmed fills as executed trades and only broker-reconciled closed positions as realized wins/losses. Missing attribution must be reported as unknown, never guessed.
+
+## 4. Stop-loss / take-profit protection incident evidence
+
+The order ledger contains 14 records with `protection_failure_reason=missing_or_invalid_stop_loss_or_take_profit`. These records must be investigated individually against broker-confirmed order/position/deal history. They must not be treated as ordinary strategy losses or silently hidden in the aggregate. The current ledger marks them as closed, but the audit should verify the risk-exit confirmation and complete realized-PnL reconciliation for each one.
+
+No execution gate or protection rule was weakened during this audit.
+
+## 5. Profit-exit schema mismatch
+
+The active `profit_exit_intents` table currently has:
+- `account_id`;
+- `position_id`;
+- `keep_position_id`;
+- `state`;
+- `created_at`;
+- `result`.
+
+It does **not** have `target_volume`. Any code path or migration expecting that column must be reconciled with the actual schema. Prepare an additive, idempotent migration and tests on an isolated Neon branch first. Do not apply a production schema mutation as part of this audit.
+
+## 6. M1 and deployment health observed
+
+Render reports the latest image deployment as live. Logs after that deployment show:
+- application startup completed;
+- cTrader DEMO application authentication accepted;
+- one classified account returned with permission scope 1;
+- repeated M1 shadow-scan requests accepted;
+- autonomous tick endpoint returned HTTP 200.
+
+This confirms service startup and DEMO connectivity/scan dispatch, not that every scan produced a signal or that a trade was profitable. Preserve M1 priority while research resumes.
+
+## 7. Required implementation order
+
+1. Verify deployed image revision and reconcile the research endpoint's page contract.
+2. Requeue/resume the existing M15 job from its durable candle and spread checkpoints; verify the deployed spread filter actually cleans the old tick arrays before use.
+3. Complete the M15 history and spread collection; produce per-pair quote quality and coverage reports. Keep the run ineligible where quote evidence is insufficient.
+4. Fix and test the `from_ms` unbound-local error on the exact abort path; add regression coverage so a data-window construction failure is explicit and cannot masquerade as a market rejection.
+5. Investigate all 14 protection-failure records against broker evidence and test the profit manager's protection/reconciliation path.
+6. Design and implement normalized rejection-event and executed-trade attribution, plus daily strategy P&L/rejection reporting.
+7. Reconcile the `profit_exit_intents.target_volume` schema/code contract through an isolated migration and tests.
+8. Connect the existing specialist-discovery output to daily and cell-level reporting; validate BUY/SELL, regime, session and exit candidates on independent holdouts with realistic costs.
+9. Run full regression tests and prepare a single complete assessment/release package.
+
+## 8. Release gates
+
+- No live trading; `live_trading_enabled=false`.
+- No strategy deletion; all originals and non-promoted candidates remain in the lab.
+- At most two evidence-qualified candidates can be promoted, and only on positive validated pair/cells.
+- No promotions or production strategy activation from this documentation/audit branch.
+- No reduction in trade count or volume as a shortcut to improve reported performance.
+- No weakening of broker/risk/protection controls.
+- No production DB migration without a reviewed migration tested on an isolated branch and explicit approval.
+- No research run marked complete until candle coverage, quote integrity, simulation, and validation artifacts are all present.
+
