@@ -114,6 +114,13 @@ def main() -> int:
             jobs = conn.execute(query).fetchall()
 
         for (job_id,) in jobs:
+            # Rebuild only incomplete jobs from offset zero. The transaction keeps
+            # the previous manifest intact if any upload or verification fails.
+            if args.apply:
+                conn.execute(
+                    "DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s",
+                    (job_id,),
+                )
             total_rows = conn.execute(
                 "SELECT COUNT(*) FROM research_supervised_samples WHERE job_id=%s", (job_id,)
             ).fetchone()[0]
