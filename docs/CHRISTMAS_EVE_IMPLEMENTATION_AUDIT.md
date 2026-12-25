@@ -103,7 +103,7 @@ The active `profit_exit_intents` table currently has:
 - `created_at`;
 - `result`.
 
-It does **not** have `target_volume`. Any code path or migration expecting that column must be reconciled with the actual schema. Prepare an additive, idempotent migration and tests on an isolated Neon branch first. Do not apply a production schema mutation as part of this audit.
+It does **not** have `target_volume`. However, current GitHub main code obtains the fresh broker position's `volume_protocol_units` and passes it directly as the `target_volume` argument to the broker close function; the SQL intent table currently stores position/keeper/state/result only and no current SQL statement reads or writes a `target_volume` column. Therefore, the missing column is not yet a proven runtime defect. Decide whether a durable target-volume snapshot is required for audit/reconciliation; only then prepare an additive, idempotent migration and tests on an isolated Neon branch. Do not apply a production schema mutation as part of this audit.
 
 ## 6. M1 and deployment health observed
 
