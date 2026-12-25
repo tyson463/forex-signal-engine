@@ -276,7 +276,7 @@ def test_research_worker_starts_timer_after_initial_and_resumed_lease_and_pauses
     yield_release = source.index("_release_market_data_lease(market_data_lease_owner)", yield_check)
     assert yield_check < yield_pause < yield_release
 
-    resumed_acquire = source.index("if not _acquire_market_data_lease(", initial_log + 1)
+    resumed_acquire = source.index("if not _acquire_market_data_lease(", yield_check)
     resumed_timer = source.index("_start_research_session_work(job_id)", resumed_acquire)
     assert resumed_acquire < resumed_timer
     assert "session.status IN ('running','starting','resume_queued')" in source
