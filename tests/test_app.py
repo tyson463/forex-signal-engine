@@ -83,6 +83,10 @@ def test_existing_profit_exit_intent_does_not_return_before_entry_scan():
     source = inspect.getsource(app_module.ctrader_autonomous_demo_tick)
     assert '"action": "HOLD_ALREADY_ATTEMPTED"' in source
     assert "continuing entry scan without retry" in source
+    assert 'decision.get("exit_trigger") == "MISSING_BROKER_STOP_LOSS"' in source
+    assert '"status": "PROTECTION_INTERVENTION_REQUIRED"' in source
+    assert '"new_entries_allowed": False' in source
+    assert '"retry_allowed": False' in source
     assert '"status": "PROFIT_EXIT_ALREADY_ATTEMPTED"' not in source
 
 
