@@ -71,7 +71,7 @@ def test_daily_report_separates_executions_from_reconciled_realized_results():
     assert alpha["swap_total"] == 0.0
     assert alpha["conversion_fee_total"] == 0.0
     assert alpha["gross_pnl_unavailable"] == 0
-    assert alpha["cost_components_missing"] == 0
+    assert alpha["missing_cost_component_values"] == 0
     assert alpha["net_realized_pnl"] == 2.5
     assert alpha["win_rate"] == 0.5
 
