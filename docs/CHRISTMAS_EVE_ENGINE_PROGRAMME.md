@@ -292,3 +292,7 @@ This remains DEMO-only. No production deployment, database migration, strategy p
 ### Exact broker protection validation
 
 Stop-loss and take-profit prices must be broker-confirmed, finite numeric values strictly greater than zero. Null, zero, negative, malformed, NaN and infinity are invalid. Apply the same rule to the position retained after a protective close and repeat the check on a fresh broker snapshot immediately before submitting a close. A position with missing or invalid stop-loss is not considered protected merely because another field is populated.
+
+### Directional disagreement accounting
+
+Daily strategy performance must include the executed BUY/SELL side alongside the independent directional assessment's preferred side. Count agreement, disagreement and unavailable/neutral assessment separately, and report an agreement rate by strategy version, pair, executed side and regime. Keep this as diagnostic evidence only: a disagreement does not prove the alternate side would have won, and a raw score or research-only preference must not reverse or veto live execution. Validate any future direction-selection change on paired same-opportunity outcomes, by pair and regime, with costs and independent holdout evidence. Preserve the full opportunity/strategy research universe and do not reduce overall trade frequency as a shortcut.
