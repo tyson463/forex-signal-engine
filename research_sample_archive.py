@@ -52,6 +52,11 @@ def _encode_rows(job_id: str, samples: list[dict[str, Any]], *, chunk_index: int
                  start_offset: int = 0) -> dict[str, Any]:
     if not isinstance(job_id, str) or not job_id.strip():
         raise ValueError("job_id is required.")
+    samples = sorted(samples, key=lambda row: (
+        int(row.get("entry_timestamp", 0)), str(row.get("symbol", "")),
+        str(row.get("direction", "")), str(row.get("strategy", "")),
+        int(row.get("sample_index", 0)),
+    ))
     records = [_normalise_sample(sample, start_offset + i) for i, sample in enumerate(samples)]
     raw = b"".join((json.dumps(row, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n").encode()
                    for row in records)
