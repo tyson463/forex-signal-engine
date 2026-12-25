@@ -232,3 +232,8 @@ M1 request 1061 completed at 01:41:14. Request 1069 remained running from 01:41:
 ## 14. M1 priority hardening added to PR #177 — pending CI
 
 The queue-aware lease fix has been strengthened beyond the initial acquisition predicate. The research queue claimant now also refuses to claim a queued research job while any M1 request is queued/running or while any unexpired shared market-data lease exists. At both the initial research lease acquisition and checkpoint reacquisition, a failed immediate M1-priority lease attempt now raises the cooperative ResearchPaused path and returns the job to the durable queue instead of waiting up to 20 minutes and then marking it failed. The queue claimant waits for M1 requests and the active lease to clear, preventing repeated research claim/requeue spin. Tests were added for the claim predicate and both initial/checkpoint yield paths. This is in the draft branch only; CI run 1861 is pending at the time of this note. No production deployment or active job mutation was made.
+
+
+### 14A. M1 priority hardening CI result
+
+GitHub Actions run 1861 for commit 2bcfb1c completed successfully: full pytest suite, container build, and container health-startup smoke test all passed. This includes tests that the research queue claimant defers to queued/running M1 requests and active market-data leases, and that both initial and checkpoint research lease acquisition use the cooperative yield/requeue path. The subsequent documentation-only commits do not change the tested code. This remains a draft-only fix and has not been deployed.
