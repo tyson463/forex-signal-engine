@@ -294,3 +294,10 @@ The research pipeline now partitions each contiguous segment chronologically int
 Replay opportunities are grouped by exact symbol × direction × regime × session × exit-profile cell and entry timestamp. Candidate outcomes are paired only when they exist for that same opportunity; missing outcomes are not imputed as zero. Replay compares switching against the first-assignment no-switch baseline and fixed-specialist baselines. Assignment and dwell state are now regime-scoped, so a regime transition cannot inherit a pending challenger or incumbent from a different regime.
 
 The replay is still research-only and uses the current spread-only proxy; commission, slippage and swap are excluded. It is diagnostic evidence, not production proof. The latest code changes are awaiting a fresh CI run; no production deployment or database migration has been made.
+
+
+### 15.1 Three-way evidence gate on shadow API
+
+The protected shadow decision endpoint now also requires nonzero training, specialist-validation and independent switching-holdout counts from the completed job's persisted `specialist_partition_counts`. It sets the walk-forward-verified flag itself only after this server-side check; the caller cannot assert that property. Legacy completed jobs without the three-way partition evidence are rejected. The evidence hash binds the job ID, code revision, timeframe, history coverage, historical spread-cost report, specialist-validation report, partition counts and cost-model metadata.
+
+CI run 1921 passed 833 tests and container/startup checks for the three-way partition/replay implementation. Run 1924 is checking the additional API partition gate and candidate filtering changes.
