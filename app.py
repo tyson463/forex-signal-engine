@@ -982,8 +982,10 @@ def _run_periodic_demo_order_reconciliation(account_id, *, interval_minutes=10):
                                     # volume evidence before the ledger can become CLOSED.
                                     target = "UNKNOWN"
                                     logger.warning(
-                                        "DEMO reconciliation found unprotected filled position; close_status=%s position_id=%s",
-                                        close_result.get("status"), position_id,
+                                        "DEMO reconciliation found unprotected filled position; close_status=%s stage=%s broker_error=%s transport_error=%s position_id=%s",
+                                        close_result.get("status"), close_result.get("stage"),
+                                        close_result.get("broker_error"),
+                                        close_result.get("transport_error_type"), position_id,
                                     )
                                 except Exception as close_exc:
                                     # The one-shot marker was persisted before the call;
