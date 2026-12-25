@@ -783,6 +783,9 @@ def test_research_session_recovery_and_resume_preserve_actual_work(monkeypatch):
     assert "status=CASE WHEN job.status='queued' THEN 'interrupted' ELSE 'failed' END" in recovery
     assert "'registered','accepted','resume_queued','interrupted'" in attach
     assert "work_started_at=NOW()" in attach
+    assert "progress_started_json=COALESCE" in attach
+    assert "history_candles" in attach
+    assert "bid_ticks" in attach and "ask_ticks" in attach
 
 
 def test_scheduled_session_registration_is_idempotent_and_not_work(monkeypatch):
