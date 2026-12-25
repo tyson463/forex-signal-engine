@@ -28,6 +28,9 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
+      - name: Validate Cloudflare keepalive Worker syntax
+        run: node --check cloudflare/render-keepalive/worker.js
+
       - name: Build container for startup smoke test
         run: docker build --pull -t forex-signal-engine:startup-check .
 
