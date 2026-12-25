@@ -64,6 +64,8 @@ from research_spread_costs import collect_empirical_spread_costs
 from satan_outcome_store import ensure_satan_outcome_schema, record_satan_outcome
 from rejection_events import (ensure_rejection_event_schema, record_rejection_event,
                               daily_rejection_event_summary, rejection_event_summary)
+from broker_deal_audit_store import (ensure_broker_deal_audit_schema, persist_broker_deals,
+                                     broker_deal_evidence_summary)
 from cost_complete_validation import m15_data_freshness
 
 logger = logging.getLogger(__name__)
@@ -90,6 +92,7 @@ def initialize_database_schema() -> None:
         ensure_strategy_lifecycle_schema(conn)
         ensure_satan_outcome_schema(conn)
         ensure_rejection_event_schema(conn)
+        ensure_broker_deal_audit_schema(conn)
     _start_research_queue_worker()
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
 
@@ -2932,10 +2935,19 @@ def ctrader_demo_deal_history(
         )
         from google.protobuf.json_format import MessageToDict
         deals_response = history["deals"]
+        broker_deals = list(deals_response.deal)
         deals = [
             MessageToDict(deal, preserving_proto_field_name=True)
-            for deal in deals_response.deal
+            for deal in broker_deals
         ]
+        with _connect() as conn:
+            import_result = persist_broker_deals(
+                conn, account_id=account_id, deals=broker_deals,
+            )
+            cost_evidence = broker_deal_evidence_summary(
+                conn, account_id=account_id,
+                from_timestamp=from_timestamp, to_timestamp=to_timestamp,
+            )
         return {
             "mode": "DEMO",
             "account_id": account_id,
@@ -2944,6 +2956,8 @@ def ctrader_demo_deal_history(
             "history_complete": not bool(getattr(deals_response, "hasMore", False)),
             "has_more": bool(getattr(deals_response, "hasMore", False)),
             "deal_count": len(deals),
+            "persistence": import_result,
+            "broker_cost_evidence": cost_evidence,
             "deals": deals,
         }
     except HTTPException:
