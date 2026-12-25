@@ -2414,7 +2414,7 @@ def set_research_control(
 @app.post("/research/tournament", status_code=202)
 def start_research_tournament(
     timeframe: str = Query(default="M15", pattern="^(M15|H1)$"),
-    pages: int = Query(default=8, ge=1, le=8),
+    pages: int = Query(default=12, ge=1, le=12),
     x_start_key: str | None = Header(default=None),
 ):
     """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
