@@ -2650,13 +2650,32 @@ def record_conditional_strategy_shadow_decision(
             or job_row[1].get("orders_submitted") is not False):
         raise HTTPException(status_code=409, detail="Research job result does not satisfy the read-only research contract.")
     tournament_report = job_row[1].get("tournament")
-    specialist_report = tournament_report.get("specialist_validation") if isinstance(tournament_report, dict) else None
+    if not isinstance(tournament_report, dict):
+        raise HTTPException(status_code=409, detail="Completed job has no tournament evidence.")
+    partition_counts = tournament_report.get("specialist_partition_counts")
+    if (not isinstance(partition_counts, dict)
+            or any(isinstance(partition_counts.get(field), bool)
+                   or not isinstance(partition_counts.get(field), int)
+                   or partition_counts.get(field) < 1
+                   for field in ("training_observations", "specialist_validation_observations",
+                                 "independent_switching_holdout_observations"))):
+        raise HTTPException(
+            status_code=409,
+            detail="Research job lacks a complete purged three-way specialist validation and switching holdout.",
+        )
+    specialist_report = tournament_report.get("specialist_validation")
     validation_rows = specialist_report.get("validation_results") if isinstance(specialist_report, dict) else None
     if not isinstance(validation_rows, list):
         raise HTTPException(status_code=409, detail="Completed job has no persisted specialist validation report.")
     canonical_evidence = {
         "research_job_id": research_job_id.strip(),
-        "completed_result": job_row[1],
+        "code_revision": job_row[1].get("code_revision"),
+        "timeframe": job_row[1].get("timeframe"),
+        "history_coverage": job_row[1].get("history_coverage"),
+        "historical_spread_costs": job_row[1].get("historical_spread_costs"),
+        "specialist_validation": specialist_report,
+        "specialist_partition_counts": partition_counts,
+        "cost_model": tournament_report.get("cost_model"),
     }
     validation_data_hash = hashlib.sha256(
         json.dumps(canonical_evidence, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -2698,6 +2717,7 @@ def record_conditional_strategy_shadow_decision(
         candidates.append(candidate)
     config = {
         **policy_config,
+        "walk_forward_verified": True,
         "calibration_id": f"research-job:{research_job_id.strip()}:{validation_data_hash[:16]}",
         "validation_data_hash": validation_data_hash,
     }
@@ -2707,6 +2727,7 @@ def record_conditional_strategy_shadow_decision(
         "validation_data_hash": validation_data_hash,
         "validated_at": validated_at,
         "code_revision": job_row[1].get("code_revision"),
+        "specialist_partition_counts": partition_counts,
         "candidate_count": len(candidates),
         "rejected_candidate_count": len(evidence_rejections),
     }
