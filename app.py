@@ -4123,10 +4123,39 @@ def ctrader_demo_gold_analysis(
         raise HTTPException(status_code=503, detail="XAUUSD DEMO analysis could not verify complete market data.") from exc
 
 
-def _record_preintent_block(*, account_id, symbol, status, reason, reason_code, stage, identity, details=None):
+def _record_preintent_block(*, account_id, symbol, status, reason, reason_code, stage, identity=None, candidate=None, details=None):
     """Write one idempotent, append-only event for a blocked pre-intent decision."""
+    candidate = candidate if isinstance(candidate, dict) else {}
+    context = dict(details or {})
+    # Capture only non-secret cohort and candle/price identity fields. If the
+    # caller has no signal key, the same market candidate still deduplicates,
+    # while a genuinely new candle/price setup receives a distinct event key.
+    identity_fields = (
+        "signal_key", "timestamp", "candle_timestamp", "m15_timestamp",
+        "h1_timestamp", "h4_timestamp", "side", "strategy_name",
+        "strategy_version", "entry_price", "stop_loss", "take_profit",
+    )
+    candidate_identity = {
+        key: candidate.get(key) for key in identity_fields
+        if candidate.get(key) is not None
+    }
+    stable_identity = identity if identity is not None else candidate_identity
+    for source, target in (
+        ("strategy_name", "strategy_name"),
+        ("strategy", "strategy_name"),
+        ("strategy_version", "strategy_version"),
+        ("side", "side"),
+        ("signal", "side"),
+        ("market_regime", "market_regime"),
+        ("regime", "market_regime"),
+        ("timestamp", "candle_timestamp"),
+        ("candle_timestamp", "candle_timestamp"),
+        ("m15_timestamp", "candle_timestamp"),
+    ):
+        if target not in context and candidate.get(source) is not None:
+            context[target] = candidate[source]
     key_material = json.dumps(
-        [account_id, symbol.upper(), status, reason_code, stage, identity],
+        [account_id, symbol.upper(), status, reason_code, stage, stable_identity],
         sort_keys=True, separators=(",", ":"), default=str,
     )
     dedupe_key = hashlib.sha256(key_material.encode("utf-8")).hexdigest()
@@ -4134,7 +4163,7 @@ def _record_preintent_block(*, account_id, symbol, status, reason, reason_code, 
         return record_preintent_decision_event(
             conn, account_id=account_id, symbol=symbol, status=status,
             reason=reason, reason_code=reason_code, rejection_stage=stage,
-            dedupe_key=dedupe_key, details=details,
+            dedupe_key=dedupe_key, details=context,
         )
 
 
@@ -4179,7 +4208,7 @@ def ctrader_execute_demo_candidate(
             blocked_status = "WAIT_M15_STALE" if evaluated.get("status") == "WAIT_M15_STALE" else "NO_TRADE"
             blocked_reason = str(candidate_reason or "MTF candidate checks did not produce an eligible setup.")[:240]
             _record_preintent_block(
-                account_id=account_id, symbol=symbol, status=blocked_status,
+                account_id=account_id, symbol=symbol, candidate=candidate, status=blocked_status,
                 reason=blocked_reason, reason_code="CANDIDATE_NOT_ELIGIBLE",
                 stage="candidate_evaluation",
                 identity=evaluated.get("candle_timestamp") or candidate.get("candle_timestamp") or candidate.get("timestamp") or evaluated.get("last_timestamp") or evaluated.get("status"),
@@ -4197,7 +4226,7 @@ def ctrader_execute_demo_candidate(
             ):
                 blocked_reason = "A prior submission for this symbol still requires broker reconciliation."
                 _record_preintent_block(
-                    account_id=account_id, symbol=symbol,
+                    account_id=account_id, symbol=symbol, candidate=candidate,
                     status="BLOCKED_UNRESOLVED_SYMBOL_INTENT", reason=blocked_reason,
                     reason_code="UNRESOLVED_SYMBOL_INTENT", stage="intent_reconciliation",
                     identity=candidate.get("signal_key"),
@@ -4212,7 +4241,7 @@ def ctrader_execute_demo_candidate(
         except HTTPException as exc:
             blocked_reason = str(exc.detail or "Risk preflight rejected the candidate.")[:240]
             _record_preintent_block(
-                account_id=account_id, symbol=symbol,
+                account_id=account_id, symbol=symbol, candidate=candidate,
                 status="BLOCKED_RISK_PREFLIGHT", reason=blocked_reason,
                 reason_code="RISK_PREFLIGHT_BLOCKED", stage="risk_preflight",
                 identity=candidate.get("signal_key"),
@@ -4244,7 +4273,7 @@ def ctrader_execute_demo_candidate(
         if int(account_state.get("pending_orders_count", 0)) > 0:
             blocked_reason = "Existing pending orders make available margin uncertain."
             _record_preintent_block(
-                account_id=account_id, symbol=symbol, status="BLOCKED_PENDING_ORDER_MARGIN",
+                account_id=account_id, symbol=symbol, candidate=candidate, status="BLOCKED_PENDING_ORDER_MARGIN",
                 reason=blocked_reason, reason_code="PENDING_ORDER_MARGIN_UNCERTAIN",
                 stage="broker_margin_preflight", identity=candidate.get("signal_key"),
                 details={"strategy_name": candidate.get("strategy_name") or candidate.get("strategy"), "strategy_version": candidate.get("strategy_version"), "side": candidate.get("side"), "market_regime": candidate.get("market_regime")},
@@ -4260,7 +4289,7 @@ def ctrader_execute_demo_candidate(
                 or free_margin is None or float(free_margin) <= 0):
             blocked_reason = "Broker contract or available margin could not be verified."
             _record_preintent_block(
-                account_id=account_id, symbol=symbol, status="BLOCKED_MARGIN_UNVERIFIED",
+                account_id=account_id, symbol=symbol, candidate=candidate, status="BLOCKED_MARGIN_UNVERIFIED",
                 reason=blocked_reason, reason_code="BROKER_MARGIN_UNVERIFIED",
                 stage="broker_margin_preflight", identity=candidate.get("signal_key"),
             )
@@ -4284,7 +4313,7 @@ def ctrader_execute_demo_candidate(
                 or margin_snapshot.get("orders_submitted") is not False):
             blocked_reason = "Broker expected-margin response failed account/symbol verification."
             _record_preintent_block(
-                account_id=account_id, symbol=symbol, status="BLOCKED_MARGIN_UNVERIFIED",
+                account_id=account_id, symbol=symbol, candidate=candidate, status="BLOCKED_MARGIN_UNVERIFIED",
                 reason=blocked_reason, reason_code="EXPECTED_MARGIN_RESPONSE_INVALID",
                 stage="broker_margin_preflight", identity=candidate.get("signal_key"),
             )
@@ -4299,7 +4328,7 @@ def ctrader_execute_demo_candidate(
         if margin_choice is None:
             blocked_reason = "Broker minimum volume exceeds the reserved free-margin limit."
             _record_preintent_block(
-                account_id=account_id, symbol=symbol, status="BLOCKED_INSUFFICIENT_MARGIN",
+                account_id=account_id, symbol=symbol, candidate=candidate, status="BLOCKED_INSUFFICIENT_MARGIN",
                 reason=blocked_reason, reason_code="INSUFFICIENT_FREE_MARGIN",
                 stage="broker_margin_preflight", identity=candidate.get("signal_key"),
                 details={"free_margin": float(free_margin)},
@@ -4333,7 +4362,7 @@ def ctrader_execute_demo_candidate(
         except HTTPException as exc:
             blocked_reason = str(exc.detail or "Risk preflight rejected the candidate.")[:240]
             _record_preintent_block(
-                account_id=account_id, symbol=symbol,
+                account_id=account_id, symbol=symbol, candidate=candidate,
                 status="BLOCKED_RISK_PREFLIGHT", reason=blocked_reason,
                 reason_code="RISK_PREFLIGHT_BLOCKED", stage="risk_preflight",
                 identity=candidate.get("signal_key"),
