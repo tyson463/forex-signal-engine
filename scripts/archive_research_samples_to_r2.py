@@ -78,6 +78,25 @@ def main() -> int:
                     FROM research_supervised_sample_archive_chunks c
                     WHERE c.job_id=s.job_id
                 ), 0)
+                OR COALESCE((
+                    SELECT MIN(c.start_offset)
+                    FROM research_supervised_sample_archive_chunks c
+                    WHERE c.job_id=s.job_id
+                ), -1) <> 0
+                OR COALESCE((
+                    SELECT MAX(c.start_offset + c.row_count)
+                    FROM research_supervised_sample_archive_chunks c
+                    WHERE c.job_id=s.job_id
+                ), -1) <> COUNT(*)
+                OR EXISTS (
+                    SELECT 1 FROM (
+                        SELECT start_offset,
+                               LAG(start_offset + row_count) OVER (ORDER BY start_offset) AS previous_end
+                        FROM research_supervised_sample_archive_chunks
+                        WHERE job_id=s.job_id
+                    ) manifest_order
+                    WHERE previous_end IS NOT NULL AND start_offset <> previous_end
+                )
                 ORDER BY s.job_id
             """
         else:
