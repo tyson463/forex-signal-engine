@@ -538,3 +538,70 @@ def test_research_tournament_api_accepts_the_twelve_page_scheduled_run():
     assert pages["schema"]["minimum"] == 1
     assert pages["schema"]["maximum"] == 12
     assert pages["schema"]["default"] == 12
+
+
+
+def test_research_market_data_reacquisition_yields_to_queued_or_running_m1(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    captured = []
+
+    class Result:
+        def fetchone(self):
+            return None
+
+    class Connection:
+        def execute(self, query, params=None):
+            captured.append(query)
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    acquired = app_module._acquire_market_data_lease(
+        "research-owner", wait_seconds=0, yield_to_m1=True,
+    )
+    assert acquired is False
+    query = captured[0]
+    assert "m1_scan_requests" in query
+    assert "status IN ('queued','running')" in query
+
+
+def test_research_initial_and_checkpoint_lease_acquisition_both_yield_to_m1():
+    import inspect
+    import app as app_module
+
+    source = inspect.getsource(app_module._run_research_tournament_job)
+    assert source.count("yield_to_m1=True") == 2
+
+
+def test_m1_lease_can_take_priority_over_a_starting_research_job(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    captured = []
+
+    class Result:
+        def fetchone(self):
+            return ("m1-owner",)
+
+    class Connection:
+        def execute(self, query, params=None):
+            captured.append(query)
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    assert app_module._acquire_market_data_lease(
+        "m1-owner", wait_seconds=0, yield_to_research=True,
+    ) is True
+    query = captured[0]
+    assert "m1_scan_requests" in query
+    assert "status IN ('queued','running')" in query
+    assert "OR NOT EXISTS" in query
