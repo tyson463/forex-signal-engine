@@ -605,3 +605,33 @@ def test_m1_lease_can_take_priority_over_a_starting_research_job(monkeypatch):
     assert "m1_scan_requests" in query
     assert "status IN ('queued','running')" in query
     assert "OR NOT EXISTS" in query
+
+
+
+def test_research_market_data_lease_can_start_when_m1_queue_is_empty(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    captured = []
+
+    class Result:
+        def fetchone(self):
+            return ("research-owner",)
+
+    class Connection:
+        def execute(self, query, params=None):
+            captured.append(query)
+            return Result()
+
+    @contextmanager
+    def fake_connect():
+        yield Connection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    assert app_module._acquire_market_data_lease(
+        "research-owner", wait_seconds=0, yield_to_m1=True,
+    ) is True
+    query = captured[0]
+    assert "NOT EXISTS" in query
+    assert "m1_scan_requests" in query
+    assert "status IN ('queued','running')" in query
