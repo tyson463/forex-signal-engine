@@ -267,3 +267,66 @@ def test_daily_report_measures_directional_agreement_without_changing_trade_coun
     assert report["totals"]["directional_disagreements"] == 1
     assert report["totals"]["directional_agreement_rate"] == 0.5
     assert "does not prove" in report["definitions"]["directional_comparison"]
+
+def test_preintent_blocks_are_reported_separately_from_order_intents():
+    events = [
+        (
+            utc(4), "CANDIDATE_NOT_ELIGIBLE", "candidate_evaluation",
+            {
+                "strategy_version": "alpha-v2",
+                "symbol": "EURUSD",
+                "side": "WAIT",
+                "market_regime": "RANGE",
+                "status": "NO_TRADE",
+                "reason": "No eligible setup.",
+                "orders_submitted": False,
+            },
+        ),
+        (
+            utc(4), "INSUFFICIENT_FREE_MARGIN", "broker_margin_preflight",
+            {
+                "strategy_version": "beta-v1",
+                "symbol": "GBPUSD",
+                "side": "SELL",
+                "status": "BLOCKED_INSUFFICIENT_MARGIN",
+                "reason": "Insufficient free margin.",
+                "orders_submitted": False,
+            },
+        ),
+    ]
+    report = build_daily_strategy_performance(
+        [], start_date=date(2026, 12, 24), end_date=date(2026, 12, 24),
+        decision_events=events,
+    )
+    assert report["totals"]["preintent_blocked_decisions"] == 2
+    assert report["totals"]["executed_trades"] == 0
+    rows = report["days"][0]["strategies"]
+    alpha = next(row for row in rows if row["strategy_version"] == "alpha-v2")
+    beta = next(row for row in rows if row["strategy_version"] == "beta-v1")
+    assert alpha["preintent_blocked_decisions"] == 1
+    assert beta["preintent_blocked_decisions"] == 1
+    assert beta["rejection_reasons"][0]["reason_code"] == "INSUFFICIENT_FREE_MARGIN"
+
+
+def test_database_reader_queries_preintent_events_separately():
+    from strategy_performance_report import get_daily_strategy_performance
+
+    class TwoQueryConnection:
+        def __init__(self):
+            self.calls = []
+        def execute(self, sql, params):
+            self.calls.append((sql, params))
+            return self
+        def fetchall(self):
+            return []
+
+    conn = TwoQueryConnection()
+    report = get_daily_strategy_performance(
+        conn, account_id=123,
+        start_date=date(2026, 12, 24), end_date=date(2026, 12, 24),
+    )
+    assert len(conn.calls) == 2
+    assert "FROM demo_order_intents" in conn.calls[0][0]
+    assert "FROM demo_order_decision_events" in conn.calls[1][0]
+    assert "PRE_INTENT_REJECTION" in conn.calls[1][0]
+    assert report["totals"]["preintent_blocked_decisions"] == 0
