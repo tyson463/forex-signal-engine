@@ -8,6 +8,15 @@ import os
 from typing import Any, Iterable
 
 DEFAULT_CHUNK_SIZE = 5000
+
+class ArchiveUploadError(RuntimeError):
+    """Upload failure carrying object keys that cleanup could not remove."""
+
+    def __init__(self, message: str, orphan_object_keys: Iterable[str] = ()):
+        super().__init__(message)
+        self.orphan_object_keys = list(dict.fromkeys(str(key) for key in orphan_object_keys))
+
+
 _REQUIRED_ENV = ("R2_ENDPOINT_URL", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME")
 
 
@@ -129,9 +138,11 @@ def _upload_payload(payload: dict[str, Any], *, client=None) -> dict[str, Any]:
         rows = _decode_payload(stored, payload)
         if len(rows) != payload["row_count"]:
             raise RuntimeError("R2 archive read-back row count did not match the uploaded payload.")
-    except Exception:
-        _delete_object_quietly(s3, bucket, payload["object_key"])
-        raise
+    except Exception as exc:
+        orphaned = []
+        if not _delete_object_quietly(s3, bucket, payload["object_key"]):
+            orphaned.append(payload["object_key"])
+        raise ArchiveUploadError(str(exc), orphaned) from exc
     return {key: value for key, value in payload.items() if key != "body"}
 
 
@@ -171,12 +182,15 @@ def upload_sample_chunks(job_id: str, samples: list[dict[str, Any]], *, client=N
                                    chunk_index=chunk_index, start_offset=start_offset + start)
             manifests.append(_upload_payload(payload, client=s3))
         return manifests
-    except Exception:
+    except Exception as exc:
         # Remove earlier verified chunks from this call: no manifest was returned
         # to the caller, so these objects are unreferenced and safe to clean up.
+        orphaned = list(getattr(exc, "orphan_object_keys", []))
         for manifest in manifests:
-            _delete_object_quietly(s3, bucket, manifest["object_key"])
-        raise
+            key = manifest["object_key"]
+            if not _delete_object_quietly(s3, bucket, key):
+                orphaned.append(key)
+        raise ArchiveUploadError(str(exc), orphaned) from exc
 
 
 def load_samples(manifest: dict[str, Any], *, client=None) -> list[dict[str, Any]]:
