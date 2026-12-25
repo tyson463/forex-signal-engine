@@ -345,9 +345,10 @@ def replay_conditional_strategy_switching(events, *, config):
         context = event.get("context")
         if not isinstance(context, dict):
             raise ValueError("each replay event requires context")
-        route = _identity(context, ("symbol", "direction", "session", "exit_profile"))
-        route_key = "|".join(route)
+        # Assignment and dwell state are exact-cell scoped. Regime changes
+        # must not inherit an incumbent or pending challenger from another regime.
         cell = _identity(context, CELL_FIELDS)
+        route_key = "|".join(cell)
         candidates = event.get("candidates")
         outcomes = event.get("outcomes")
         if not isinstance(candidates, (list, tuple)) or not isinstance(outcomes, (list, tuple)):
