@@ -309,3 +309,16 @@ The independent replay report now distinguishes a replay that merely executed fr
 
 
 CI run 1928 passed all 833 tests, container build and startup/health smoke test, including the replay evidence-sufficiency gate. No production deployment or database migration was performed.
+
+
+## 17. Open-position protection and daily-loss enforcement follow-up
+
+The profit manager audit found that account reconciliation exposes each engine-owned position stop-loss, but the ongoing manager previously did not treat a missing broker stop-loss as an independent protection failure. A new fail-safe now selects a single unprotected engine-owned position for a protected close, including when its PnL is negative. With two engine positions, it may close the unprotected one only when the retained position has verified stop-loss and take-profit protection. If both positions lack stop-loss protection, the tick returns `PROTECTION_INTERVENTION_REQUIRED`, reports the affected position IDs, and does not continue to a new-entry scan.
+
+Before sending a missing-stop-loss close, the manager fetches a fresh broker snapshot and verifies the stop-loss is still absent/zero. If protection has been restored, the close is cancelled. The close remains subject to the existing DEMO-only authorization, position ownership, volume, one-shot intent and broker reconciliation rules. Unknown close outcomes are not retried automatically.
+
+The daily-loss path was reviewed separately. The configured hard daily loss limit remains 1.50% of reconstructed Nairobi-calendar-day start balance. `nairobi_daily_history_window` resets the window at Nairobi midnight; `summarise_daily_loss` reconstructs realized PnL, open-position unrealized PnL and supported cashflows from broker history and fails closed on truncated/unsupported history or unreconciled balances. The M1 execution path logs the verified daily-risk components and refuses entry when history is not VERIFIED or the limit is reached. This gate blocks new entries; it is not itself an automatic liquidation command for every already-open position. Existing positions remain subject to broker SL/TP and the independent profit/risk exit manager. The previously reported GBP incident cannot be causally attributed from this code review alone; broker order/position history for that exact trade is still required.
+
+The shadow assignment path now locks the completed research job row with `SELECT ... FOR SHARE` inside the same transaction that writes the current assignment and append-only decision event. It compares the locked status, result JSON and completion timestamp with the earlier validated evidence before persisting. This closes the read-then-write gap where evidence could otherwise change between validation and assignment.
+
+New unit coverage was added for missing-stop-loss closes, protected retained-position requirements, multiple unprotected positions blocking the next entry scan, fresh broker recheck validity, and the shadow evidence row lock. CI runs 1932–1937 exposed a syntax error in the first protection patch; it was corrected in commit `38a41451dec996928daff62a68f56bd4b3b4c639`. CI run 1938 is the current verification run. No production deployment, production database migration, strategy promotion, or live-trading enablement has occurred.
