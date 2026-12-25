@@ -37,6 +37,15 @@ Candidate outcomes must be explicit:
 - `FAILED_VALIDATION_FOR_THIS_CELL`
 - `UNVERIFIED`
 
+#### SATAN experimental strategy families
+
+Treat SATAN as the user's name for nuclear-grade experimental strategy research, not as a production strategy designation. Keep these families strictly research-only:
+- `satan_displacement_retest`
+- `satan_trend_acceleration`
+- `satan_failed_break_reclaim`
+
+Compare each family with existing lab strategies using net-of-cost expectancy, profit factor, drawdown, independent validation groups, BUY/SELL stability, regime coverage, and data quality. Preserve all originals and unsuccessful SATAN variants in the lab. Require `research_only=true`, `execution_enabled=false`, and `orders_submitted=false` throughout evaluation. No SATAN strategy is promoted or routed to the broker by this research programme.
+
 ### 2. Fair and recoverable research orchestration
 
 - Maintain the daily target of 10 research sessions; do not silently reduce the quota.
