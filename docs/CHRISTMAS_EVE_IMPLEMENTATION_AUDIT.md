@@ -283,3 +283,14 @@ The holdout validator now persists trade-level profit factor and maximum drawdow
 Shadow decision events are protected by a database trigger that rejects UPDATE and DELETE. The mutable current assignment remains separate from the append-only event history.
 
 This is still an isolated shadow research path. It is not connected to M1 signal selection, position management or order execution. It does not promote strategies. The complete changes require a fresh full CI run; no production schema migration or deployment has been performed.
+
+
+## 16. Independent switching-policy replay partition
+
+A further design review found that the prior specialist discovery step retained only the single highest-ranked candidate per exact cell. That would prevent the conditional orchestrator from comparing multiple qualified challengers in the same cell. Discovery now retains every training-qualified strategy/version for that exact cell; the orchestration layer is responsible for conditional assignment and switching. Weak or failed cells remain in the research universe and are not deleted.
+
+The research pipeline now partitions each contiguous segment chronologically into 60% specialist training, 20% specialist validation, and a later 20% switching-policy holdout. Trades that cross a boundary are excluded, and any overlapping-market independence cluster shared by partitions is purged from all of them. Specialist validation is performed on the middle partition. Only candidates validated there, with complete holdout profit-factor and chronological drawdown evidence, are supplied to the replay of the later partition.
+
+Replay opportunities are grouped by exact symbol × direction × regime × session × exit-profile cell and entry timestamp. Candidate outcomes are paired only when they exist for that same opportunity; missing outcomes are not imputed as zero. Replay compares switching against the first-assignment no-switch baseline and fixed-specialist baselines. Assignment and dwell state are now regime-scoped, so a regime transition cannot inherit a pending challenger or incumbent from a different regime.
+
+The replay is still research-only and uses the current spread-only proxy; commission, slippage and swap are excluded. It is diagnostic evidence, not production proof. The latest code changes are awaiting a fresh CI run; no production deployment or database migration has been made.
