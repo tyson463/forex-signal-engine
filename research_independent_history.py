@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 import math
 from typing import Iterable, Mapping, Any
 
+from tools.research_market_calendar import count_missing_m15_bars
+
 M15_SECONDS = 900
 
 
@@ -68,7 +70,7 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
         segment_break_count = 0
         for candle in candles:
             if current and candle["timestamp"] - current[-1]["timestamp"] != M15_SECONDS:
-                missing = max(0, (candle["timestamp"] - current[-1]["timestamp"]) // M15_SECONDS - 1)
+                missing = count_missing_m15_bars(current[-1]["timestamp"], candle["timestamp"])
                 gap_count += missing
                 segment_break_count += 1
                 segments.append(current)
