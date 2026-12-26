@@ -2503,7 +2503,7 @@ def get_research_tournament_job(
                        SELECT jsonb_object_agg(entry.key, jsonb_build_object(
                            'complete', COALESCE((entry.value->>'complete')::boolean, FALSE),
                            'pages_fetched', COALESCE(
-                               NULLIF(entry.value#>>'{quote_state,total_pages}','')::integer,
+                               NULLIF(NULLIF(entry.value#>>'{quote_state,total_pages}','')::integer, 0),
                                NULLIF(entry.value#>>'{quote_state,page_count}','')::integer,
                                0
                            ),
