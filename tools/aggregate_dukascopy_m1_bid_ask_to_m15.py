@@ -107,8 +107,7 @@ def main() -> int:
         for row in rows:
             writer.writerow({"symbol": symbol, **row})
     print(f"symbol={symbol} bid_m1={len(bid)} ask_m1={len(ask)} "
-          f"complete_m15={len(rows)} omitted_partial_m15={len(set(bid) // 15) if False else 0} "
-          f"output={args.output}")
+          f"complete_m15={len(rows)} output={args.output}")
     return 0
 
 
