@@ -76,6 +76,8 @@ def test_spread_gate_blocks_candidates_when_cost_dominates_volatility():
         pip_size=0.0001, spread_pips=100,
     )
     assert result["candidate_count"] == 0
+    assert result["rejected_candidate_count"] > 0
+    assert all(item["reason"] == "spread_to_atr_exceeded" for item in result["rejections"])
 
 
 def test_candidate_costs_and_holding_period_are_explicit():
