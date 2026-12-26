@@ -19,17 +19,16 @@ In Termux:
 ```sh
 pkg update -y
 pkg install -y nodejs-lts python git
-python -m pip install --upgrade pip
-python -m pip install "psycopg[binary]>=3.1,<4"
-```
-
-If Termux's Python blocks global pip installation, use a virtual environment:
-
-```sh
 python -m venv ~/research-venv
 . ~/research-venv/bin/activate
+python -m pip install --upgrade pip
 python -m pip install "psycopg[binary]>=3.1,<4"
+git clone --branch research/independent-market-data-pipeline https://github.com/tyson463/forex-signal-engine.git
+cd forex-signal-engine
 ```
+
+If virtual-environment creation fails, resolve the Termux Python package setup
+before continuing; avoid installing packages globally.
 
 ## 2. Download one day of EURUSD bid/ask ticks
 
@@ -37,6 +36,7 @@ python -m pip install "psycopg[binary]>=3.1,<4"
 mkdir -p ~/forex-research-pilot
 cd ~/forex-research-pilot
 npx --yes dukascopy-node -i eurusd -from 2026-12-22 -to 2026-12-23 -t tick -f csv -dir ./ticks -fn eurusd-20261222 --batch-size 5 --batch-pause 2000 --retries 3 --cache
+ls -lh ./ticks
 ```
 
 The downloader writes a CSV with `timestamp,askPrice,bidPrice` (and normally
@@ -44,31 +44,27 @@ ask/bid volume). Tick timestamps are Unix milliseconds in UTC. The end date is
 exclusive. The downloader is a third-party open-source wrapper for Dukascopy's
 historical feed; verify the applicable source terms before large-scale use.
 
-Check the output exists:
-
-```sh
-ls -lh ./ticks
-```
-
 ## 3. Convert ticks to M15 candles plus spread observations
 
-From the cloned repository root (or copy the repository scripts into the working
-folder), run:
+Return to the cloned repository and activate the environment if needed:
 
 ```sh
-python tools/aggregate_dukascopy_ticks_to_m15.py ./ticks/eurusd-20261222.csv --symbol EURUSD --output ./eurusd_m15.csv
+cd ~/forex-signal-engine
+. ~/research-venv/bin/activate
+TICK_FILE="$(find ~/forex-research-pilot/ticks -maxdepth 1 -type f -name '*.csv' | head -n 1)"
+test -n "$TICK_FILE" || { echo "No tick CSV found"; exit 1; }
+python tools/aggregate_dukascopy_ticks_to_m15.py "$TICK_FILE" --symbol EURUSD --output ~/forex-research-pilot/eurusd_m15.csv
 ```
 
-Use the actual filename printed by the downloader if it differs. The converter
-creates bid-side OHLC bars and a per-bar nearest-rank p90 spread estimate from
-observed ask-minus-bid ticks. It reports received/valid/rejected ticks, rejection
-reasons, bar count, and UTC coverage.
+The converter creates bid-side OHLC bars and a per-bar nearest-rank p90 spread
+estimate from observed ask-minus-bid ticks. It reports received/valid/rejected
+ticks, rejection reasons, bar count, and UTC coverage.
 
 Inspect the output before importing:
 
 ```sh
-head -5 ./eurusd_m15.csv
-wc -l ./eurusd_m15.csv
+head -5 ~/forex-research-pilot/eurusd_m15.csv
+wc -l ~/forex-research-pilot/eurusd_m15.csv
 ```
 
 A complete 24-hour calendar day is not expected to contain 96 FX bars because the
@@ -82,15 +78,14 @@ Use the Recovery project's **read-write** connection string for the research
 database, not the suspended original database. Keep the connection string private:
 do not paste it into chat, commit it, or put it in shell history.
 
-From the repository root, install dependencies and set the connection string
-interactively:
+Set the connection string interactively and run the importer:
 
 ```sh
-python -m pip install "psycopg[binary]>=3.1,<4"
+cd ~/forex-signal-engine
 read -rsp "Recovery DATABASE_URL: " DATABASE_URL
 printf '\\n'
 export DATABASE_URL
-python tools/import_research_m15_csv.py ./eurusd_m15.csv --source dukascopy_historical_ticks --reference "EURUSD 2026-12-22 UTC" --notes "One-day Termux pilot; bid OHLC; per-bar tick spread p90"
+python tools/import_research_m15_csv.py ~/forex-research-pilot/eurusd_m15.csv --source dukascopy_historical_ticks --reference "EURUSD 2026-12-22 UTC" --notes "One-day Termux pilot; bid OHLC; per-bar tick spread p90"
 unset DATABASE_URL
 ```
 
