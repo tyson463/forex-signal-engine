@@ -207,7 +207,7 @@ def main() -> int:
                   "status": "archived_and_verified" if args.apply else "dry_run",
                   "rows": total_rows, "chunks": job_chunks,
                   "uncompressed_bytes": job_uncompressed_bytes, "compressed_bytes": job_bytes,
-                  "compression_ratio": round(job_uncompressed_bytes / job_bytes, 3) if job_bytes else None))
+                  "compression_ratio": round(job_uncompressed_bytes / job_bytes, 3) if job_bytes else None}))
 
           # If context-manager commit fails after this point, its outcome is
           # uncertain. Never delete objects that a committed manifest may reference.
