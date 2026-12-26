@@ -19,7 +19,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import psycopg
-from psycopg.types.json import Jsonb
 
 SYMBOL_RE = re.compile(r"^[A-Z]{6}$")
 REQUIRED = {"symbol", "timestamp", "open", "high", "low", "close"}
@@ -38,11 +37,13 @@ def parse_time(value: str) -> datetime:
 def read_rows(path: Path):
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     accepted, rejected = [], 0
+    rejected_by_symbol = defaultdict(int)
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames or not REQUIRED.issubset(set(reader.fieldnames)):
             raise ValueError("CSV requires columns: " + ",".join(sorted(REQUIRED)))
         for row in reader:
+            raw_symbol = (row.get('symbol') or '').strip().upper()
             try:
                 symbol = row["symbol"].strip().upper()
                 if not SYMBOL_RE.fullmatch(symbol):
@@ -63,16 +64,24 @@ def read_rows(path: Path):
                                  prices["low"], prices["close"], volume, spread))
             except (ValueError, TypeError, OverflowError):
                 rejected += 1
+                rejected_by_symbol[raw_symbol if SYMBOL_RE.fullmatch(raw_symbol) else 'UNRESOLVED'] += 1
     # Deterministic de-duplication; last valid row wins for same pair/time.
     unique = {(r[0], r[1]): r for r in accepted}
-    return digest, list(unique.values()), rejected, len(accepted) - len(unique)
+    duplicate_by_symbol = defaultdict(int)
+    for row in accepted:
+        key = (row[0], row[1])
+        if unique[key] is not row:
+            duplicate_by_symbol[row[0]] += 1
+    return digest, list(unique.values()), rejected, len(accepted) - len(unique), dict(rejected_by_symbol), dict(duplicate_by_symbol)
 
 
 def import_csv(path: Path, source: str, reference: str | None, notes: str | None):
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
         raise RuntimeError("DATABASE_URL is required")
-    digest, rows, rejected, duplicates = read_rows(path)
+    digest, rows, rejected, duplicates, rejected_by_symbol, duplicate_by_symbol = read_rows(path)
+    if not rows:
+        raise ValueError('CSV contains no valid M15 candles; empty batches are not imported')
     grouped = defaultdict(list)
     for row in rows:
         grouped[row[0]].append(row)
@@ -117,7 +126,7 @@ def import_csv(path: Path, source: str, reference: str | None, notes: str | None
                     invalid_count,gap_count,first_candle_at,last_candle_at)
                    VALUES (%s,%s,'M15',%s,%s,%s,%s,%s,%s)
                    ON CONFLICT (batch_id,symbol) DO NOTHING""",
-                (batch_id,symbol,len(items),duplicates,rejected,gap_count,times[0],times[-1]),
+                (batch_id,symbol,len(items),duplicate_by_symbol.get(symbol, 0),rejected_by_symbol.get(symbol, 0),gap_count,times[0],times[-1]),
             )
         conn.execute(
             "UPDATE research_market_data_batches SET rows_inserted=%s WHERE batch_id=%s",
