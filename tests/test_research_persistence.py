@@ -1,4 +1,8 @@
-from app import _persist_research_supervised_samples
+import app
+from app import (
+    _persist_research_supervised_samples,
+    _rollback_and_cleanup_research_archive,
+)
 
 
 class FakeCursor:
@@ -63,3 +67,55 @@ def test_empty_research_dataset_does_not_open_cursor():
 
     assert _persist_research_supervised_samples(conn, "job-empty", []) == 0
     assert conn.created_cursors == []
+
+
+
+def test_archive_persistence_returns_uploaded_keys_for_transaction_cleanup(monkeypatch):
+    conn = FakeConnection()
+    uploaded = [{"object_key": "research/job/chunk-0.upload-a"}]
+    monkeypatch.setattr(app, "archive_writes_enabled", lambda: True)
+    monkeypatch.setattr(
+        app, "upload_research_sample_chunks",
+        lambda job_id, rows: uploaded,
+    )
+    keys = []
+
+    inserted = _persist_research_supervised_samples(
+        conn, "job-archive", [sample()], uploaded_object_keys=keys,
+    )
+
+    assert inserted == 1
+    assert keys == [uploaded[0]["object_key"]]
+    assert any("INSERT INTO research_supervised_sample_archive_chunks" in call[0]
+               for call in conn.calls)
+
+
+class RollbackConnection:
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.events = []
+
+    def rollback(self):
+        self.events.append("rollback")
+        if self.fail:
+            raise RuntimeError("rollback outcome uncertain")
+
+
+def test_archive_cleanup_happens_only_after_confirmed_rollback(monkeypatch):
+    conn = RollbackConnection()
+    deleted = []
+    monkeypatch.setattr(app, "delete_archive_objects", lambda keys: deleted.extend(keys) or [])
+
+    assert _rollback_and_cleanup_research_archive(conn, ["key-a", "key-b"]) is True
+    assert conn.events == ["rollback"]
+    assert deleted == ["key-a", "key-b"]
+
+
+def test_archive_objects_are_left_for_reconciliation_when_rollback_uncertain(monkeypatch):
+    conn = RollbackConnection(fail=True)
+    deleted = []
+    monkeypatch.setattr(app, "delete_archive_objects", lambda keys: deleted.extend(keys) or [])
+
+    assert _rollback_and_cleanup_research_archive(conn, ["key-a"]) is False
+    assert conn.events == ["rollback"]
+    assert deleted == []
