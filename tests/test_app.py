@@ -293,6 +293,10 @@ def test_completed_research_job_exposes_persisted_safety_flags(monkeypatch):
     class Connection:
         def execute(self, query, params=None):
             assert "FROM research_tournament_jobs" in query
+            assert "history_checkpoint_summary" in query
+            assert "spread_checkpoint_summary" in query
+            assert "SELECT history_checkpoint_json" not in query
+            assert "SELECT spread_checkpoint_json" not in query
             assert params == ("job-123",)
             return Result()
     @contextmanager
