@@ -89,6 +89,8 @@ def main() -> int:
     quality = Counter()
     planner_scope = Counter()
     expanded_scope = Counter()
+    planner_minutes = {}
+    expanded_minutes = {}
 
     for pair in PAIRS:
         for month in MONTHS:
@@ -121,6 +123,9 @@ def main() -> int:
                         planner_scope["both_sides_missing_minutes"] += int(stamp not in bid and stamp not in ask)
                         planner_scope["bid_only_missing_minutes"] += int(stamp not in bid and stamp in ask)
                         planner_scope["ask_only_missing_minutes"] += int(stamp in bid and stamp not in ask)
+                        if stamp not in bid or stamp not in ask:
+                            kind = "both_sides_missing_minutes" if stamp not in bid and stamp not in ask else ("bid_only_missing_minutes" if stamp not in bid else "ask_only_missing_minutes")
+                            planner_minutes[(pair, month, stamp)] = kind
 
             # Expanded calendar-review scope includes rollover and session/holiday boundary minutes.
             lo = (min(observed) // M1_MS) * M1_MS
@@ -137,6 +142,8 @@ def main() -> int:
                 expanded_scope["both_sides_missing_minutes"] += int(not in_bid and not in_ask)
                 expanded_scope["bid_only_missing_minutes"] += int(not in_bid and in_ask)
                 expanded_scope["ask_only_missing_minutes"] += int(in_bid and not in_ask)
+                kind = "both_sides_missing_minutes" if not in_bid and not in_ask else ("bid_only_missing_minutes" if not in_bid else "ask_only_missing_minutes")
+                expanded_minutes[(pair, month, stamp)] = kind
                 calendar_class, disposition = classify(stamp)
                 missing.append((stamp, not in_bid and not in_ask,
                                 not in_bid and in_ask, in_bid and not in_ask,
@@ -166,9 +173,27 @@ def main() -> int:
 
     planner_total = sum(planner_scope.values())
     expanded_total = sum(expanded_scope.values())
-    print("RAW_FILE_QUALITY " + " ".join(f"{k}={v}" for k, v in sorted(quality.items())), file=sys.stderr)
-    print("PLANNER_SCOPE " + " ".join(f"{k}={v}" for k, v in sorted(planner_scope.items())) + f" total={planner_total}", file=sys.stderr)
-    print("EXPANDED_REVIEW_SCOPE " + " ".join(f"{k}={v}" for k, v in sorted(expanded_scope.items())) + f" total={expanded_total}", file=sys.stderr)
+    quality_keys = ["bid_data_rows", "bid_accepted_timestamp_rows", "bid_invalid_timestamp_rows", "bid_off_minute_rows", "bid_duplicate_timestamp_rows", "bid_missing_timestamp_header", "ask_data_rows", "ask_accepted_timestamp_rows", "ask_invalid_timestamp_rows", "ask_off_minute_rows", "ask_duplicate_timestamp_rows", "ask_missing_timestamp_header"]
+    print("RAW_FILE_QUALITY " + " ".join(f"{k}={quality.get(k, 0)}" for k in quality_keys), file=sys.stderr)
+    scope_keys = ["both_sides_missing_minutes", "bid_only_missing_minutes", "ask_only_missing_minutes"]
+    print("PLANNER_SCOPE " + " ".join(f"{k}={planner_scope.get(k, 0)}" for k in scope_keys) + f" total={planner_total}", file=sys.stderr)
+    print("EXPANDED_REVIEW_SCOPE " + " ".join(f"{k}={expanded_scope.get(k, 0)}" for k in scope_keys) + f" total={expanded_total}", file=sys.stderr)
+    planner_keys, expanded_keys = set(planner_minutes), set(expanded_minutes)
+    expanded_only, planner_only = expanded_keys - planner_keys, planner_keys - expanded_keys
+    delta_buckets, side_buckets = Counter(), Counter()
+    for key in expanded_only:
+        _, _, stamp = key
+        ny = datetime.fromtimestamp(stamp / 1000, tz=timezone.utc).astimezone(NY)
+        bucket = "WEEKDAY_DAILY_ROLLOVER" if ny.weekday() < 4 and ny.hour == 17 and ny.minute < 15 else "OTHER_EXPANDED_ONLY_CALENDAR_BOUNDARY"
+        delta_buckets[bucket] += 1
+        side_buckets[(bucket, expanded_minutes[key])] += 1
+    for key in planner_only:
+        delta_buckets["PLANNER_ONLY"] += 1
+        side_buckets[("PLANNER_ONLY", planner_minutes[key])] += 1
+    print("SCOPE_RECONCILIATION " + " ".join(f"{k}={delta_buckets.get(k, 0)}" for k in ["WEEKDAY_DAILY_ROLLOVER", "OTHER_EXPANDED_ONLY_CALENDAR_BOUNDARY", "PLANNER_ONLY"]) + f" expanded_only={len(expanded_only)} planner_only={len(planner_only)} net_delta={len(expanded_only)-len(planner_only)}", file=sys.stderr)
+    for (bucket, kind), count in sorted(side_buckets.items()):
+        print(f"SCOPE_RECONCILIATION_SIDE bucket={bucket} {kind}={count}", file=sys.stderr)
+    print(f"SCOPE_RECONCILIATION_ASSERT net_delta={len(expanded_only)-len(planner_only)} expected_delta={expanded_total-planner_total}", file=sys.stderr)
     print(f"SCOPE_DELTA expanded_minus_planner={expanded_total - planner_total}", file=sys.stderr)
     print("MANIFEST_SUMMARY " + " ".join(f"{key}={value}" for key, value in sorted(totals.items())), file=sys.stderr)
     print(f"MANIFEST_ROWS={len(rows)} INPUT_ERRORS={errors}", file=sys.stderr)
@@ -178,7 +203,8 @@ def main() -> int:
                           if k.endswith(("invalid_timestamp_rows", "off_minute_rows", "duplicate_timestamp_rows", "missing_timestamp_header")))
     if quality_defects:
         print(f"RAW_DATA_QUALITY_DEFECTS={quality_defects}", file=sys.stderr)
-    return 2 if errors or quality_defects else 0
+    reconciliation_ok = (len(expanded_only) - len(planner_only)) == (expanded_total - planner_total)
+    return 2 if errors or quality_defects or not reconciliation_ok else 0
 
 
 if __name__ == "__main__":
