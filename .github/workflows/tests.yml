@@ -1,5 +1,6 @@
 name: Forex Signal Engine Tests
 
+# Re-run the read-only archive estimate after repository secret configuration.
 on:
   push:
     branches:
@@ -8,8 +9,9 @@ on:
       - improve/demo-risk-and-strategy-guardrails
       - fix/container-startup-smoke
       - "research/**"
+      - "fix/**"
   pull_request:
-    branches: [main]
+    branches: [main, "research/**"]
 
 permissions:
   contents: read
@@ -26,6 +28,48 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Run tests
         run: python -m pytest -q
+
+      - name: Check whether archive dry-run database secret is configured
+        id: archive-db-secret
+        shell: bash
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [[ -n "${DATABASE_URL}" ]]; then
+            echo "configured=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            echo "DATABASE_URL secret is not configured; skipping live archive estimate."
+          fi
+
+      - name: Estimate live archive size (read-only dry-run)
+        if: ${{ steps.archive-db-secret.outputs.configured == 'true' }}
+        timeout-minutes: 25
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          set +e
+          python scripts/archive_research_samples_to_r2.py 2>&1 | tee archive-estimate.log
+          estimate_status=${PIPESTATUS[0]}
+          set -e
+
+          if [[ "${estimate_status}" -eq 0 ]]; then
+            echo "Archive estimate completed successfully."
+            echo "### Read-only archive estimate" >> "${GITHUB_STEP_SUMMARY}"
+            echo "Status: **complete**." >> "${GITHUB_STEP_SUMMARY}"
+          elif grep -Fqi "Your account or project has exceeded the quota" archive-estimate.log; then
+            echo "::warning::Archive estimate BLOCKED by Neon project quota. No archive writes were performed; result remains unverified. Docker startup checks will continue."
+            {
+              echo "### Read-only archive estimate"
+              echo "Status: **BLOCKED — Neon quota exceeded**."
+              echo "No archive writes were performed. Archive size is unverified; container build and health checks continue independently."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "::error::Archive estimate failed for a reason other than the recognized Neon quota blocker."
+            exit "${estimate_status}"
+          fi
 
       - name: Build container for startup smoke test
         run: docker build --pull -t forex-signal-engine:startup-check .

@@ -108,6 +108,10 @@ def test_research_sample_inspection_is_authorized_and_paginated(monkeypatch):
             calls.append((normalized, params))
             if normalized.startswith("SELECT status FROM research_tournament_jobs"):
                 return self._result(("completed",))
+            if normalized.startswith("SELECT chunk_index,start_offset,object_key,row_count,sha256"):
+                return self._result(None)
+            if normalized.startswith("SELECT object_key,row_count,sha256 FROM research_supervised_sample_archives"):
+                return self._result(None)
             if normalized.startswith("SELECT COUNT(*) FROM research_supervised_samples"):
                 return self._result((2,))
             if normalized.startswith("SELECT sample_index"):
@@ -123,7 +127,7 @@ def test_research_sample_inspection_is_authorized_and_paginated(monkeypatch):
                 def fetchone(self):
                     return row
                 def fetchall(self):
-                    return [row]
+                    return [] if row is None else [row]
             return Result()
 
     @contextmanager
@@ -526,3 +530,92 @@ def test_m1_market_data_lease_is_not_blocked_by_queued_research(monkeypatch):
     assert "status='starting'" in query
     assert "status='running'" in query
     assert "status IN ('queued','starting')" not in query
+
+def test_startup_can_run_api_without_research_queue_worker(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    calls = []
+    monkeypatch.setenv("DATABASE_URL", "postgresql://example.invalid/db")
+    monkeypatch.setenv("RESEARCH_QUEUE_WORKER_ENABLED", "false")
+    monkeypatch.setattr(app_module, "_init_schema", lambda: calls.append("schema"))
+
+    class FakeConnection:
+        pass
+
+    @contextmanager
+    def fake_connect():
+        yield FakeConnection()
+
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    for name in (
+        "ensure_order_ledger",
+        "ensure_strategy_observation_schema",
+        "ensure_strategy_lifecycle_schema",
+        "ensure_satan_outcome_schema",
+        "ensure_rejection_event_schema",
+        "ensure_broker_deal_audit_schema",
+    ):
+        monkeypatch.setattr(app_module, name, lambda conn: None)
+    monkeypatch.setattr(
+        app_module, "_start_research_queue_worker",
+        lambda: calls.append("worker"),
+    )
+
+    app_module.initialize_database_schema()
+
+    assert calls == ["schema"]
+
+
+
+def test_research_samples_api_reads_chunk_archive_page(monkeypatch):
+    from contextlib import contextmanager
+    import app as app_module
+
+    calls = []
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+        def fetchall(self):
+            return self.rows
+
+    class FakeConnection:
+        def execute(self, query, params=None):
+            normalized = " ".join(query.split())
+            calls.append(normalized)
+            if normalized.startswith("SELECT status FROM research_tournament_jobs"):
+                return Result([("completed",)])
+            if normalized.startswith("SELECT chunk_index,start_offset,object_key,row_count,sha256"):
+                return Result([(0, 0, "chunk-0.gz", 2, "digest")])
+            raise AssertionError(f"Unexpected query: {normalized}")
+
+    @contextmanager
+    def fake_connect():
+        yield FakeConnection()
+
+    archived_row = {
+        "sample_index": 7, "symbol": "EURUSD", "strategy": "trend_pullback",
+        "regime": "TREND", "direction": "BUY", "entry_timestamp": 100,
+        "label_end_timestamp": 200, "independence_group": "block-7",
+        "features": {"rsi14": 52.0}, "target": 1, "net_pips": 3.0,
+        "net_r": 0.5, "cluster_sample_weight": 1.0,
+    }
+    monkeypatch.setattr(app_module, "_connect", fake_connect)
+    monkeypatch.setattr(app_module, "_require_start_key", lambda key: None)
+    monkeypatch.setattr(
+        app_module, "load_archived_sample_page",
+        lambda manifests, offset, limit: [archived_row],
+    )
+
+    result = app_module.get_research_tournament_samples(
+        "job-archive", limit=1, offset=1, x_start_key="secret",
+    )
+
+    assert result["total_samples"] == 2
+    assert result["samples"] == [archived_row]
+    assert result["research_only"] is True
+    assert result["orders_submitted"] is False
+    assert not any("COUNT(*) FROM research_supervised_samples" in q for q in calls)
