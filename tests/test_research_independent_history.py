@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from research_independent_history import build_independent_history
 
@@ -44,6 +45,13 @@ class IndependentHistoryAdapterTests(unittest.TestCase):
             row["spread_pips"] = None
         with self.assertRaisesRegex(ValueError, "no symbols meet"):
             build_independent_history(rows)
+
+    def test_weekend_market_closure_is_not_counted_as_missing_bars(self):
+        from tools.research_market_calendar import count_missing_m15_bars
+        new_york = ZoneInfo("America/New_York")
+        friday_close = int(datetime(2026, 12, 4, 16, 45, tzinfo=new_york).timestamp())
+        sunday_open = int(datetime(2026, 12, 6, 17, 0, tzinfo=new_york).timestamp())
+        self.assertEqual(count_missing_m15_bars(friday_close, sunday_open), 0)
 
     def test_rejects_non_finite_spread(self):
         rows = self.make_rows()
