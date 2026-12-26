@@ -224,8 +224,35 @@ def main() -> int:
                           if k.endswith(("invalid_timestamp_rows", "off_minute_rows", "duplicate_timestamp_rows", "missing_timestamp_header")))
     if quality_defects:
         print(f"RAW_DATA_QUALITY_DEFECTS={quality_defects}", file=sys.stderr)
-    reconciliation_ok = (len(expanded_only) - len(planner_only)) == (expanded_total - planner_total) and sum(delta_buckets.values()) == len(expanded_only) + len(planner_only)
-    return 2 if errors or quality_defects or not reconciliation_ok else 0
+    # Machine-checkable completeness: 11 pairs x 10 months, including zero-quality files.
+    expected_pair_months = len(PAIRS) * len(MONTHS)
+    quality_rows = len(quality_by_pair_month)
+    coverage_rows = len(coverage_bounds)
+    quality_sum_ok = all(
+        sum(stats.get(key, 0) for stats in quality_by_pair_month.values()) == quality.get(key, 0)
+        for key in quality_keys
+    )
+    planner_side_sum = sum(planner_scope.get(k, 0) for k in scope_keys)
+    expanded_side_sum = sum(expanded_scope.get(k, 0) for k in scope_keys)
+    scope_sets_ok = planner_side_sum == len(planner_keys) and expanded_side_sum == len(expanded_keys)
+    pair_month_delta_sum = sum(pair_month_delta.values())
+    reconciliation_ok = (
+        (len(expanded_only) - len(planner_only)) == (expanded_total - planner_total)
+        and sum(delta_buckets.values()) == len(expanded_only) + len(planner_only)
+        and pair_month_delta_sum == len(expanded_only) + len(planner_only)
+        and not (planner_keys & expanded_keys) is None
+    )
+    complete = quality_rows == expected_pair_months and coverage_rows == expected_pair_months
+    print(
+        "FINAL_AUDIT "
+        f"expected_pair_months={expected_pair_months} quality_pair_month_rows={quality_rows} "
+        f"coverage_pair_month_rows={coverage_rows} quality_aggregate_reconciles={int(quality_sum_ok)} "
+        f"planner_scope_reconciles={int(scope_sets_ok)} pair_month_delta_rows={len(pair_month_delta)} "
+        f"pair_month_delta_total={pair_month_delta_sum} reconciliation_ok={int(reconciliation_ok)} "
+        f"quality_defects={quality_defects} input_errors={errors} complete={int(complete)}",
+        file=sys.stderr,
+    )
+    return 2 if errors or quality_defects or not reconciliation_ok or not quality_sum_ok or not scope_sets_ok or not complete else 0
 
 
 if __name__ == "__main__":
