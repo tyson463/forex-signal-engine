@@ -11,7 +11,7 @@ It is deliberately not remote shell access:
 
 ## One-time setup on Termux
 
-Create a fine-grained GitHub token for `tyson463/forex-signal-engine` with **Issues: read and write** and **Contents: read-only**. Do not grant Actions, Administration, or workflow permissions. Keep it private.
+Create a fine-grained GitHub token for `tyson463/forex-signal-engine` with **Issues: read and write** only. The repository is public, so branch synchronization does not need repository write access. Do not grant Contents write, Actions, Administration, or workflow permissions. Keep it private.
 
 From the repository directory:
 
