@@ -13,7 +13,7 @@ def _side(path: Path, *, offset: float) -> None:
         writer = csv.DictWriter(handle, fieldnames=["timestamp", "open", "high", "low", "close", "volume"])
         writer.writeheader()
         for minute in range(15):
-            stamp = 1_700_000_040_000 + minute * 60_000
+            stamp = 1_699_999_200_000 + minute * 60_000
             price = 1.1000 + minute * 0.00001 + offset
             writer.writerow({
                 "timestamp": stamp, "open": price, "high": price + 0.00002,
@@ -38,7 +38,7 @@ def test_mismatched_bid_ask_timestamps_rejected(tmp_path: Path) -> None:
     _side(bid_path, offset=0.0)
     _side(ask_path, offset=0.00012)
     ask_text = ask_path.read_text()
-    ask_path.write_text(ask_text.replace("1700000040000,", "1700000040060,", 1))
+    ask_path.write_text(ask_text.replace("1699999200000,", "1699999260000,", 1))
     with pytest.raises(ValueError, match="timestamp mismatch"):
         aggregate(read_side(bid_path), read_side(ask_path), 0.0001)
 
