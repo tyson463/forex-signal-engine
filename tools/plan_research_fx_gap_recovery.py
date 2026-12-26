@@ -68,3 +68,45 @@ for n,count in sorted(missing_runs.items()):
  print(f"run_minutes={n} runs={count}")
  for ex in examples[n]: print("  "+ex)
 print("TOTALS "+ " ".join(f"{k}={v}" for k,v in sorted(grand.items())))
+
+
+# Cross-pair synchronization: distinguish isolated no-tick gaps from broad feed/session outages.
+# A minute is considered missing for a pair when either BID or ASK lacks that M1 candle.
+print("CROSS-PAIR SYNCHRONIZED MISSING WINDOWS (>=8 of 11 pairs)")
+all_stamps=[]
+pair_sets={}
+for pair in PAIRS:
+  chunks=[]
+  for month in MONTHS:
+    d=ROOT/pair/month
+    bf=sorted((d/"bid").glob("*.csv")); af=sorted((d/"ask").glob("*.csv"))
+    if len(bf)==1 and len(af)==1:
+      chunks.append((stamps(bf[0]),stamps(af[0])))
+  bset=set().union(*(x[0] for x in chunks)) if chunks else set()
+  aset=set().union(*(x[1] for x in chunks)) if chunks else set()
+  pair_sets[pair]=(bset,aset)
+  all_stamps.extend(bset); all_stamps.extend(aset)
+if all_stamps:
+  lo=(min(all_stamps)//M1)*M1
+  hi=(max(all_stamps)//M1)*M1
+  sync_runs=[]
+  run_start=None; run_end=None; run_peak=0; run_minutes=0
+  for t in range(lo,hi+1,M1):
+    if not fx_market_open(t//1000):
+      count=0
+    else:
+      count=sum(1 for b,a in pair_sets.values() if t not in b or t not in a)
+    if count>=8:
+      if run_start is None:
+        run_start=t; run_minutes=0; run_peak=0
+      run_end=t; run_minutes+=1; run_peak=max(run_peak,count)
+    elif run_start is not None:
+      sync_runs.append((run_start,run_end,run_minutes,run_peak))
+      run_start=None
+  if run_start is not None:
+    sync_runs.append((run_start,run_end,run_minutes,run_peak))
+  for start,end,n,peak in sorted(sync_runs,key=lambda x:(-x[2],x[0]))[:40]:
+    a=datetime.fromtimestamp(start/1000,tz=timezone.utc)
+    z=datetime.fromtimestamp(end/1000,tz=timezone.utc)
+    print(f"SYNC_GAP start={a.isoformat()} end={z.isoformat()} minutes={n} peak_pairs_missing={peak}")
+  print(f"SYNC_TOTAL windows={len(sync_runs)} minutes={sum(x[2] for x in sync_runs)}")
