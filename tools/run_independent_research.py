@@ -8,6 +8,7 @@ broker APIs, order execution, or live-trading controls.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from uuid import uuid4
@@ -16,6 +17,16 @@ import psycopg
 
 from research_independent_history import load_independent_history
 from research_pipeline import run_research_tournament
+
+def _json_safe(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
 
 REPORT_KEYS = (
     "symbols", "trade_count", "tournament", "directional_tournament",
@@ -34,7 +45,7 @@ def _persist_samples(conn, job_id: str, rows: list[dict]) -> int:
         (
             job_id, index, row["symbol"], row["strategy"], row["regime"],
             row["direction"], row["entry_timestamp"], row["label_end_timestamp"],
-            row["independence_group"], json.dumps(row["features"], allow_nan=False),
+            row["independence_group"], json.dumps(_json_safe(row["features"]), allow_nan=False),
             row["target"], row["net_pips"], row["net_r"],
             row["cluster_sample_weight"],
         )
@@ -110,6 +121,7 @@ def run(database_url: str) -> dict:
             "research_only": True, "execution_enabled": False,
             "orders_submitted": False,
         }
+        result = _json_safe(result)
         with psycopg.connect(database_url) as conn:
             conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
             _persist_samples(conn, job_id, samples)
