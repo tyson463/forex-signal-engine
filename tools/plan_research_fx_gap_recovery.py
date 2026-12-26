@@ -110,3 +110,27 @@ if all_stamps:
     z=datetime.fromtimestamp(end/1000,tz=timezone.utc)
     print(f"SYNC_GAP start={a.isoformat()} end={z.isoformat()} minutes={n} peak_pairs_missing={peak}")
   print(f"SYNC_TOTAL windows={len(sync_runs)} minutes={sum(x[2] for x in sync_runs)}")
+
+
+# Calendar classification of synchronized windows. This is a triage label, not
+# proof that a provider had no prices. Holiday dates are explicitly identified
+# as candidates unless confirmed by Dukascopy's instrument-specific schedule.
+from zoneinfo import ZoneInfo
+NY = ZoneInfo("America/New_York")
+print("SYNCHRONIZED WINDOW CALENDAR CLASSIFICATION (triage only)")
+for start,end,n,peak in sorted(sync_runs,key=lambda x:x[0]):
+    a=datetime.fromtimestamp(start/1000,tz=timezone.utc)
+    z=datetime.fromtimestamp(end/1000,tz=timezone.utc)
+    ny=a.astimezone(NY)
+    if a.date().isoformat() == "2026-12-25":
+        category="CHRISTMAS_DAY_MAJOR_HOLIDAY_CANDIDATE"
+    elif a.date().isoformat() == "2026-12-24":
+        category="CHRISTMAS_EVE_HOLIDAY_PERIOD_REVIEW"
+    elif a.weekday() == 6 and (a.hour in (20,21,22,23) or z.hour in (20,21,22,23)):
+        category="SUNDAY_WEEKLY_OPEN_BOUNDARY_REVIEW"
+    elif a.weekday() == 4 and (a.hour >= 20 or z.hour >= 20):
+        category="FRIDAY_WEEKLY_CLOSE_BOUNDARY_REVIEW"
+    else:
+        category="SYNCHRONIZED_FEED_GAP_INVESTIGATE"
+    print(f"CLASSIFIED start={a.isoformat()} end={z.isoformat()} ny_start={ny.isoformat()} minutes={n} peak_pairs_missing={peak} category={category}")
+print("NOTE Calendar categories are triage only; do not delete or fabricate data. Confirm feed-specific holiday hours before excluding any interval.")
