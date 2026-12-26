@@ -76,7 +76,15 @@ def test_empty_research_dataset_does_not_open_cursor():
 
 def test_archive_persistence_returns_uploaded_keys_for_transaction_cleanup(monkeypatch):
     conn = FakeConnection()
-    uploaded = [{"object_key": "research/job/chunk-0.upload-a"}]
+    uploaded = [{
+        "object_key": "research/job/chunk-0.upload-a",
+        "chunk_index": 0,
+        "start_offset": 0,
+        "row_count": 1,
+        "uncompressed_bytes": 128,
+        "compressed_bytes": 96,
+        "sha256": "a" * 64,
+    }]
     monkeypatch.setattr(app, "archive_writes_enabled", lambda: True)
     monkeypatch.setattr(
         app, "upload_research_sample_chunks",
