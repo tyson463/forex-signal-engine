@@ -7,8 +7,8 @@ research rather than being replaced with a guessed/current spread.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import timezone
-from statistics import quantiles
+from datetime import datetime, timezone
+import math
 from typing import Iterable, Mapping, Any
 
 M15_SECONDS = 900
@@ -43,7 +43,7 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
         candle = {"timestamp": int(stamp.timestamp())}
         for key in ("open", "high", "low", "close"):
             value = float(row[key])
-            if not (value > 0 and value < float("inf")):
+            if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"invalid {key} price")
             candle[key] = value
         if candle["high"] < max(candle["open"], candle["close"], candle["low"]):
@@ -87,7 +87,7 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
         overall = _p90([c["spread_pips"] for c in observations])
         hourly_values = defaultdict(list)
         for candle in observations:
-            hour = __import__("datetime").datetime.fromtimestamp(
+            hour = datetime.fromtimestamp(
                 candle["timestamp"], tz=timezone.utc
             ).hour
             hourly_values[hour].append(candle["spread_pips"])
