@@ -99,6 +99,15 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                 check("before_candidate_simulation")
                 if candidate["entry_index"] + max_holding_bars > len(candles):
                     totals["incomplete_horizon_skipped"] += 1
+                    totals["rejected_candidates"] += 1
+                    symbol_rejections.append({
+                        "reason": "insufficient_forward_holding_window",
+                        "symbol": symbol, "strategy": candidate["strategy"],
+                        "direction": candidate["direction"],
+                        "entry_timestamp": int(candidate["entry_timestamp"]),
+                        "available_bars": max(0, len(candles) - candidate["entry_index"]),
+                        "required_bars": max_holding_bars,
+                    })
                     continue
                 # Compare alternative fixed-R exits on the same entry signal.
                 # All variants share the same event cluster so they cannot inflate
