@@ -44,3 +44,10 @@ def count_missing_m15_bars(previous_timestamp: int, next_timestamp: int) -> int:
         )
         if fx_market_open(timestamp)
     )
+
+
+def planner_only_coverage_class(stamp_ms: int, first_observed_ms: int, last_observed_ms: int) -> str:
+    """Classify planner-only timestamps against inclusive observed M1 bounds."""
+    if stamp_ms < first_observed_ms or stamp_ms > last_observed_ms:
+        return "PARTIAL_FIRST_LAST_M15_COVERAGE_EDGE"
+    return "PLANNER_ONLY_WITHIN_OBSERVED_COVERAGE"
