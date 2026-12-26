@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "research_independent_history.py"
+      - "tools/research_market_calendar.py"
       - "research_pipeline.py"
       - "candidate_generator.py"
       - "app.py"
@@ -36,4 +37,4 @@ jobs:
           python -m unittest discover -s tests -p "test_independent_research_market_data.py" -v
           python -m unittest discover -s tests -p "test_research_independent_history.py" -v
           PYTHONPATH=. pytest -q tests/test_candidate_generator.py tests/test_dukascopy_tick_aggregation.py
-          python -m compileall -q research_independent_history.py research_pipeline.py candidate_generator.py tools/import_research_m15_csv.py tools/run_independent_research.py tools/aggregate_dukascopy_ticks_to_m15.py app.py
+          python -m compileall -q research_independent_history.py research_pipeline.py candidate_generator.py tools/import_research_m15_csv.py tools/run_independent_research.py tools/aggregate_dukascopy_ticks_to_m15.py tools/research_market_calendar.py app.py
