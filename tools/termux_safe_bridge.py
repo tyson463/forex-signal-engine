@@ -27,6 +27,7 @@ COMMANDS = {
     "install-test-deps": ["pkg", "install", "-y", "python-pytest"],
     "research-data-download": None,
     "research-data-import": None,
+    "research-run-once": None,
     "research-data-audit": None,
     "research-data-gap-diagnosis": None,
     "research-data-recovery-plan": None,
@@ -150,6 +151,50 @@ def run_research_import(repo: Path) -> tuple[int, str]:
     return result.returncode, output[-50000:]
 
 
+
+def run_research_once(repo: Path) -> tuple[int, str]:
+    """Run one authorized 11-pair tournament without enabling the global runtime."""
+    worktree = repo.parent / ".forex-research-pipeline-worktree"
+    branch_ref = "research/independent-market-data-pipeline"
+    fetch = subprocess.run(["git", "fetch", "origin", branch_ref], cwd=repo, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+    output = "FETCH RESEARCH BRANCH\\n" + fetch.stdout
+    if fetch.returncode:
+        return fetch.returncode, output
+    if not (worktree / ".git").exists():
+        return 2, output + "\\nResearch worktree missing; import validated data first."
+    sync = subprocess.run(["git", "fetch", "origin", branch_ref], cwd=worktree, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+    output += "\\nSYNC RESEARCH WORKTREE\\n" + sync.stdout
+    if sync.returncode:
+        return sync.returncode, output
+    reset = subprocess.run(["git", "reset", "--hard", "FETCH_HEAD"], cwd=worktree, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+    output += reset.stdout
+    if reset.returncode:
+        return reset.returncode, output
+    env = os.environ.copy()
+    if not env.get("DATABASE_URL"):
+        credential = Path.home() / ".config" / "forex-signal-engine" / "research_database_url"
+        if not credential.is_file():
+            return 2, output + "\\nRecovery DATABASE_URL credential file is missing; no research run attempted."
+        import stat
+        if stat.S_IMODE(credential.stat().st_mode) & 0o077:
+            return 2, output + "\\nCredential file permissions are too open; run chmod 600 on research_database_url."
+        env["DATABASE_URL"] = credential.read_text().strip()
+    if not env["DATABASE_URL"].startswith(("postgres://", "postgresql://")):
+        return 2, output + "\\nInvalid local Recovery DATABASE_URL format; no research run attempted."
+    env["GIT_COMMIT_SHA"] = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=worktree, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
+    ).stdout.strip()
+    command = ["python", "tools/run_independent_research.py", "--one-shot"]
+    result = subprocess.run(command, cwd=worktree, env=env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10800)
+    output += "\\nONE-SHOT RESEARCH-ONLY COMMAND: " + " ".join(command) + "\\n" + result.stdout
+    return result.returncode, output[-50000:]
+
+
 def run_research_audit(repo: Path) -> tuple[int, str]:
     """Audit the fixed local research dataset; no database or trading access."""
     worktree = repo.parent / ".forex-research-pipeline-worktree"
@@ -226,6 +271,9 @@ def run_fixed(task: str, repo: Path, branch: str) -> tuple[int, str]:
         return code, (output + "\n" + result)[-50000:]
     if task == "research-data-import":
         code, result = run_research_import(repo)
+        return code, (output + "\n" + result)[-50000:]
+    if task == "research-run-once":
+        code, result = run_research_once(repo)
         return code, (output + "\n" + result)[-50000:]
     if task == "research-data-audit":
         code, result = run_research_audit(repo)
