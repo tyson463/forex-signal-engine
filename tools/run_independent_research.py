@@ -64,13 +64,16 @@ def _persist_samples(conn, job_id: str, rows: list[dict]) -> int:
     return len(rows)
 
 
-def run(database_url: str) -> dict:
+def run(database_url: str, *, one_shot: bool = False) -> dict:
     job_id = uuid4().hex
     with psycopg.connect(database_url) as conn:
         control = conn.execute(
             "SELECT enabled FROM research_runtime_control WHERE id=1"
         ).fetchone()
-        if not control or control[0] is not True:
+        if one_shot:
+            if not control or control[0] is not False:
+                raise RuntimeError("one_shot_requires_global_research_runtime_to_remain_disabled")
+        elif not control or control[0] is not True:
             raise RuntimeError("research_runtime_switch_is_paused; enable research explicitly before running")
         conn.execute("""
             INSERT INTO research_tournament_jobs (job_id,status,timeframe,pages,progress_stage)
@@ -149,10 +152,15 @@ def run(database_url: str) -> dict:
 
 
 def main() -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--one-shot", action="store_true",
+                        help="run one authorized research-only tournament while the global runtime switch remains OFF")
+    args = parser.parse_args()
     database_url = os.environ.get("DATABASE_URL", "").strip()
     if not database_url:
         raise SystemExit("DATABASE_URL is required")
-    print(json.dumps(run(database_url), sort_keys=True))
+    print(json.dumps(run(database_url, one_shot=args.one_shot), sort_keys=True))
     return 0
 
 
