@@ -2483,14 +2483,41 @@ def get_research_tournament_job(
         # race recovery by marking a retryable job terminal.
         row = conn.execute("""
             SELECT status,timeframe,pages,created_at,updated_at,result_json,error_code,
-                   progress_stage,heartbeat_at,history_checkpoint_json,spread_checkpoint_json,
+                   progress_stage,heartbeat_at,
+                   COALESCE((
+                       SELECT jsonb_object_agg(entry.key, jsonb_build_object(
+                           'pages_fetched', COALESCE(NULLIF(entry.value->>'pages_fetched','')::integer, 0),
+                           'candles_saved', CASE
+                               WHEN jsonb_typeof(entry.value->'candles') = 'array'
+                               THEN jsonb_array_length(entry.value->'candles')
+                               ELSE 0
+                           END,
+                           'complete', COALESCE((entry.value->>'complete')::boolean, FALSE),
+                           'cursor', entry.value->'cursor',
+                           'coverage_ratio', entry.value#>'{metadata,coverage_ratio}',
+                           'missing_bar_count', entry.value#>'{metadata,missing_bar_count}'
+                       ))
+                       FROM jsonb_each(COALESCE(history_checkpoint_json, '{}'::jsonb)) AS entry
+                   ), '{}'::jsonb) AS history_checkpoint_summary,
+                   COALESCE((
+                       SELECT jsonb_object_agg(entry.key, jsonb_build_object(
+                           'complete', COALESCE((entry.value->>'complete')::boolean, FALSE),
+                           'pages_fetched', COALESCE(
+                               NULLIF(NULLIF(entry.value#>>'{quote_state,total_pages}','')::integer, 0),
+                               NULLIF(entry.value#>>'{quote_state,page_count}','')::integer,
+                               0
+                           ),
+                           'paired_quote_count', COALESCE(NULLIF(entry.value->>'paired_quote_count','')::integer, 0)
+                       ))
+                       FROM jsonb_each(COALESCE(spread_checkpoint_json, '{}'::jsonb)) AS entry
+                   ), '{}'::jsonb) AS spread_checkpoint_summary,
                    market_data_released_at,attempts,interruptions
             FROM research_tournament_jobs WHERE job_id=%s
         """, (job_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Research job was not found.")
     (status,timeframe,pages,created_at,updated_at,result_json,error_code,
-     progress_stage,heartbeat_at,history_checkpoint_json,spread_checkpoint_json,
+     progress_stage,heartbeat_at,history_checkpoint_summary,spread_checkpoint_summary,
      market_data_released_at,attempts,interruptions) = row
     if status == "completed":
         # Surface persisted safety claims verbatim; do not mask unsafe or absent flags.
@@ -2500,28 +2527,28 @@ def get_research_tournament_job(
         orders_submitted = persisted_flags.get("orders_submitted")
     else:
         research_only, execution_enabled, orders_submitted = True, False, False
-    history_state = history_checkpoint_json if isinstance(history_checkpoint_json, dict) else {}
-    spread_state = spread_checkpoint_json if isinstance(spread_checkpoint_json, dict) else {}
+    # The checkpoint columns can contain thousands of candles and quote-page
+    # cursors. The SQL above returns only the counters and metadata needed for
+    # this progress response, never the raw checkpoint payloads.
+    history_state = history_checkpoint_summary if isinstance(history_checkpoint_summary, dict) else {}
+    spread_state = spread_checkpoint_summary if isinstance(spread_checkpoint_summary, dict) else {}
     history_by_symbol = {}
     for symbol, checkpoint in history_state.items():
         checkpoint = checkpoint if isinstance(checkpoint, dict) else {}
-        candles = checkpoint.get("candles") or []
-        metadata = checkpoint.get("metadata") or {}
         history_by_symbol[symbol] = {
             "pages_fetched": int(checkpoint.get("pages_fetched") or 0),
-            "candles_saved": len(candles),
+            "candles_saved": int(checkpoint.get("candles_saved") or 0),
             "complete": bool(checkpoint.get("complete")),
             "cursor": checkpoint.get("cursor"),
-            "coverage_ratio": metadata.get("coverage_ratio"),
-            "missing_bar_count": metadata.get("missing_bar_count"),
+            "coverage_ratio": checkpoint.get("coverage_ratio"),
+            "missing_bar_count": checkpoint.get("missing_bar_count"),
         }
     spread_by_symbol = {}
     for symbol, checkpoint in spread_state.items():
         checkpoint = checkpoint if isinstance(checkpoint, dict) else {}
-        quote_state = checkpoint.get("quote_state") or {}
         spread_by_symbol[symbol] = {
             "complete": bool(checkpoint.get("complete")),
-            "pages_fetched": int(quote_state.get("total_pages") or quote_state.get("page_count") or 0),
+            "pages_fetched": int(checkpoint.get("pages_fetched") or 0),
             "paired_quote_count": int(checkpoint.get("paired_quote_count") or 0),
         }
     progress = {
