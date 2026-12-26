@@ -72,6 +72,33 @@ market is closed over the weekend and has a daily rollover break. The importer
 and research adapter account for approximate weekly FX hours; public holidays
 are not modelled and must be considered when reviewing gaps.
 
+## Alternative: lighter M1 BID/ASK pilot
+
+If a full tick download is too large for the phone, Dukascopy also exposes M1
+BID and ASK candles. Download both sides for the exact same UTC date range:
+
+```sh
+mkdir -p ~/forex-research-pilot/m1
+npx --yes dukascopy-node -i eurusd -from 2026-12-22 -to 2026-12-23 -t m1 -p bid -f csv -v -dir ~/forex-research-pilot/m1 -fn eurusd-m1-bid
+npx --yes dukascopy-node -i eurusd -from 2026-12-22 -to 2026-12-23 -t m1 -p ask -f csv -v -dir ~/forex-research-pilot/m1 -fn eurusd-m1-ask
+```
+
+Then use the paired-candle converter (it requires identical minute timestamps,
+keeps only complete 15-minute groups, builds BID-side OHLC and calculates a
+nearest-rank p90 from the 15 observed minute-close ASK-BID spreads):
+
+```sh
+python tools/aggregate_dukascopy_m1_bid_ask_to_m15.py \
+  --bid ~/forex-research-pilot/m1/eurusd-m1-bid.csv \
+  --ask ~/forex-research-pilot/m1/eurusd-m1-ask.csv \
+  --symbol EURUSD \
+  --output ~/forex-research-pilot/eurusd_m15.csv
+```
+
+This is a candle-close spread proxy, not tick-level intrabar spread distribution.
+Keep the BID and ASK files together as source evidence. Do not mix dates, sides,
+or data vendors in one batch. Import the generated CSV using section 4 above.
+
 ## 4. Import into the Recovery research database
 
 Use the Recovery project's **read-write** connection string for the research
