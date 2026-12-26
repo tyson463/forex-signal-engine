@@ -14,10 +14,19 @@ M1=60_000; M15=900_000
 
 # Run deterministic calendar/coverage tests before inspecting or planning any data recovery.
 test_file = Path(__file__).with_name("test_research_market_calendar.py")
-test_result = subprocess.run([sys.executable, str(test_file)], text=True)
+test_result = subprocess.run(
+    [sys.executable, str(test_file)], text=True,
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+)
+test_lines = [line.strip() for line in test_result.stdout.splitlines() if line.strip()]
 if test_result.returncode:
+    print("BOUNDARY_TESTS=FAIL")
+    print("\\n".join(test_lines[-12:]))
     raise SystemExit(test_result.returncode)
-print("BOUNDARY_TESTS=PASS")
+passed = sum(1 for line in test_lines if line.startswith("test_") and line.endswith("... ok"))
+print(f"BOUNDARY_TESTS=PASS passed={passed} expected=5")
+if passed != 5:
+    raise SystemExit(3)
 
 def stamps(path):
     out=set()
