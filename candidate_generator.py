@@ -164,6 +164,7 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
 
     rows = _validate(candles, timeframe_seconds)
     candidates = []
+    rejections = []
     for signal_index in range(MIN_HISTORY, len(rows) - 1):
         history = rows[:signal_index + 1]
         signal_bar = history[-1]
@@ -177,6 +178,9 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         if atr <= 0 or atr_slow <= 0:
             continue
         if spread * pip / atr > MAX_SPREAD_TO_ATR:
+            rejections.append({"reason": "spread_to_atr_exceeded", "symbol": symbol.upper(),
+                               "entry_timestamp": int(entry_bar["timestamp"]),
+                               "spread_pips": spread, "atr_price": atr})
             continue
 
         ema20 = _ema(closes[-80:], 20)
@@ -408,6 +412,10 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         for strategy, direction in hypotheses:
             adverse_gap = entry - close if direction == "BUY" else close - entry
             if adverse_gap > MAX_ENTRY_GAP_ATR * atr:
+                rejections.append({"reason": "adverse_entry_gap_exceeded", "symbol": symbol.upper(),
+                                   "strategy": strategy, "direction": direction,
+                                   "entry_timestamp": int(entry_bar["timestamp"]),
+                                   "adverse_gap_atr": adverse_gap / atr})
                 continue
             risk = STOP_ATR * atr
             stop = entry - risk if direction == "BUY" else entry + risk
@@ -448,6 +456,8 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         "generator_version": VERSION,
         "candidate_count": len(candidates),
         "candidates": candidates,
+        "rejected_candidate_count": len(rejections),
+        "rejections": rejections,
         "research_only": True,
         "execution_enabled": False,
         "orders_submitted": False,

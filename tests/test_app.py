@@ -345,6 +345,7 @@ def test_research_tournament_summary_persists_complete_specialist_reports():
 
     report_keys = (
         "symbols", "trade_count", "tournament", "directional_tournament",
+        "daily_performance", "rejected_candidate_count", "rejected_candidates",
         "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
         "specialist_promotion_gate", "specialist_validation",
         "cost_sensitivity", "directional_cost_sensitivity", "cost_model",

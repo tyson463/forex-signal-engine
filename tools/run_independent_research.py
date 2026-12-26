@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Run the existing strategy research tournament on independent M15 data only.
+
+Requires DATABASE_URL for the Recovery/research database. The research runtime
+switch must already be enabled. This runner never imports cTrader credentials,
+broker APIs, order execution, or live-trading controls.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+# When invoked as `python tools/run_independent_research.py`, Python places
+# tools/ (not the repository root) at sys.path[0]. Add the checkout root so
+# root-level research modules and the tools namespace resolve consistently.
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
+
+import psycopg
+
+from research_independent_history import load_independent_history
+from research_pipeline import run_research_tournament
+
+def _json_safe(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+REPORT_KEYS = (
+    "symbols", "trade_count", "tournament", "directional_tournament",
+    "daily_performance", "rejected_candidate_count", "rejected_candidates",
+    "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
+    "specialist_promotion_gate", "specialist_validation", "cost_sensitivity",
+    "directional_cost_sensitivity", "cost_model", "totals",
+    "supervised_dataset_summary", "supervised_model_evaluation",
+)
+
+
+def _persist_samples(conn, job_id: str, rows: list[dict]) -> int:
+    if not rows:
+        return 0
+    values = (
+        (
+            job_id, index, row["symbol"], row["strategy"], row["regime"],
+            row["direction"], row["entry_timestamp"], row["label_end_timestamp"],
+            row["independence_group"], json.dumps(_json_safe(row["features"]), allow_nan=False),
+            row["target"], row["net_pips"], row["net_r"],
+            row["cluster_sample_weight"],
+        )
+        for index, row in enumerate(rows)
+    )
+    with conn.cursor() as cursor:
+        cursor.executemany("""
+            INSERT INTO research_supervised_samples (
+                job_id,sample_index,symbol,strategy,regime,direction,
+                entry_timestamp,label_end_timestamp,independence_group,
+                features_json,target,net_pips,net_r,cluster_sample_weight
+            ) VALUES (
+                %s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s
+            )
+        """, values)
+    return len(rows)
+
+
+def run(database_url: str, *, one_shot: bool = False) -> dict:
+    job_id = uuid4().hex
+    with psycopg.connect(database_url) as conn:
+        control = conn.execute(
+            "SELECT enabled FROM research_runtime_control WHERE id=1"
+        ).fetchone()
+        if one_shot:
+            if not control or control[0] is not False:
+                raise RuntimeError("one_shot_requires_global_research_runtime_to_remain_disabled")
+            coverage = conn.execute("""
+                SELECT symbol,count(*) AS candles,count(spread_pips) AS spread_rows,
+                       count(*) FILTER (WHERE source_name='dukascopy_m1_bid_ask_aggregated') AS source_rows,
+                       min(candle_at),max(candle_at)
+                FROM research_market_candles
+                WHERE timeframe='M15'
+                  AND candle_at >= '2026-03-26 00:00:00+00'::timestamptz
+                  AND candle_at < '2026-12-26 00:00:00+00'::timestamptz
+                GROUP BY symbol ORDER BY symbol
+            """).fetchall()
+            expected = {"EURUSD","GBPUSD","USDJPY","USDCHF","AUDUSD","USDCAD",
+                        "NZDUSD","EURJPY","GBPJPY","EURGBP","AUDJPY"}
+            if {row[0] for row in coverage} != expected:
+                raise RuntimeError("one_shot_requires_all_11_validated_fx_pairs")
+            for symbol, candles, spread_rows, source_rows, first, last in coverage:
+                if candles <= 0 or candles != spread_rows or candles != source_rows:
+                    raise RuntimeError(f"one_shot_data_quality_gate_failed:{symbol}")
+                if first is None or last is None or first.date().isoformat() > "2026-03-27" or last.date().isoformat() < "2026-12-24":
+                    raise RuntimeError(f"one_shot_history_window_gate_failed:{symbol}")
+        elif not control or control[0] is not True:
+            raise RuntimeError("research_runtime_switch_is_paused; enable research explicitly before running")
+        conn.execute("""
+            INSERT INTO research_tournament_jobs (job_id,status,timeframe,pages,progress_stage)
+            VALUES (%s,'running','M15',0,'independent_data_loading')
+        """, (job_id,))
+
+    try:
+        with psycopg.connect(database_url) as conn:
+            history, pip_sizes, spreads, hourly, quality = load_independent_history(conn)
+            batch_manifest = conn.execute("""
+                SELECT batch_id,source_name,source_reference,rows_inserted,
+                       first_candle_at,last_candle_at
+                FROM research_market_data_batches
+                ORDER BY imported_at,batch_id
+            """).fetchall()
+
+        tournament = run_research_tournament(
+            history, pip_sizes=pip_sizes, spreads_pips=spreads,
+            spreads_pips_by_utc_hour=hourly,
+        )
+        missing = [key for key in REPORT_KEYS if key not in tournament]
+        if missing:
+            raise ValueError("incomplete research result: " + ",".join(missing))
+        summary = {key: tournament[key] for key in REPORT_KEYS}
+        samples = tournament.get("supervised_dataset", {}).get("rows", [])
+        result = {
+            "result_schema_version": 2,
+            "job_id": job_id,
+            "code_revision": os.getenv("GIT_COMMIT_SHA") or os.getenv("GITHUB_SHA"),
+            "timeframe": "M15",
+            "data_source": "independent_research_market_candles",
+            "market_data_quality": quality,
+            "market_data_batches": [
+                {
+                    "batch_id": row[0], "source_name": row[1],
+                    "source_reference": row[2], "rows_inserted": row[3],
+                    "first_candle_at": row[4].isoformat() if row[4] else None,
+                    "last_candle_at": row[5].isoformat() if row[5] else None,
+                } for row in batch_manifest
+            ],
+            "spread_cost_source": "independent per-candle spread observations; empirical p90 by UTC entry hour",
+            "cost_warning": (
+                "Spread-only historical proxy from imported independent data. "
+                "Commission, slippage, swap/financing and account-currency conversion "
+                "are not included and must not be treated as verified."
+            ),
+            "tournament": summary,
+            "research_only": True, "execution_enabled": False,
+            "orders_submitted": False,
+        }
+        result = _json_safe(result)
+        with psycopg.connect(database_url) as conn:
+            conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
+            _persist_samples(conn, job_id, samples)
+            conn.execute("""
+                UPDATE research_tournament_jobs
+                SET status='completed',result_json=%s::jsonb,
+                    progress_stage='completed',error_code=NULL,
+                    heartbeat_at=NULL,updated_at=NOW()
+                WHERE job_id=%s
+            """, (json.dumps(result, allow_nan=False), job_id))
+        return {"job_id": job_id, "status": "completed",
+                "trade_count": tournament["trade_count"],
+                "rejected_candidate_count": tournament["rejected_candidate_count"],
+                "supervised_sample_count": len(samples),
+                "research_only": True, "orders_submitted": False}
+    except Exception as exc:
+        with psycopg.connect(database_url) as conn:
+            conn.execute("""
+                UPDATE research_tournament_jobs
+                SET status='failed',error_code=%s,progress_stage='failed',
+                    heartbeat_at=NULL,updated_at=NOW()
+                WHERE job_id=%s
+            """, (type(exc).__name__[:80], job_id))
+        raise
+
+
+def main() -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--one-shot", action="store_true",
+                        help="run one authorized research-only tournament while the global runtime switch remains OFF")
+    args = parser.parse_args()
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if not database_url:
+        raise SystemExit("DATABASE_URL is required")
+    print(json.dumps(run(database_url, one_shot=args.one_shot), sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

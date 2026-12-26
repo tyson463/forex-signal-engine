@@ -1967,6 +1967,7 @@ def _research_tournament_summary(tournament: dict) -> dict:
     """Persist every decision-grade strategy research report, not just aggregates."""
     report_keys = (
         "symbols", "trade_count", "tournament", "directional_tournament",
+        "daily_performance", "rejected_candidate_count", "rejected_candidates",
         "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
         "specialist_promotion_gate", "specialist_validation",
         "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
