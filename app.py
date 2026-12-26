@@ -68,7 +68,8 @@ from broker_deal_audit_store import (ensure_broker_deal_audit_schema, persist_br
                                      broker_deal_evidence_summary)
 from cost_complete_validation import m15_data_freshness
 from research_sample_archive import (archive_writes_enabled, load_samples as load_archived_samples,
-    upload_sample_chunks as upload_research_sample_chunks, load_sample_page as load_archived_sample_page)
+    upload_sample_chunks as upload_research_sample_chunks, load_sample_page as load_archived_sample_page,
+    delete_archive_objects)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -122,12 +123,23 @@ def _connect():
     return psycopg.connect(_required("DATABASE_URL"), connect_timeout=10)
 
 
-def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: list[dict]) -> int:
-    """Persist full samples to verified R2 archives when configured; otherwise use PostgreSQL."""
+def _persist_research_supervised_samples(
+    conn, job_id: str, supervised_rows: list[dict], *, uploaded_object_keys=None,
+) -> int:
+    """Persist full samples; expose verified R2 keys for rollback-safe cleanup."""
     if not supervised_rows:
         return 0
     if archive_writes_enabled():
-        chunks = upload_research_sample_chunks(job_id, supervised_rows)
+        try:
+            chunks = upload_research_sample_chunks(job_id, supervised_rows)
+        except Exception as exc:
+            # The chunk uploader already attempts cleanup; preserve any keys it
+            # could not remove so operators/reconciliation can find them.
+            if uploaded_object_keys is not None:
+                uploaded_object_keys.extend(getattr(exc, "orphan_object_keys", []))
+            raise
+        if uploaded_object_keys is not None:
+            uploaded_object_keys.extend(chunk["object_key"] for chunk in chunks)
         conn.execute("DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s", (job_id,))
         for archive in chunks:
             conn.execute("""
@@ -166,6 +178,43 @@ def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: lis
             )
         """, rows)
     return len(supervised_rows)
+
+
+def _rollback_and_cleanup_research_archive(conn, object_keys: list[str]) -> bool:
+    """Clean uploaded objects only after PostgreSQL confirms transaction rollback.
+
+    A commit failure occurs outside the transaction-body handler and deliberately
+    does not call this helper: its outcome is uncertain, so reconciliation is safer
+    than deleting objects that a committed manifest might reference.
+    """
+    try:
+        conn.rollback()
+    except Exception:
+        logger.exception(
+            "RESEARCH_ARCHIVE stage=rollback_uncertain; leaving objects for reconciliation"
+        )
+        return False
+    if not object_keys:
+        return True
+    try:
+        orphan_keys = delete_archive_objects(object_keys)
+    except Exception:
+        logger.exception(
+            "RESEARCH_ARCHIVE stage=rollback_cleanup_error; objects left for reconciliation"
+        )
+        orphan_keys = list(dict.fromkeys(object_keys))
+    if orphan_keys:
+        logger.error(
+            "RESEARCH_ARCHIVE stage=rollback_cleanup_incomplete orphan_object_keys=%s",
+            json.dumps(orphan_keys),
+        )
+    else:
+        logger.info(
+            "RESEARCH_ARCHIVE stage=rollback_cleanup_complete objects=%s",
+            len(set(object_keys)),
+        )
+    return True
+
 
 MARKET_DATA_LEASE_SECONDS = 300
 MARKET_DATA_LEASE_HEARTBEAT_SECONDS = 30
@@ -2437,37 +2486,49 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         gc.collect()
         _assert_research_enabled(job_id, "before_persisting_results")
         progress("persisting_research_results")
+        archive_object_keys = []
         with _connect() as conn:
-            conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
-            conn.execute("DELETE FROM research_supervised_sample_archives WHERE job_id=%s", (job_id,))
-            conn.execute("DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s", (job_id,))
-            if supervised_rows:
-                _persist_research_supervised_samples(conn, job_id, supervised_rows)
-            for trade in satan_rows:
-                record_satan_outcome(
-                    conn, account_id=account_id,
-                    strategy_name=trade["strategy"],
-                    strategy_version=trade["strategy_version"],
-                    symbol=trade["symbol"], timeframe=trade["timeframe"],
-                    side=trade["direction"], regime=trade["regime"],
-                    entry_timestamp=trade["entry_timestamp"],
-                    entry_price=trade["entry_price"],
-                    exit_profile=trade["exit_profile"],
-                    entry_context=trade.get("market_context") or {},
-                    spread_cost_pips=trade.get("costs_pips"),
-                    commission_cost_pips=None,
-                    slippage_cost_pips=None,
-                    financing_cost_pips=None,
-                    exit_timestamp=trade["exit_timestamp"],
-                    exit_price=trade["exit_price"],
-                    gross_pips=trade["gross_pips"],
-                )
-            conn.execute("""
-                UPDATE research_tournament_jobs
-                SET status='completed', result_json=%s::jsonb, error_code=NULL,
-                    progress_stage='completed', heartbeat_at=NULL, updated_at=NOW()
-                WHERE job_id=%s
-            """, (json.dumps(summary, allow_nan=False), job_id))
+            try:
+                conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
+                conn.execute("DELETE FROM research_supervised_sample_archives WHERE job_id=%s", (job_id,))
+                conn.execute("DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s", (job_id,))
+                if supervised_rows:
+                    _persist_research_supervised_samples(
+                        conn, job_id, supervised_rows,
+                        uploaded_object_keys=archive_object_keys,
+                    )
+                for trade in satan_rows:
+                    record_satan_outcome(
+                        conn, account_id=account_id,
+                        strategy_name=trade["strategy"],
+                        strategy_version=trade["strategy_version"],
+                        symbol=trade["symbol"], timeframe=trade["timeframe"],
+                        side=trade["direction"], regime=trade["regime"],
+                        entry_timestamp=trade["entry_timestamp"],
+                        entry_price=trade["entry_price"],
+                        exit_profile=trade["exit_profile"],
+                        entry_context=trade.get("market_context") or {},
+                        spread_cost_pips=trade.get("costs_pips"),
+                        commission_cost_pips=None,
+                        slippage_cost_pips=None,
+                        financing_cost_pips=None,
+                        exit_timestamp=trade["exit_timestamp"],
+                        exit_price=trade["exit_price"],
+                        gross_pips=trade["gross_pips"],
+                    )
+                conn.execute("""
+                    UPDATE research_tournament_jobs
+                    SET status='completed', result_json=%s::jsonb, error_code=NULL,
+                        progress_stage='completed', heartbeat_at=NULL, updated_at=NOW()
+                    WHERE job_id=%s
+                """, (json.dumps(summary, allow_nan=False), job_id))
+            except Exception:
+                # This branch runs only for an exception raised by statements
+                # inside the transaction body. Roll back first; delete R2 objects
+                # only if rollback itself succeeds. Commit errors happen during
+                # context exit and therefore remain for the age-gated reconciler.
+                _rollback_and_cleanup_research_archive(conn, archive_object_keys)
+                raise
     except ResearchPaused as exc:
         try:
             with _connect() as event_conn:
