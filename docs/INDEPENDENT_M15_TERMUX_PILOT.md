@@ -14,8 +14,6 @@ The end date is exclusive.
 
 ## 1. Prepare Termux
 
-In Termux:
-
 ```sh
 pkg update -y
 pkg install -y nodejs-lts python git
@@ -83,14 +81,16 @@ npx --yes dukascopy-node -i eurusd -from 2026-12-22 -to 2026-12-23 -t m1 -p bid 
 npx --yes dukascopy-node -i eurusd -from 2026-12-22 -to 2026-12-23 -t m1 -p ask -f csv -v -dir ~/forex-research-pilot/m1 -fn eurusd-m1-ask
 ```
 
-Then use the paired-candle converter (it requires identical minute timestamps,
-keeps only complete 15-minute groups, builds BID-side OHLC and calculates a
-nearest-rank p90 from the 15 observed minute-close ASK-BID spreads):
+Then use the paired-candle converter. It accepts unequal timestamp sets,
+pairs only exact matching UTC minutes, and emits an M15 candle only when all 15
+minutes are present on BOTH sides. A missing/one-sided minute causes that entire
+M15 bucket to be excluded; it is never interpolated or bridged. The converter
+prints BID-only/ASK-only counts and the number of incomplete M15 buckets skipped:
 
 ```sh
 python tools/aggregate_dukascopy_m1_bid_ask_to_m15.py \
-  --bid ~/forex-research-pilot/m1/eurusd-m1-bid.csv \
-  --ask ~/forex-research-pilot/m1/eurusd-m1-ask.csv \
+  --bid ~/forex-research-pilot/m1/eurusd-m1-bid-2026-12-22-2026-12-23.csv \
+  --ask ~/forex-research-pilot/m1/eurusd-m1-ask-2026-12-22-2026-12-23.csv \
   --symbol EURUSD \
   --output ~/forex-research-pilot/eurusd_m15.csv
 ```
