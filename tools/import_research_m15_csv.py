@@ -14,9 +14,13 @@ import hashlib
 import math
 import os
 import re
+import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.research_market_calendar import count_missing_m15_bars
 
 import psycopg
 
@@ -117,7 +121,7 @@ def import_csv(path: Path, source: str, reference: str | None, notes: str | None
             cursor.close()
             times = sorted(r[1] for r in items)
             gap_count = sum(
-                max(0, int((b-a).total_seconds() // 900) - 1)
+                count_missing_m15_bars(int(a.timestamp()), int(b.timestamp()))
                 for a,b in zip(times, times[1:])
             )
             conn.execute(
