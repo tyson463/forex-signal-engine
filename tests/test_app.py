@@ -286,8 +286,8 @@ def test_completed_research_job_exposes_persisted_safety_flags(monkeypatch):
             return (
                 "completed", "M15", 8, now, now, payload, None,
                 "completed", None,
-                {"EURUSD": {"pages_fetched": 8, "candles": [{"timestamp": 1}], "complete": True, "metadata": {}}},
-                {"EURUSD": {"complete": True, "quote_state": {"total_pages": 2}}},
+                {"EURUSD": {"pages_fetched": 8, "candles_saved": 1, "complete": True, "coverage_ratio": None, "missing_bar_count": None}},
+                {"EURUSD": {"complete": True, "pages_fetched": 2, "paired_quote_count": 0}},
                 None, 1, 0,
             )
     class Connection:
