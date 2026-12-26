@@ -27,6 +27,7 @@ COMMANDS = {
     "install-test-deps": ["pkg", "install", "-y", "python-pytest"],
     "research-data-download": None,
     "research-data-audit": None,
+    "research-data-gap-diagnosis": None,
 }
 
 
@@ -116,6 +117,26 @@ def run_research_audit(repo: Path) -> tuple[int, str]:
     output += "\nCOMMAND: " + " ".join(command) + "\n" + result.stdout
     return result.returncode, output[-50000:]
 
+def run_research_gap_diagnosis(repo: Path) -> tuple[int, str]:
+    """Compare retained raw BID/ASK M1 files with generated M15 bars; read-only."""
+    worktree = repo.parent / ".forex-research-pipeline-worktree"
+    branch_ref = "research/independent-market-data-pipeline"
+    fetch = subprocess.run(["git", "fetch", "origin", branch_ref], cwd=repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+    output = "FETCH RESEARCH BRANCH\\n" + fetch.stdout
+    if fetch.returncode: return fetch.returncode, output
+    if not (worktree / ".git").exists(): return 2, output + "\\nResearch worktree missing; download task must create it first."
+    sync = subprocess.run(["git", "fetch", "origin", branch_ref], cwd=worktree, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+    output += "\\nSYNC RESEARCH WORKTREE\\n" + sync.stdout
+    if sync.returncode: return sync.returncode, output
+    reset = subprocess.run(["git", "reset", "--hard", "FETCH_HEAD"], cwd=worktree, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+    output += reset.stdout
+    if reset.returncode: return reset.returncode, output
+    command = ["python", "tools/diagnose_research_fx_gaps.py", str(Path.home() / "forex-research-universe")]
+    result = subprocess.run(command, cwd=worktree, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3600)
+    output += "\\nCOMMAND: " + " ".join(command) + "\\n" + result.stdout
+    return result.returncode, output[-50000:]
+
+
 def run_fixed(task: str, repo: Path, branch: str) -> tuple[int, str]:
     # Synchronize only the configured development branch. No checkout of
     # user-supplied refs and no force reset.
@@ -132,6 +153,9 @@ def run_fixed(task: str, repo: Path, branch: str) -> tuple[int, str]:
         return code, (output + "\n" + result)[-50000:]
     if task == "research-data-audit":
         code, result = run_research_audit(repo)
+        return code, (output + "\n" + result)[-50000:]
+    if task == "research-data-gap-diagnosis":
+        code, result = run_research_gap_diagnosis(repo)
         return code, (output + "\n" + result)[-50000:]
     if task == "status":
         command = ["git", "status", "--short", "--branch"]
