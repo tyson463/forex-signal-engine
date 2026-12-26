@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only recovery planning for missing BID/ASK M1 source observations."""
 from __future__ import annotations
-import csv, sys
+import csv, sys, subprocess
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -133,4 +133,19 @@ for start,end,n,peak in sorted(sync_runs,key=lambda x:x[0]):
     else:
         category="SYNCHRONIZED_FEED_GAP_INVESTIGATE"
     print(f"CLASSIFIED start={a.isoformat()} end={z.isoformat()} ny_start={ny.isoformat()} minutes={n} peak_pairs_missing={peak} category={category}")
-print("NOTE Calendar categories are triage only; do not delete or fabricate data. Confirm feed-specific holiday hours before excluding any interval.")
+print("NOTE Calendar categories are triage only; do not delete or fabricate data. Confirm feed-specific holiday hours before excluding any interval.")\n
+# Emit a deterministic, pair-specific recovery manifest alongside the console plan.
+# This is a derived report only; raw BID/ASK inputs and M15 outputs are untouched.
+manifest = ROOT / "recovery_gap_manifest.csv"
+manifest_tool = Path(__file__).with_name("export_research_fx_gap_manifest.py")
+manifest_result = subprocess.run(
+    [sys.executable, str(manifest_tool), str(ROOT), str(manifest)],
+    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800,
+)
+print("PAIR-SPECIFIC GAP MANIFEST")
+print(f"COMMAND: python {manifest_tool.name} {ROOT} {manifest}")
+print(manifest_result.stdout)
+if manifest_result.returncode:
+    raise SystemExit(manifest_result.returncode)
+print(f"MANIFEST_PATH={manifest}")
+
