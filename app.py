@@ -67,6 +67,9 @@ from rejection_events import (ensure_rejection_event_schema, record_rejection_ev
 from broker_deal_audit_store import (ensure_broker_deal_audit_schema, persist_broker_deals,
                                      broker_deal_evidence_summary)
 from cost_complete_validation import m15_data_freshness
+from research_sample_archive import (archive_writes_enabled, load_samples as load_archived_samples,
+    upload_sample_chunks as upload_research_sample_chunks, load_sample_page as load_archived_sample_page,
+    delete_archive_objects)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -93,7 +96,11 @@ def initialize_database_schema() -> None:
         ensure_satan_outcome_schema(conn)
         ensure_rejection_event_schema(conn)
         ensure_broker_deal_audit_schema(conn)
-    _start_research_queue_worker()
+    if os.getenv("RESEARCH_QUEUE_WORKER_ENABLED", "true").strip().lower() == "true":
+        _start_research_queue_worker()
+        logger.info("Research queue worker enabled; mode=DEMO; live_trading_enabled=false")
+    else:
+        logger.info("Research queue worker disabled for API-only role; mode=DEMO; live_trading_enabled=false")
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
 
 
@@ -116,10 +123,37 @@ def _connect():
     return psycopg.connect(_required("DATABASE_URL"), connect_timeout=10)
 
 
-def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: list[dict]) -> int:
-    """Bulk-insert research labels using a psycopg cursor within the caller's transaction."""
+def _persist_research_supervised_samples(
+    conn, job_id: str, supervised_rows: list[dict], *, uploaded_object_keys=None,
+) -> int:
+    """Persist full samples; expose verified R2 keys for rollback-safe cleanup."""
     if not supervised_rows:
         return 0
+    if archive_writes_enabled():
+        try:
+            chunks = upload_research_sample_chunks(job_id, supervised_rows)
+        except Exception as exc:
+            # The chunk uploader already attempts cleanup; preserve any keys it
+            # could not remove so operators/reconciliation can find them.
+            if uploaded_object_keys is not None:
+                uploaded_object_keys.extend(getattr(exc, "orphan_object_keys", []))
+            raise
+        if uploaded_object_keys is not None:
+            uploaded_object_keys.extend(chunk["object_key"] for chunk in chunks)
+        conn.execute("DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s", (job_id,))
+        for archive in chunks:
+            conn.execute("""
+                INSERT INTO research_supervised_sample_archive_chunks (
+                    job_id,chunk_index,start_offset,object_key,row_count,
+                    uncompressed_bytes,compressed_bytes,sha256,archived_at
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,NOW())
+            """, (job_id, archive["chunk_index"], archive["start_offset"],
+                  archive["object_key"], archive["row_count"], archive["uncompressed_bytes"],
+                  archive["compressed_bytes"], archive["sha256"]))
+        logger.info("RESEARCH_ARCHIVE stage=verified job_id=%s chunks=%s rows=%s",
+                    job_id, len(chunks), len(supervised_rows))
+        return len(supervised_rows)
+
     rows = (
         (
             job_id, index, sample["symbol"], sample["strategy"],
@@ -144,6 +178,43 @@ def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: lis
             )
         """, rows)
     return len(supervised_rows)
+
+
+def _rollback_and_cleanup_research_archive(conn, object_keys: list[str]) -> bool:
+    """Clean uploaded objects only after PostgreSQL confirms transaction rollback.
+
+    A commit failure occurs outside the transaction-body handler and deliberately
+    does not call this helper: its outcome is uncertain, so reconciliation is safer
+    than deleting objects that a committed manifest might reference.
+    """
+    try:
+        conn.rollback()
+    except Exception:
+        logger.exception(
+            "RESEARCH_ARCHIVE stage=rollback_uncertain; leaving objects for reconciliation"
+        )
+        return False
+    if not object_keys:
+        return True
+    try:
+        orphan_keys = delete_archive_objects(object_keys)
+    except Exception:
+        logger.exception(
+            "RESEARCH_ARCHIVE stage=rollback_cleanup_error; objects left for reconciliation"
+        )
+        orphan_keys = list(dict.fromkeys(object_keys))
+    if orphan_keys:
+        logger.error(
+            "RESEARCH_ARCHIVE stage=rollback_cleanup_incomplete orphan_object_keys=%s",
+            json.dumps(orphan_keys),
+        )
+    else:
+        logger.info(
+            "RESEARCH_ARCHIVE stage=rollback_cleanup_complete objects=%s",
+            len(set(object_keys)),
+        )
+    return True
+
 
 MARKET_DATA_LEASE_SECONDS = 300
 MARKET_DATA_LEASE_HEARTBEAT_SECONDS = 30
@@ -441,6 +512,31 @@ def _init_schema() -> None:
         conn.execute("""
             CREATE INDEX IF NOT EXISTS research_supervised_samples_group_idx
             ON research_supervised_samples (job_id, independence_group)
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_supervised_sample_archives (
+                job_id TEXT PRIMARY KEY REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
+                object_key TEXT NOT NULL UNIQUE,
+                row_count INTEGER NOT NULL CHECK (row_count >= 0),
+                uncompressed_bytes BIGINT NOT NULL CHECK (uncompressed_bytes >= 0),
+                compressed_bytes BIGINT NOT NULL CHECK (compressed_bytes >= 0),
+                sha256 TEXT NOT NULL,
+                archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_supervised_sample_archive_chunks (
+                job_id TEXT NOT NULL REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
+                chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+                start_offset BIGINT NOT NULL CHECK (start_offset >= 0),
+                object_key TEXT NOT NULL UNIQUE,
+                row_count INTEGER NOT NULL CHECK (row_count > 0),
+                uncompressed_bytes BIGINT NOT NULL CHECK (uncompressed_bytes >= 0),
+                compressed_bytes BIGINT NOT NULL CHECK (compressed_bytes >= 0),
+                sha256 TEXT NOT NULL,
+                archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (job_id, chunk_index)
+            )
         """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS mtf_fallback_runs (
@@ -2390,35 +2486,49 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         gc.collect()
         _assert_research_enabled(job_id, "before_persisting_results")
         progress("persisting_research_results")
+        archive_object_keys = []
         with _connect() as conn:
-            conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
-            if supervised_rows:
-                _persist_research_supervised_samples(conn, job_id, supervised_rows)
-            for trade in satan_rows:
-                record_satan_outcome(
-                    conn, account_id=account_id,
-                    strategy_name=trade["strategy"],
-                    strategy_version=trade["strategy_version"],
-                    symbol=trade["symbol"], timeframe=trade["timeframe"],
-                    side=trade["direction"], regime=trade["regime"],
-                    entry_timestamp=trade["entry_timestamp"],
-                    entry_price=trade["entry_price"],
-                    exit_profile=trade["exit_profile"],
-                    entry_context=trade.get("market_context") or {},
-                    spread_cost_pips=trade.get("costs_pips"),
-                    commission_cost_pips=None,
-                    slippage_cost_pips=None,
-                    financing_cost_pips=None,
-                    exit_timestamp=trade["exit_timestamp"],
-                    exit_price=trade["exit_price"],
-                    gross_pips=trade["gross_pips"],
-                )
-            conn.execute("""
-                UPDATE research_tournament_jobs
-                SET status='completed', result_json=%s::jsonb, error_code=NULL,
-                    progress_stage='completed', heartbeat_at=NULL, updated_at=NOW()
-                WHERE job_id=%s
-            """, (json.dumps(summary, allow_nan=False), job_id))
+            try:
+                conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
+                conn.execute("DELETE FROM research_supervised_sample_archives WHERE job_id=%s", (job_id,))
+                conn.execute("DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s", (job_id,))
+                if supervised_rows:
+                    _persist_research_supervised_samples(
+                        conn, job_id, supervised_rows,
+                        uploaded_object_keys=archive_object_keys,
+                    )
+                for trade in satan_rows:
+                    record_satan_outcome(
+                        conn, account_id=account_id,
+                        strategy_name=trade["strategy"],
+                        strategy_version=trade["strategy_version"],
+                        symbol=trade["symbol"], timeframe=trade["timeframe"],
+                        side=trade["direction"], regime=trade["regime"],
+                        entry_timestamp=trade["entry_timestamp"],
+                        entry_price=trade["entry_price"],
+                        exit_profile=trade["exit_profile"],
+                        entry_context=trade.get("market_context") or {},
+                        spread_cost_pips=trade.get("costs_pips"),
+                        commission_cost_pips=None,
+                        slippage_cost_pips=None,
+                        financing_cost_pips=None,
+                        exit_timestamp=trade["exit_timestamp"],
+                        exit_price=trade["exit_price"],
+                        gross_pips=trade["gross_pips"],
+                    )
+                conn.execute("""
+                    UPDATE research_tournament_jobs
+                    SET status='completed', result_json=%s::jsonb, error_code=NULL,
+                        progress_stage='completed', heartbeat_at=NULL, updated_at=NOW()
+                    WHERE job_id=%s
+                """, (json.dumps(summary, allow_nan=False), job_id))
+            except Exception:
+                # This branch runs only for an exception raised by statements
+                # inside the transaction body. Roll back first; delete R2 objects
+                # only if rollback itself succeeds. Commit errors happen during
+                # context exit and therefore remain for the age-gated reconciler.
+                _rollback_and_cleanup_research_archive(conn, archive_object_keys)
+                raise
     except ResearchPaused as exc:
         try:
             with _connect() as event_conn:
@@ -2720,7 +2830,7 @@ def get_research_tournament_samples(
     offset: int = Query(default=0, ge=0, le=1000000),
     x_start_key: str | None = Header(default=None),
 ):
-    """Read a bounded page of persisted, decision-time supervised research samples."""
+    """Read a bounded page from a verified R2 archive or the legacy PostgreSQL table."""
     _require_start_key(x_start_key)
     with _connect() as conn:
         job = conn.execute(
@@ -2729,41 +2839,73 @@ def get_research_tournament_samples(
         ).fetchone()
         if not job:
             raise HTTPException(status_code=404, detail="Research job was not found.")
-        total = conn.execute(
-            "SELECT COUNT(*) FROM research_supervised_samples WHERE job_id=%s",
-            (job_id,),
-        ).fetchone()[0]
-        rows = conn.execute("""
-            SELECT sample_index,symbol,strategy,regime,direction,
-                   entry_timestamp,label_end_timestamp,independence_group,
-                   features_json,target,net_pips,net_r,cluster_sample_weight
-            FROM research_supervised_samples
-            WHERE job_id=%s
-            ORDER BY entry_timestamp,symbol,direction,strategy,sample_index
-            LIMIT %s OFFSET %s
-        """, (job_id, limit, offset)).fetchall()
+        chunk_rows = conn.execute("""
+            SELECT chunk_index,start_offset,object_key,row_count,sha256
+            FROM research_supervised_sample_archive_chunks
+            WHERE job_id=%s ORDER BY start_offset
+        """, (job_id,)).fetchall()
+        archive_manifest = None
+        chunk_manifests = []
+        if chunk_rows:
+            chunk_manifests = [{"chunk_index": int(r[0]), "start_offset": int(r[1]),
+                "object_key": r[2], "row_count": int(r[3]), "sha256": r[4]} for r in chunk_rows]
+            total = sum(item["row_count"] for item in chunk_manifests)
+            rows = None
+        else:
+            archive_row = conn.execute("""
+                SELECT object_key,row_count,sha256 FROM research_supervised_sample_archives
+                WHERE job_id=%s
+            """, (job_id,)).fetchone()
+            if archive_row:
+                archive_manifest = {"object_key": archive_row[0],
+                    "row_count": int(archive_row[1]), "sha256": archive_row[2]}
+                total = archive_manifest["row_count"]
+                rows = None
+            else:
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM research_supervised_samples WHERE job_id=%s",
+                    (job_id,),
+                ).fetchone()[0]
+                rows = conn.execute("""
+                    SELECT sample_index,symbol,strategy,regime,direction,
+                           entry_timestamp,label_end_timestamp,independence_group,
+                           features_json,target,net_pips,net_r,cluster_sample_weight
+                    FROM research_supervised_samples
+                    WHERE job_id=%s
+                    ORDER BY entry_timestamp,symbol,direction,strategy,sample_index
+                    LIMIT %s OFFSET %s
+                """, (job_id, limit, offset)).fetchall()
+
     fields = (
         "sample_index", "symbol", "strategy", "regime", "direction",
         "entry_timestamp", "label_end_timestamp", "independence_group",
         "features", "target", "net_pips", "net_r", "cluster_sample_weight",
     )
-    return {
-        "job_id": job_id,
-        "job_status": job[0],
-        "total_samples": total,
-        "limit": limit,
-        "offset": offset,
-        "samples": [
+    if chunk_manifests:
+        page = load_archived_sample_page(chunk_manifests, offset=offset, limit=limit)
+        samples = [{key: row.get(key) for key in fields} for row in page]
+    elif archive_manifest:
+        archived_rows = load_archived_samples(archive_manifest)
+        page = archived_rows[offset:offset + limit]
+        samples = [{key: row.get(key) for key in fields} for row in page]
+    else:
+        samples = [
             {
                 **dict(zip(fields, row)),
-                # Keep the public API key stable across database row factories.
                 "features": (
                     row[8] if not isinstance(row, dict)
                     else row.get("features", row.get("features_json", {}))
                 ),
             }
             for row in rows
-        ],
+        ]
+    return {
+        "job_id": job_id,
+        "job_status": job[0],
+        "total_samples": total,
+        "limit": limit,
+        "offset": offset,
+        "samples": samples,
         "research_only": True,
         "orders_submitted": False,
     }
