@@ -55,7 +55,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     segment_lengths = {}
     symbol_reports = {}
     totals = {"segments_seen": 0, "segments_used": 0, "candidates": 0,
-              "simulated": 0, "incomplete_horizon_skipped": 0}
+              "simulated": 0, "incomplete_horizon_skipped": 0,
+              "rejected_candidates": 0}
     for symbol, item in sorted(history_result["history"].items()):
         check("before_symbol")
         if not isinstance(item, dict):
@@ -73,6 +74,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             continue
 
         symbol_trades = []
+        symbol_rejections = []
         walk_forward_segments = []
         for segment_number, candles in enumerate(segments):
             check("before_segment")
@@ -90,6 +92,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                 max_holding_bars=max_holding_bars,
             )
             totals["candidates"] += generated["candidate_count"]
+            totals["rejected_candidates"] += generated.get("rejected_candidate_count", 0)
+            symbol_rejections.extend(generated.get("rejections", []))
             segment_trades = []
             for candidate in generated["candidates"]:
                 check("before_candidate_simulation")
@@ -206,6 +210,10 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         symbol_reports[symbol] = {
             "timeframe": period, "segments_seen": len(segments),
             "trade_count": len(symbol_trades),
+            "rejected_candidate_count": len(symbol_rejections),
+            "rejections": symbol_rejections,
+            "rejection_reasons": {reason: sum(1 for item in symbol_rejections if item["reason"] == reason)
+                                  for reason in sorted({item["reason"] for item in symbol_rejections})},
             "metrics": evaluate_tournament(symbol_trades),
             "walk_forward_segments": walk_forward_segments,
             "research_only": True, "orders_submitted": False,
@@ -213,6 +221,47 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
 
     check("before_global_validation")
     all_trades = assign_overlapping_market_groups(all_trades)
+    # Preserve a daily audit trail for every simulated outcome. Values are in
+    # pips and R; no account-currency conversion is implied by these metrics.
+    from collections import defaultdict
+    from datetime import datetime, timezone
+    daily = defaultdict(lambda: {
+        "trade_count": 0, "wins": 0, "losses": 0,
+        "gross_profit_pips": 0.0, "gross_loss_pips": 0.0,
+        "net_pips": 0.0, "net_r": 0.0, "cells": defaultdict(lambda: {
+            "trade_count": 0, "wins": 0, "losses": 0,
+            "gross_profit_pips": 0.0, "gross_loss_pips": 0.0,
+            "net_pips": 0.0, "net_r": 0.0,
+        }),
+    })
+    for trade in all_trades:
+        day = datetime.fromtimestamp(int(trade["entry_timestamp"]), tz=timezone.utc).date().isoformat()
+        cell_key = "|".join((trade["strategy"], trade["symbol"], trade["direction"]))
+        for target in (daily[day], daily[day]["cells"][cell_key]):
+            net = float(trade["net_pips"])
+            target["trade_count"] += 1
+            target["wins"] += int(net > 0)
+            target["losses"] += int(net < 0)
+            target["gross_profit_pips"] += max(net, 0.0)
+            target["gross_loss_pips"] += abs(min(net, 0.0))
+            target["net_pips"] += net
+            target["net_r"] += float(trade["net_r"])
+    daily_performance = {}
+    for day, values in sorted(daily.items()):
+        cells = {}
+        for key, metrics in sorted(values["cells"].items()):
+            cells[key] = {name: round(value, 6) if isinstance(value, float) else value
+                          for name, value in metrics.items()}
+        daily_performance[day] = {
+            **{name: round(value, 6) if isinstance(value, float) else value
+               for name, value in values.items() if name != "cells"},
+            "by_strategy_symbol_direction": cells,
+        }
+    rejected_candidates = [
+        rejection
+        for report in symbol_reports.values()
+        for rejection in report.get("rejections", [])
+    ]
     maximum_period_seconds = max(
         (PERIOD_SECONDS.get(item.get("timeframe"), 0)
          for item in history_result["history"].values() if isinstance(item, dict)),
@@ -350,7 +399,10 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             "commission_included": False, "slippage_included": False,
             "swap_included": False, "production_eligible": False,
         },
-        "totals": totals, "supervised_dataset_summary": supervised_dataset_summary,
+        "totals": totals, "daily_performance": daily_performance,
+        "rejected_candidate_count": len(rejected_candidates),
+        "rejected_candidates": rejected_candidates,
+        "supervised_dataset_summary": supervised_dataset_summary,
         "supervised_model_evaluation": supervised_model_evaluation,
         "supervised_dataset": supervised_dataset,
         "research_only": True, "execution_enabled": False, "orders_submitted": False,
