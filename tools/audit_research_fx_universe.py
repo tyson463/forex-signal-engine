@@ -5,6 +5,7 @@ import csv, hashlib, math, sys
 from collections import defaultdict
 from datetime import date, datetime, timezone
 from pathlib import Path
+from research_market_calendar import count_missing_m15_bars
 
 ROOT = Path(sys.argv[1]).expanduser()
 START = datetime(2026, 3, 26, tzinfo=timezone.utc)
@@ -61,16 +62,17 @@ for pair in PAIRS:
         if invalid: bad.append(f"{pair}/{month}: {invalid} invalid rows")
         stamps.sort()
         gaps=sum(max(0,int((b-a).total_seconds()/900)-1) for a,b in zip(stamps,stamps[1:]))
+        market_open_gaps=sum(count_missing_m15_bars(int(a.timestamp()),int(b.timestamp())) for a,b in zip(stamps,stamps[1:]))
         total_rows+=count; total_bytes+=path.stat().st_size
         pair_rows[pair]+=count; pair_chunks[pair]+=1
-        reports.append((pair,month,count,stamps[0].isoformat() if stamps else "-",stamps[-1].isoformat() if stamps else "-",gaps,digest[:12]))
+        reports.append((pair,month,count,stamps[0].isoformat() if stamps else "-",stamps[-1].isoformat() if stamps else "-",gaps,market_open_gaps,digest[:12]))
 print(f"ROOT={ROOT}")
 print(f"EXPECTED_CHUNKS={len(PAIRS)*len(MONTHS)} PRESENT={len(reports)} MISSING={len(missing)}")
 print(f"TOTAL_ROWS={total_rows} TOTAL_SIZE_MB={total_bytes/1048576:.2f}")
 for pair in PAIRS:
     print(f"PAIR {pair} chunks={pair_chunks[pair]}/{len(MONTHS)} rows={pair_rows[pair]}")
-for pair,month,count,first,last,gaps,digest in reports:
-    print(f"CHUNK {pair} {month} rows={count} first={first} last={last} intrachunk_gaps={gaps} sha256={digest}")
+for pair,month,count,first,last,gaps,market_open_gaps,digest in reports:
+    print(f"CHUNK {pair} {month} rows={count} first={first} last={last} intrachunk_gaps_including_closures={gaps} expected_market_open_gaps={market_open_gaps} sha256={digest}")
 for item in missing: print("MISSING "+item)
 for item in bad: print("ISSUE "+item)
 print(f"AUDIT_STATUS={'PASS' if not missing and not bad and len(reports)==len(PAIRS)*len(MONTHS) else 'FAIL'}")
