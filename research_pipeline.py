@@ -225,6 +225,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     # pips and R; no account-currency conversion is implied by these metrics.
     from collections import defaultdict
     from datetime import datetime, timezone
+    daily_signal_sets = defaultdict(set)
+    cell_signal_sets = defaultdict(set)
     daily = defaultdict(lambda: {
         "trade_count": 0, "wins": 0, "losses": 0,
         "gross_profit_pips": 0.0, "gross_loss_pips": 0.0,
@@ -236,7 +238,10 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     })
     for trade in all_trades:
         day = datetime.fromtimestamp(int(trade["entry_timestamp"]), tz=timezone.utc).date().isoformat()
-        cell_key = "|".join((trade["strategy"], trade["symbol"], trade["direction"]))
+        cell_key = "|".join((trade["strategy"], trade["symbol"], trade["direction"], trade["exit_profile"]))
+        signal_key = (trade["strategy"], trade["symbol"], trade["direction"], int(trade["entry_timestamp"]))
+        daily_signal_sets[day].add(signal_key)
+        cell_signal_sets[(day, cell_key)].add(signal_key)
         for target in (daily[day], daily[day]["cells"][cell_key]):
             net = float(trade["net_pips"])
             target["trade_count"] += 1
@@ -255,7 +260,11 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         daily_performance[day] = {
             **{name: round(value, 6) if isinstance(value, float) else value
                for name, value in values.items() if name != "cells"},
-            "by_strategy_symbol_direction": cells,
+            "unique_signal_count": len(daily_signal_sets[day]),
+            "by_strategy_symbol_direction_and_exit_profile": {
+                key: {**metrics, "unique_signal_count": len(cell_signal_sets[(day, key)])}
+                for key, metrics in cells.items()
+            },
         }
     rejected_candidates = [
         rejection
