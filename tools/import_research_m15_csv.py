@@ -117,7 +117,7 @@ def import_csv(path: Path, source: str, reference: str | None, notes: str | None
             cursor.close()
             times = sorted(r[1] for r in items)
             gap_count = sum(
-                int((b-a).total_seconds() > 900)
+                max(0, int((b-a).total_seconds() // 900) - 1)
                 for a,b in zip(times, times[1:])
             )
             conn.execute(
