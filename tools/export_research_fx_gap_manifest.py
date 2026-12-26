@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from research_market_calendar import fx_market_open
+from research_market_calendar import fx_market_open, planner_only_coverage_class
 
 ROOT = Path(sys.argv[1]).expanduser()
 OUTPUT = Path(sys.argv[2]).expanduser() if len(sys.argv) > 2 else None
@@ -87,6 +87,7 @@ def main() -> int:
     rows: list[dict[str, str | int]] = []
     errors = 0
     quality = Counter()
+    quality_by_pair_month = {}
     planner_scope = Counter()
     expanded_scope = Counter()
     planner_minutes = {}
@@ -98,15 +99,19 @@ def main() -> int:
             folder = ROOT / pair / month
             bids = sorted((folder / "bid").glob("*.csv"))
             asks = sorted((folder / "ask").glob("*.csv"))
+            pair_quality = Counter()
             if len(bids) != 1 or len(asks) != 1:
+                quality_by_pair_month[(pair, month)] = pair_quality
                 print(f"ERROR {pair} {month}: expected one BID and one ASK CSV; found {len(bids)}/{len(asks)}", file=sys.stderr)
                 errors += 1
                 continue
 
             bid, bid_stats = read_stamps(bids[0])
             ask, ask_stats = read_stamps(asks[0])
-            quality.update({f"bid_{k}": v for k, v in bid_stats.items()})
-            quality.update({f"ask_{k}": v for k, v in ask_stats.items()})
+            pair_quality.update({f"bid_{k}": v for k, v in bid_stats.items()})
+            pair_quality.update({f"ask_{k}": v for k, v in ask_stats.items()})
+            quality_by_pair_month[(pair, month)] = pair_quality
+            quality.update(pair_quality)
             observed = bid | ask
             if not observed:
                 print(f"ERROR {pair} {month}: no parseable aligned raw timestamps", file=sys.stderr)
@@ -178,6 +183,10 @@ def main() -> int:
     expanded_total = sum(expanded_scope.values())
     quality_keys = ["bid_data_rows", "bid_accepted_timestamp_rows", "bid_invalid_timestamp_rows", "bid_off_minute_rows", "bid_duplicate_timestamp_rows", "bid_missing_timestamp_header", "ask_data_rows", "ask_accepted_timestamp_rows", "ask_invalid_timestamp_rows", "ask_off_minute_rows", "ask_duplicate_timestamp_rows", "ask_missing_timestamp_header"]
     print("RAW_FILE_QUALITY " + " ".join(f"{k}={quality.get(k, 0)}" for k in quality_keys), file=sys.stderr)
+    print("RAW_FILE_QUALITY_PAIR_MONTH_BEGIN", file=sys.stderr)
+    for (pair, month), stats in sorted(quality_by_pair_month.items()):
+        print(f"RAW_FILE_QUALITY_PAIR_MONTH pair={pair} month={month} " + " ".join(f"{k}={stats.get(k, 0)}" for k in quality_keys), file=sys.stderr)
+    print("RAW_FILE_QUALITY_PAIR_MONTH_END", file=sys.stderr)
     scope_keys = ["both_sides_missing_minutes", "bid_only_missing_minutes", "ask_only_missing_minutes"]
     print("PLANNER_SCOPE " + " ".join(f"{k}={planner_scope.get(k, 0)}" for k in scope_keys) + f" total={planner_total}", file=sys.stderr)
     print("EXPANDED_REVIEW_SCOPE " + " ".join(f"{k}={expanded_scope.get(k, 0)}" for k in scope_keys) + f" total={expanded_total}", file=sys.stderr)
@@ -194,7 +203,7 @@ def main() -> int:
     for key in planner_only:
         pair, month, stamp = key
         lo, hi = coverage_bounds[(pair, month)]
-        bucket = "PARTIAL_FIRST_LAST_M15_COVERAGE_EDGE" if stamp < lo or stamp > hi else "PLANNER_ONLY_WITHIN_OBSERVED_COVERAGE"
+        bucket = planner_only_coverage_class(stamp, lo, hi)
         delta_buckets[bucket] += 1
         pair_month_delta[(pair, month, bucket)] += 1
         side_buckets[(bucket, planner_minutes[key])] += 1
