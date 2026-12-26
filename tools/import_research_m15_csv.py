@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import math
 import os
 import re
 from collections import defaultdict
@@ -50,13 +51,13 @@ def read_rows(path: Path):
                 if stamp.second or stamp.microsecond or stamp.minute % 15:
                     raise ValueError("timestamp is not aligned to an M15 boundary")
                 prices = {key: float(row[key]) for key in ("open", "high", "low", "close")}
-                if any(value <= 0 for value in prices.values()):
+                if any(not math.isfinite(value) or value <= 0 for value in prices.values()):
                     raise ValueError("non-positive OHLC")
                 if prices["high"] < max(prices.values()) or prices["low"] > min(prices.values()):
                     raise ValueError("inconsistent OHLC range")
                 volume = int(row["tick_volume"]) if row.get("tick_volume", "").strip() else None
                 spread = float(row["spread_pips"]) if row.get("spread_pips", "").strip() else None
-                if volume is not None and volume < 0 or spread is not None and spread < 0:
+                if volume is not None and volume < 0 or spread is not None and (not math.isfinite(spread) or spread < 0):
                     raise ValueError("negative volume or spread")
                 accepted.append((symbol, stamp, prices["open"], prices["high"],
                                  prices["low"], prices["close"], volume, spread))
@@ -94,7 +95,8 @@ def import_csv(path: Path, source: str, reference: str | None, notes: str | None
         ).fetchone()[0]
         inserted = 0
         for symbol, items in grouped.items():
-            result = conn.executemany(
+            cursor = conn.cursor()
+            cursor.executemany(
                 """INSERT INTO research_market_candles
                    (symbol,timeframe,candle_at,open,high,low,close,tick_volume,
                     spread_pips,source_name,source_batch_id)
@@ -102,7 +104,8 @@ def import_csv(path: Path, source: str, reference: str | None, notes: str | None
                    ON CONFLICT (symbol,timeframe,candle_at) DO NOTHING""",
                 [(r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],source,batch_id) for r in items],
             )
-            inserted += max(result or 0, 0)
+            inserted += max(cursor.rowcount, 0)
+            cursor.close()
             times = sorted(r[1] for r in items)
             gap_count = sum(
                 int((b-a).total_seconds() > 900)
