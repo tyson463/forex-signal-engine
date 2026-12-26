@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Aggregate paired Dukascopy M1 BID/ASK candles into cost-aware M15 CSV.
+"""Aggregate Dukascopy M1 BID/ASK candles into cost-aware M15 CSV.
 
-The output is compatible with tools/import_research_m15_csv.py. Spread is the
-nearest-rank p90 of minute-close ASK-BID spreads within each M15 bar. This is
-an observed candle-close spread proxy, not tick-level intrabar spread history.
+Spread is nearest-rank p90 of paired minute-close ASK-BID spreads. This is a
+candle-close proxy, not tick-level intrabar spread history. Any M15 bucket
+without all 15 paired minutes is excluded; unmatched timestamps are reported.
 """
 from __future__ import annotations
 
@@ -53,21 +53,21 @@ def nearest_rank_p90(values: list[float]) -> float:
 
 
 def aggregate(bid: dict[int, dict], ask: dict[int, dict], pip_size: float) -> list[dict]:
-    if set(bid) != set(ask):
-        missing_ask = len(set(bid) - set(ask))
-        missing_bid = len(set(ask) - set(bid))
-        raise ValueError(f"BID/ASK timestamp mismatch: {missing_ask} missing ASK, {missing_bid} missing BID")
-    buckets: dict[int, list[int]] = defaultdict(list)
-    for stamp in bid:
-        buckets[(stamp // M15_MS) * M15_MS].append(stamp)
+    # Build buckets from the union so a one-sided timestamp cannot disappear
+    # from the completeness audit. Only paired timestamps may contribute.
+    buckets: dict[int, set[int]] = defaultdict(set)
+    for stamp in set(bid) | set(ask):
+        buckets[(stamp // M15_MS) * M15_MS].add(stamp)
+
     output = []
-    for start, stamps in sorted(buckets.items()):
-        stamps.sort()
-        # Do not emit partial M15 bars or bridge missing minute bars.
-        if len(stamps) != 15 or stamps != list(range(start, start + M15_MS, M1_MS)):
+    for start, observed_stamps in sorted(buckets.items()):
+        expected = list(range(start, start + M15_MS, M1_MS))
+        # A valid bar requires all 15 minutes on BOTH sides. Never fill,
+        # interpolate, or bridge a missing quote.
+        if sorted(observed_stamps) != expected or any(t not in bid or t not in ask for t in expected):
             continue
-        bid_rows = [bid[t] for t in stamps]
-        spreads = [(ask[t]["close"] - bid[t]["close"]) / pip_size for t in stamps]
+        bid_rows = [bid[t] for t in expected]
+        spreads = [(ask[t]["close"] - bid[t]["close"]) / pip_size for t in expected]
         if any(value < 0 or not math.isfinite(value) for value in spreads):
             raise ValueError(f"Invalid ASK-BID spread in M15 bucket {start}")
         output.append({
@@ -94,9 +94,15 @@ def main() -> int:
         parser.error("--symbol must be a six-letter FX pair")
     pip_size = 0.01 if symbol.endswith("JPY") else 0.0001
     bid, ask = read_side(args.bid), read_side(args.ask)
+    bid_only, ask_only = set(bid) - set(ask), set(ask) - set(bid)
+    bucket_starts = {(t // M15_MS) * M15_MS for t in set(bid) | set(ask)}
     rows = aggregate(bid, ask, pip_size)
+    skipped_buckets = len(bucket_starts) - len(rows)
     if not rows:
-        raise SystemExit("No complete M15 bars with all 15 paired M1 observations")
+        raise SystemExit(
+            "No complete M15 bars with all 15 paired M1 observations; "
+            f"bid_only={len(bid_only)} ask_only={len(ask_only)}"
+        )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=[
@@ -106,8 +112,14 @@ def main() -> int:
         writer.writeheader()
         for row in rows:
             writer.writerow({"symbol": symbol, **row})
-    print(f"symbol={symbol} bid_m1={len(bid)} ask_m1={len(ask)} "
-          f"complete_m15={len(rows)} output={args.output}")
+    print(
+        f"symbol={symbol} bid_m1={len(bid)} ask_m1={len(ask)} "
+        f"bid_only={len(bid_only)} ask_only={len(ask_only)} "
+        f"complete_m15={len(rows)} skipped_incomplete_m15={skipped_buckets} "
+        f"output={args.output}"
+    )
+    if bid_only or ask_only:
+        print("WARNING: unmatched M1 timestamps were not paired; affected M15 buckets were excluded.")
     return 0
 
 
