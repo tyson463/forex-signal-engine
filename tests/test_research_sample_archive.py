@@ -281,3 +281,32 @@ def test_chunk_upload_reports_objects_when_cleanup_also_fails(monkeypatch):
     assert len(orphan_keys) == 2
     assert len(set(orphan_keys)) == 2
     assert all(key.startswith("research-supervised-samples/job-orphan-report/") for key in orphan_keys)
+
+
+
+def test_backfill_cleanup_requires_confirmed_database_rollback(monkeypatch):
+    from scripts import archive_research_samples_to_r2 as backfill
+
+    deleted = []
+    monkeypatch.setattr(backfill, "delete_archive_objects",
+                        lambda keys: deleted.extend(keys) or [])
+
+    class RollbackSucceeds:
+        def rollback(self):
+            pass
+
+    class RollbackFails:
+        def rollback(self):
+            raise RuntimeError("connection lost during rollback")
+
+    keys = ["uploaded-a", "uploaded-b"]
+    assert backfill._rollback_and_cleanup_uploaded_objects(
+        RollbackSucceeds(), keys
+    ) == []
+    assert deleted == keys
+
+    deleted.clear()
+    assert backfill._rollback_and_cleanup_uploaded_objects(
+        RollbackFails(), keys
+    ) == keys
+    assert deleted == []
