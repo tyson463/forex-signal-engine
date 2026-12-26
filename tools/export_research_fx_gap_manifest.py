@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Export a read-only, pair-specific manifest of missing Dukascopy BID/ASK M1 minutes.
-
-This tool does not download, modify, interpolate, aggregate, import, or trade.
-It only identifies missing observations inside each pair/month's observed raw-data
-coverage envelope and labels calendar windows for human/provider-hours review.
-"""
+"""Read-only pair-specific missing BID/ASK M1 manifest and raw-file integrity audit."""
 from __future__ import annotations
 
 import csv
@@ -22,22 +17,39 @@ PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD", "USDCAD",
          "NZDUSD", "EURJPY", "GBPJPY", "EURGBP", "AUDJPY"]
 MONTHS = [f"2026-{m:02d}" for m in range(3, 13)]
 M1_MS = 60_000
+M15_MS = 15 * M1_MS
 NY = ZoneInfo("America/New_York")
 FIELDS = ["pair", "month", "start_utc", "end_utc", "missing_minutes",
           "both_sides_missing_minutes", "bid_only_missing_minutes",
           "ask_only_missing_minutes", "calendar_class", "recovery_disposition"]
 
-def read_stamps(path: Path) -> set[int]:
+
+def read_stamps(path: Path) -> tuple[set[int], Counter]:
+    """Return aligned M1 stamps plus explicit row-quality counters; never silently hide defects."""
     stamps: set[int] = set()
+    stats = Counter()
     with path.open(newline="", encoding="utf-8-sig") as handle:
-        for row in csv.DictReader(handle):
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or "timestamp" not in reader.fieldnames:
+            stats["missing_timestamp_header"] += 1
+            return stamps, stats
+        for row in reader:
+            stats["data_rows"] += 1
+            raw = row.get("timestamp")
             try:
-                stamp = int(row["timestamp"])
-                if stamp % M1_MS == 0:
-                    stamps.add(stamp)
-            except (KeyError, TypeError, ValueError):
+                stamp = int(raw)
+            except (TypeError, ValueError):
+                stats["invalid_timestamp_rows"] += 1
                 continue
-    return stamps
+            if stamp % M1_MS:
+                stats["off_minute_rows"] += 1
+                continue
+            if stamp in stamps:
+                stats["duplicate_timestamp_rows"] += 1
+            stamps.add(stamp)
+            stats["accepted_timestamp_rows"] += 1
+    return stamps, stats
+
 
 def classify(stamp_ms: int) -> tuple[str, str]:
     dt = datetime.fromtimestamp(stamp_ms / 1000, tz=timezone.utc)
@@ -54,9 +66,30 @@ def classify(stamp_ms: int) -> tuple[str, str]:
         return ("CALENDAR_CLOSED_OR_ROLLOVER", "DO_NOT_RECOVER_UNTIL_CALENDAR_VERIFIED")
     return ("OPEN_SESSION_GAP_REVIEW", "CANDIDATE_FOR_TARGETED_PROVIDER_REFETCH")
 
+
+def make_row(pair: str, month: str, run: list[tuple]) -> dict[str, str | int]:
+    start, end = run[0][0], run[-1][0]
+    return {
+        "pair": pair,
+        "month": month,
+        "start_utc": datetime.fromtimestamp(start / 1000, tz=timezone.utc).isoformat(),
+        "end_utc": datetime.fromtimestamp(end / 1000, tz=timezone.utc).isoformat(),
+        "missing_minutes": len(run),
+        "both_sides_missing_minutes": sum(1 for item in run if item[1]),
+        "bid_only_missing_minutes": sum(1 for item in run if item[2]),
+        "ask_only_missing_minutes": sum(1 for item in run if item[3]),
+        "calendar_class": run[0][4],
+        "recovery_disposition": run[0][5],
+    }
+
+
 def main() -> int:
     rows: list[dict[str, str | int]] = []
     errors = 0
+    quality = Counter()
+    planner_scope = Counter()
+    expanded_scope = Counter()
+
     for pair in PAIRS:
         for month in MONTHS:
             folder = ROOT / pair / month
@@ -66,12 +99,30 @@ def main() -> int:
                 print(f"ERROR {pair} {month}: expected one BID and one ASK CSV; found {len(bids)}/{len(asks)}", file=sys.stderr)
                 errors += 1
                 continue
-            bid, ask = read_stamps(bids[0]), read_stamps(asks[0])
+
+            bid, bid_stats = read_stamps(bids[0])
+            ask, ask_stats = read_stamps(asks[0])
+            quality.update({f"bid_{k}": v for k, v in bid_stats.items()})
+            quality.update({f"ask_{k}": v for k, v in ask_stats.items()})
             observed = bid | ask
             if not observed:
-                print(f"ERROR {pair} {month}: no parseable raw timestamps", file=sys.stderr)
+                print(f"ERROR {pair} {month}: no parseable aligned raw timestamps", file=sys.stderr)
                 errors += 1
                 continue
+
+            # Exact legacy planner scope: full M15 buckets selected by bucket-start calendar.
+            lo15 = (min(observed) // M15_MS) * M15_MS
+            hi15 = (max(observed) // M15_MS) * M15_MS
+            for bucket in range(lo15, hi15 + M15_MS, M15_MS):
+                if not fx_market_open(bucket // 1000):
+                    continue
+                for stamp in range(bucket, bucket + M15_MS, M1_MS):
+                    if stamp not in bid or stamp not in ask:
+                        planner_scope["both_sides_missing_minutes"] += int(stamp not in bid and stamp not in ask)
+                        planner_scope["bid_only_missing_minutes"] += int(stamp not in bid and stamp in ask)
+                        planner_scope["ask_only_missing_minutes"] += int(stamp in bid and stamp not in ask)
+
+            # Expanded calendar-review scope includes rollover and session/holiday boundary minutes.
             lo = (min(observed) // M1_MS) * M1_MS
             hi = (max(observed) // M1_MS) * M1_MS
             missing = []
@@ -83,11 +134,14 @@ def main() -> int:
                 in_bid, in_ask = stamp in bid, stamp in ask
                 if in_bid and in_ask:
                     continue
+                expanded_scope["both_sides_missing_minutes"] += int(not in_bid and not in_ask)
+                expanded_scope["bid_only_missing_minutes"] += int(not in_bid and in_ask)
+                expanded_scope["ask_only_missing_minutes"] += int(in_bid and not in_ask)
                 calendar_class, disposition = classify(stamp)
                 missing.append((stamp, not in_bid and not in_ask,
                                 not in_bid and in_ask, in_bid and not in_ask,
                                 calendar_class, disposition))
-            # Group only adjacent missing minutes with identical calendar disposition.
+
             run = []
             for item in missing:
                 if run and (item[0] != run[-1][0] + M1_MS or item[4:] != run[-1][4:]):
@@ -109,27 +163,23 @@ def main() -> int:
     totals = Counter()
     for row in rows:
         totals[str(row["calendar_class"])] += int(row["missing_minutes"])
+
+    planner_total = sum(planner_scope.values())
+    expanded_total = sum(expanded_scope.values())
+    print("RAW_FILE_QUALITY " + " ".join(f"{k}={v}" for k, v in sorted(quality.items())), file=sys.stderr)
+    print("PLANNER_SCOPE " + " ".join(f"{k}={v}" for k, v in sorted(planner_scope.items())) + f" total={planner_total}", file=sys.stderr)
+    print("EXPANDED_REVIEW_SCOPE " + " ".join(f"{k}={v}" for k, v in sorted(expanded_scope.items())) + f" total={expanded_total}", file=sys.stderr)
+    print(f"SCOPE_DELTA expanded_minus_planner={expanded_total - planner_total}", file=sys.stderr)
     print("MANIFEST_SUMMARY " + " ".join(f"{key}={value}" for key, value in sorted(totals.items())), file=sys.stderr)
     print(f"MANIFEST_ROWS={len(rows)} INPUT_ERRORS={errors}", file=sys.stderr)
-    print("NOTE: A missing M1 observation is not proof of a provider outage or a tradeable price. Verify Dukascopy instrument-specific session/tick rules before refetching.", file=sys.stderr)
-    return 2 if errors else 0
+    print("NOTE: Missing M1 observations are not proof of a provider outage or tradeable price. Verify Dukascopy instrument-specific session/tick rules before refetching.", file=sys.stderr)
 
-def make_row(pair: str, month: str, run: list[tuple]) -> dict[str, str | int]:
-    start, end = run[0][0], run[-1][0]
-    dt_start = datetime.fromtimestamp(start / 1000, tz=timezone.utc)
-    dt_end = datetime.fromtimestamp(end / 1000, tz=timezone.utc)
-    return {
-        "pair": pair,
-        "month": month,
-        "start_utc": dt_start.isoformat(),
-        "end_utc": dt_end.isoformat(),
-        "missing_minutes": len(run),
-        "both_sides_missing_minutes": sum(1 for item in run if item[1]),
-        "bid_only_missing_minutes": sum(1 for item in run if item[2]),
-        "ask_only_missing_minutes": sum(1 for item in run if item[3]),
-        "calendar_class": run[0][4],
-        "recovery_disposition": run[0][5],
-    }
+    quality_defects = sum(v for k, v in quality.items()
+                          if k.endswith(("invalid_timestamp_rows", "off_minute_rows", "duplicate_timestamp_rows", "missing_timestamp_header")))
+    if quality_defects:
+        print(f"RAW_DATA_QUALITY_DEFECTS={quality_defects}", file=sys.stderr)
+    return 2 if errors or quality_defects else 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
