@@ -109,18 +109,18 @@ def import_csv(path: Path, source: str, reference: str | None, notes: str | None
         inserted = 0
         for symbol, items in grouped.items():
             cursor = conn.cursor()
-            conflict_sql = (\
-                "DO UPDATE SET open=EXCLUDED.open, high=EXCLUDED.high, low=EXCLUDED.low, "\
-                "close=EXCLUDED.close, tick_volume=EXCLUDED.tick_volume, "\
-                "spread_pips=EXCLUDED.spread_pips, source_name=EXCLUDED.source_name, "\
-                "source_batch_id=EXCLUDED.source_batch_id, ingested_at=NOW()"\
-                if replace_existing else "DO NOTHING"\
-            )\
-            cursor.executemany(\
-                """INSERT INTO research_market_candles\
-                   (symbol,timeframe,candle_at,open,high,low,close,tick_volume,\
-                    spread_pips,source_name,source_batch_id)\
-                   VALUES (%s,'M15',%s,%s,%s,%s,%s,%s,%s,%s,%s)\
+            conflict_sql = (
+                "DO UPDATE SET open=EXCLUDED.open, high=EXCLUDED.high, low=EXCLUDED.low, "
+                "close=EXCLUDED.close, tick_volume=EXCLUDED.tick_volume, "
+                "spread_pips=EXCLUDED.spread_pips, source_name=EXCLUDED.source_name, "
+                "source_batch_id=EXCLUDED.source_batch_id, ingested_at=NOW()"
+                if replace_existing else "DO NOTHING"
+            )
+            cursor.executemany(
+                """INSERT INTO research_market_candles
+                   (symbol,timeframe,candle_at,open,high,low,close,tick_volume,
+                    spread_pips,source_name,source_batch_id)
+                   VALUES (%s,'M15',%s,%s,%s,%s,%s,%s,%s,%s,%s)
                    ON CONFLICT (symbol,timeframe,candle_at) """ + conflict_sql,
                 [(r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],source,batch_id) for r in items],
             )
