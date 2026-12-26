@@ -31,7 +31,7 @@ class IndependentHistoryAdapterTests(unittest.TestCase):
 
     def test_splits_at_gaps_without_bridging(self):
         rows = self.make_rows()
-        rows[25]["candle_at"] += timedelta(minutes=15)
+        rows[25]["candle_at"] += timedelta(minutes=30)
         history, _, _, _, quality = build_independent_history(rows)
         item = history["history"]["EURUSD"]
         self.assertEqual(item["gap_count"], 1)
