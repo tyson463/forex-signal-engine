@@ -185,13 +185,14 @@ def main() -> int:
     expanded_only, planner_only = expanded_keys - planner_keys, planner_keys - expanded_keys
     delta_buckets, side_buckets, pair_month_delta = Counter(), Counter(), Counter()
     for key in expanded_only:
-        _, _, stamp = key
+        pair, month, stamp = key
         ny = datetime.fromtimestamp(stamp / 1000, tz=timezone.utc).astimezone(NY)
         bucket = "WEEKDAY_DAILY_ROLLOVER" if ny.weekday() < 4 and ny.hour == 17 and ny.minute < 15 else "OTHER_EXPANDED_ONLY_CALENDAR_BOUNDARY"
         delta_buckets[bucket] += 1
         pair_month_delta[(pair, month, bucket)] += 1
         side_buckets[(bucket, expanded_minutes[key])] += 1
     for key in planner_only:
+        pair, month, stamp = key
         lo, hi = coverage_bounds[(pair, month)]
         bucket = "PARTIAL_FIRST_LAST_M15_COVERAGE_EDGE" if stamp < lo or stamp > hi else "PLANNER_ONLY_WITHIN_OBSERVED_COVERAGE"
         delta_buckets[bucket] += 1
