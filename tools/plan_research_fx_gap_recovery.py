@@ -133,7 +133,8 @@ for start,end,n,peak in sorted(sync_runs,key=lambda x:x[0]):
     else:
         category="SYNCHRONIZED_FEED_GAP_INVESTIGATE"
     print(f"CLASSIFIED start={a.isoformat()} end={z.isoformat()} ny_start={ny.isoformat()} minutes={n} peak_pairs_missing={peak} category={category}")
-print("NOTE Calendar categories are triage only; do not delete or fabricate data. Confirm feed-specific holiday hours before excluding any interval.")\n
+print("NOTE Calendar categories are triage only; do not delete or fabricate data. Confirm feed-specific holiday hours before excluding any interval.")
+
 # Emit a deterministic, pair-specific recovery manifest alongside the console plan.
 # This is a derived report only; raw BID/ASK inputs and M15 outputs are untouched.
 manifest = ROOT / "recovery_gap_manifest.csv"
