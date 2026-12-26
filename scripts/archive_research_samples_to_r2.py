@@ -65,6 +65,8 @@ def main() -> int:
     totals = {"jobs": 0, "rows": 0, "chunks": 0,
               "uncompressed_bytes_estimate": 0, "compressed_bytes_estimate": 0}
     uploaded_object_keys = []
+    conn = None
+    transaction_body_completed = False
     try:
       with psycopg.connect(database_url) as conn:
           # Use one stable snapshot for counts and streamed rows. Dry-run is strictly read-only.
@@ -193,22 +195,53 @@ def main() -> int:
                   "status": "archived_and_verified" if args.apply else "dry_run",
                   "rows": total_rows, "chunks": job_chunks,
                   "uncompressed_bytes": job_uncompressed_bytes, "compressed_bytes": job_bytes,
-                  "compression_ratio": round(job_uncompressed_bytes / job_bytes, 3) if job_bytes else None}))
+                  "compression_ratio": round(job_uncompressed_bytes / job_bytes, 3) if job_bytes else None))
+
+          # If context-manager commit fails after this point, its outcome is
+          # uncertain. Never delete objects that a committed manifest may reference.
+          transaction_body_completed = True
 
     except Exception as original_error:
         if args.apply:
             orphaned = list(getattr(original_error, "orphan_object_keys", []))
             if uploaded_object_keys:
-                try:
-                    orphaned.extend(delete_archive_objects(uploaded_object_keys))
-                except Exception:
-                    # Preserve the original database/upload error; reconciliation
-                    # will identify any remaining objects against committed manifests.
+                if transaction_body_completed:
+                    # The exception may have occurred during COMMIT. Keep every
+                    # uploaded object; the age-gated reconciler will inspect manifests.
+                    orphaned.extend(uploaded_object_keys)
+                    print(
+                        "Archive transaction outcome is uncertain; leaving uploaded "
+                        "objects untouched for reconciliation.",
+                        file=sys.stderr,
+                    )
+                elif conn is not None:
+                    # The failure occurred in the transaction body. Only clean R2
+                    # after PostgreSQL explicitly confirms rollback.
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        orphaned.extend(uploaded_object_keys)
+                        print(
+                            "PostgreSQL rollback could not be confirmed; leaving "
+                            "uploaded objects untouched for reconciliation.",
+                            file=sys.stderr,
+                        )
+                    else:
+                        try:
+                            orphaned.extend(delete_archive_objects(
+                                list(dict.fromkeys(uploaded_object_keys + orphaned))
+                            ))
+                        except Exception:
+                            # Preserve the original failure and report keys for the
+                            # read-only/age-gated reconciler.
+                            orphaned.extend(uploaded_object_keys)
+                else:
+                    # Connection establishment failed before a transaction existed.
                     orphaned.extend(uploaded_object_keys)
             orphaned = list(dict.fromkeys(orphaned))
             if orphaned:
                 print(json.dumps({
-                    "status": "cleanup_incomplete",
+                    "status": "cleanup_incomplete_or_outcome_uncertain",
                     "orphan_object_keys": orphaned,
                     "original_error": str(original_error),
                     "reconciliation_command": "python scripts/reconcile_research_sample_archive.py",
