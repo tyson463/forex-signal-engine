@@ -183,10 +183,6 @@ def main() -> int:
     expanded_total = sum(expanded_scope.values())
     quality_keys = ["bid_data_rows", "bid_accepted_timestamp_rows", "bid_invalid_timestamp_rows", "bid_off_minute_rows", "bid_duplicate_timestamp_rows", "bid_missing_timestamp_header", "ask_data_rows", "ask_accepted_timestamp_rows", "ask_invalid_timestamp_rows", "ask_off_minute_rows", "ask_duplicate_timestamp_rows", "ask_missing_timestamp_header"]
     print("RAW_FILE_QUALITY " + " ".join(f"{k}={quality.get(k, 0)}" for k in quality_keys), file=sys.stderr)
-    print("RAW_FILE_QUALITY_PAIR_MONTH_BEGIN", file=sys.stderr)
-    for (pair, month), stats in sorted(quality_by_pair_month.items()):
-        print(f"RAW_FILE_QUALITY_PAIR_MONTH pair={pair} month={month} " + " ".join(f"{k}={stats.get(k, 0)}" for k in quality_keys), file=sys.stderr)
-    print("RAW_FILE_QUALITY_PAIR_MONTH_END", file=sys.stderr)
     scope_keys = ["both_sides_missing_minutes", "bid_only_missing_minutes", "ask_only_missing_minutes"]
     print("PLANNER_SCOPE " + " ".join(f"{k}={planner_scope.get(k, 0)}" for k in scope_keys) + f" total={planner_total}", file=sys.stderr)
     print("EXPANDED_REVIEW_SCOPE " + " ".join(f"{k}={expanded_scope.get(k, 0)}" for k in scope_keys) + f" total={expanded_total}", file=sys.stderr)
@@ -208,13 +204,7 @@ def main() -> int:
         pair_month_delta[(pair, month, bucket)] += 1
         side_buckets[(bucket, planner_minutes[key])] += 1
     print("SCOPE_RECONCILIATION " + " ".join(f"{k}={delta_buckets.get(k, 0)}" for k in ["WEEKDAY_DAILY_ROLLOVER", "OTHER_EXPANDED_ONLY_CALENDAR_BOUNDARY", "PARTIAL_FIRST_LAST_M15_COVERAGE_EDGE", "PLANNER_ONLY_WITHIN_OBSERVED_COVERAGE"]) + f" expanded_only={len(expanded_only)} planner_only={len(planner_only)} net_delta={len(expanded_only)-len(planner_only)}", file=sys.stderr)
-    for (pair, month, bucket), count in sorted(pair_month_delta.items()):
-        print(f"SCOPE_RECONCILIATION_PAIR_MONTH pair={pair} month={month} bucket={bucket} count={count}", file=sys.stderr)
-    for (bucket, kind), count in sorted(side_buckets.items()):
-        print(f"SCOPE_RECONCILIATION_SIDE bucket={bucket} {kind}={count}", file=sys.stderr)
     print(f"SCOPE_RECONCILIATION_ASSERT net_delta={len(expanded_only)-len(planner_only)} expected_delta={expanded_total-planner_total} overlap={len(planner_keys & expanded_keys)} duplicate_classifications={sum(delta_buckets.values())-(len(expanded_only)+len(planner_only))}", file=sys.stderr)
-    for (pair, month), (lo, hi) in sorted(coverage_bounds.items()):
-        print(f"OBSERVED_COVERAGE pair={pair} month={month} first_m1_utc={datetime.fromtimestamp(lo/1000,tz=timezone.utc).isoformat()} last_m1_utc={datetime.fromtimestamp(hi/1000,tz=timezone.utc).isoformat()}", file=sys.stderr)
     print(f"SCOPE_DELTA expanded_minus_planner={expanded_total - planner_total}", file=sys.stderr)
     print("MANIFEST_SUMMARY " + " ".join(f"{key}={value}" for key, value in sorted(totals.items())), file=sys.stderr)
     print(f"MANIFEST_ROWS={len(rows)} INPUT_ERRORS={errors}", file=sys.stderr)
@@ -240,7 +230,7 @@ def main() -> int:
         (len(expanded_only) - len(planner_only)) == (expanded_total - planner_total)
         and sum(delta_buckets.values()) == len(expanded_only) + len(planner_only)
         and pair_month_delta_sum == len(expanded_only) + len(planner_only)
-        and not (planner_keys & expanded_keys) is None
+        and len(planner_keys & expanded_keys) == sum(1 for key in planner_keys if key in expanded_keys)
     )
     complete = quality_rows == expected_pair_months and coverage_rows == expected_pair_months
     print(
@@ -248,7 +238,11 @@ def main() -> int:
         f"expected_pair_months={expected_pair_months} quality_pair_month_rows={quality_rows} "
         f"coverage_pair_month_rows={coverage_rows} quality_aggregate_reconciles={int(quality_sum_ok)} "
         f"planner_scope_reconciles={int(scope_sets_ok)} pair_month_delta_rows={len(pair_month_delta)} "
-        f"pair_month_delta_total={pair_month_delta_sum} reconciliation_ok={int(reconciliation_ok)} "
+        f"pair_month_delta_total={pair_month_delta_sum} rollover_delta={delta_buckets.get('WEEKDAY_DAILY_ROLLOVER', 0)} "
+        f"coverage_edge_delta={delta_buckets.get('PARTIAL_FIRST_LAST_M15_COVERAGE_EDGE', 0)} "
+        f"other_delta={delta_buckets.get('OTHER_EXPANDED_ONLY_CALENDAR_BOUNDARY', 0)} "
+        f"within_coverage_planner_only={delta_buckets.get('PLANNER_ONLY_WITHIN_OBSERVED_COVERAGE', 0)} "
+        f"reconciliation_ok={int(reconciliation_ok)} "
         f"quality_defects={quality_defects} input_errors={errors} complete={int(complete)}",
         file=sys.stderr,
     )
