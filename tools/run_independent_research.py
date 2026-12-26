@@ -11,7 +11,15 @@ import json
 import math
 import os
 import sys
+from pathlib import Path
 from uuid import uuid4
+
+# When invoked as `python tools/run_independent_research.py`, Python places
+# tools/ (not the repository root) at sys.path[0]. Add the checkout root so
+# root-level research modules and the tools namespace resolve consistently.
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 import psycopg
 
