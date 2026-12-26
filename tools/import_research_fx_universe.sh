@@ -45,6 +45,7 @@ expected={"EURUSD","GBPUSD","USDJPY","USDCHF","AUDUSD","USDCAD","NZDUSD","EURJPY
 with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
     rows=conn.execute("""
       SELECT symbol,count(*) AS candles,count(spread_pips) AS spread_rows,
+             count(*) FILTER (WHERE source_name='dukascopy_m1_bid_ask_aggregated') AS dukascopy_rows,
              min(candle_at),max(candle_at),count(DISTINCT candle_at::date) AS days
       FROM research_market_candles
       WHERE timeframe='M15' AND candle_at >= %s::timestamptz AND candle_at < %s::timestamptz
@@ -53,11 +54,11 @@ with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
     symbols={r[0] for r in rows}
     print("POST_IMPORT_COVERAGE")
     for r in rows:
-        print(f"PAIR {r[0]} candles={r[1]} spread_rows={r[2]} first={r[3]} last={r[4]} days={r[5]}")
+        print(f"PAIR {r[0]} candles={r[1]} spread_rows={r[2]} dukascopy_rows={r[3]} first={r[4]} last={r[5]} days={r[6]}")
     if symbols != expected:
         raise SystemExit(f"ERROR: expected 11 FX pairs, got {sorted(symbols)}")
-    if any(r[1] <= 0 or r[1] != r[2] for r in rows):
-        raise SystemExit("ERROR: empty candle series or incomplete spread coverage")
+    if any(r[1] <= 0 or r[1] != r[2] or r[1] != r[3] for r in rows):
+        raise SystemExit("ERROR: empty series, incomplete spread coverage, or mixed source provenance")
     enabled=conn.execute("SELECT enabled FROM research_runtime_control WHERE id=1").fetchone()[0]
     if enabled is not False:
         raise SystemExit("ERROR: research runtime unexpectedly enabled")
