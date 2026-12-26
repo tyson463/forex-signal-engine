@@ -66,24 +66,27 @@ def aggregate_position_deal_pnl(deals):
             })
             row["deal_ids"].append(deal_id)
 
-            if _has_field(deal, "commission"):
-                if not _has_field(deal, "moneyDigits"):
-                    raise ValueError("deal_commission_precision_missing")
-                row["commission"] += _amount(
-                    deal.commission, int(deal.moneyDigits), "deal_commission"
-                )
+            if not _has_field(deal, "commission"):
+                raise ValueError("deal_commission_missing")
+            if not _has_field(deal, "moneyDigits"):
+                raise ValueError("deal_commission_precision_missing")
+            row["commission"] += _amount(
+                deal.commission, int(deal.moneyDigits), "deal_commission"
+            )
 
             if detail is not None:
                 row["has_close_deal"] = True
                 if not _has_field(detail, "moneyDigits"):
                     raise ValueError("close_detail_precision_missing")
+                for required_field in ("grossProfit", "swap", "pnlConversionFee"):
+                    if not _has_field(detail, required_field):
+                        raise ValueError(f"close_{required_field}_missing")
                 digits = int(detail.moneyDigits)
                 row["gross_profit"] += _amount(detail.grossProfit, digits, "gross_profit")
                 row["swap"] += _amount(detail.swap, digits, "swap")
-                if _has_field(detail, "pnlConversionFee"):
-                    row["pnl_conversion_fee"] += _amount(
-                        detail.pnlConversionFee, digits, "pnl_conversion_fee"
-                    )
+                row["pnl_conversion_fee"] += _amount(
+                    detail.pnlConversionFee, digits, "pnl_conversion_fee"
+                )
                 if (_has_field(detail, "commission")
                         and not _has_field(deal, "commission")
                         and _amount(detail.commission, digits, "close_commission") != 0):

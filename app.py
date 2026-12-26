@@ -61,6 +61,15 @@ from daily_profit_objective import evaluate_daily_profit_objective
 from research_history import fetch_demo_research_history
 from research_pipeline import run_research_tournament
 from research_spread_costs import collect_empirical_spread_costs
+from satan_outcome_store import ensure_satan_outcome_schema, record_satan_outcome
+from rejection_events import (ensure_rejection_event_schema, record_rejection_event,
+                              daily_rejection_event_summary, rejection_event_summary)
+from broker_deal_audit_store import (ensure_broker_deal_audit_schema, persist_broker_deals,
+                                     broker_deal_evidence_summary)
+from cost_complete_validation import m15_data_freshness
+from research_sample_archive import (archive_writes_enabled, load_samples as load_archived_samples,
+    upload_sample_chunks as upload_research_sample_chunks, load_sample_page as load_archived_sample_page,
+    delete_archive_objects)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -84,7 +93,14 @@ def initialize_database_schema() -> None:
         ensure_order_ledger(conn)
         ensure_strategy_observation_schema(conn)
         ensure_strategy_lifecycle_schema(conn)
-    _start_research_queue_worker()
+        ensure_satan_outcome_schema(conn)
+        ensure_rejection_event_schema(conn)
+        ensure_broker_deal_audit_schema(conn)
+    if os.getenv("RESEARCH_QUEUE_WORKER_ENABLED", "true").strip().lower() == "true":
+        _start_research_queue_worker()
+        logger.info("Research queue worker enabled; mode=DEMO; live_trading_enabled=false")
+    else:
+        logger.info("Research queue worker disabled for API-only role; mode=DEMO; live_trading_enabled=false")
     logger.info("Database schema initialization completed; mode=DEMO; live_trading_enabled=false")
 
 
@@ -107,10 +123,37 @@ def _connect():
     return psycopg.connect(_required("DATABASE_URL"), connect_timeout=10)
 
 
-def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: list[dict]) -> int:
-    """Bulk-insert research labels using a psycopg cursor within the caller's transaction."""
+def _persist_research_supervised_samples(
+    conn, job_id: str, supervised_rows: list[dict], *, uploaded_object_keys=None,
+) -> int:
+    """Persist full samples; expose verified R2 keys for rollback-safe cleanup."""
     if not supervised_rows:
         return 0
+    if archive_writes_enabled():
+        try:
+            chunks = upload_research_sample_chunks(job_id, supervised_rows)
+        except Exception as exc:
+            # The chunk uploader already attempts cleanup; preserve any keys it
+            # could not remove so operators/reconciliation can find them.
+            if uploaded_object_keys is not None:
+                uploaded_object_keys.extend(getattr(exc, "orphan_object_keys", []))
+            raise
+        if uploaded_object_keys is not None:
+            uploaded_object_keys.extend(chunk["object_key"] for chunk in chunks)
+        conn.execute("DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s", (job_id,))
+        for archive in chunks:
+            conn.execute("""
+                INSERT INTO research_supervised_sample_archive_chunks (
+                    job_id,chunk_index,start_offset,object_key,row_count,
+                    uncompressed_bytes,compressed_bytes,sha256,archived_at
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,NOW())
+            """, (job_id, archive["chunk_index"], archive["start_offset"],
+                  archive["object_key"], archive["row_count"], archive["uncompressed_bytes"],
+                  archive["compressed_bytes"], archive["sha256"]))
+        logger.info("RESEARCH_ARCHIVE stage=verified job_id=%s chunks=%s rows=%s",
+                    job_id, len(chunks), len(supervised_rows))
+        return len(supervised_rows)
+
     rows = (
         (
             job_id, index, sample["symbol"], sample["strategy"],
@@ -135,6 +178,43 @@ def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: lis
             )
         """, rows)
     return len(supervised_rows)
+
+
+def _rollback_and_cleanup_research_archive(conn, object_keys: list[str]) -> bool:
+    """Clean uploaded objects only after PostgreSQL confirms transaction rollback.
+
+    A commit failure occurs outside the transaction-body handler and deliberately
+    does not call this helper: its outcome is uncertain, so reconciliation is safer
+    than deleting objects that a committed manifest might reference.
+    """
+    try:
+        conn.rollback()
+    except Exception:
+        logger.exception(
+            "RESEARCH_ARCHIVE stage=rollback_uncertain; leaving objects for reconciliation"
+        )
+        return False
+    if not object_keys:
+        return True
+    try:
+        orphan_keys = delete_archive_objects(object_keys)
+    except Exception:
+        logger.exception(
+            "RESEARCH_ARCHIVE stage=rollback_cleanup_error; objects left for reconciliation"
+        )
+        orphan_keys = list(dict.fromkeys(object_keys))
+    if orphan_keys:
+        logger.error(
+            "RESEARCH_ARCHIVE stage=rollback_cleanup_incomplete orphan_object_keys=%s",
+            json.dumps(orphan_keys),
+        )
+    else:
+        logger.info(
+            "RESEARCH_ARCHIVE stage=rollback_cleanup_complete objects=%s",
+            len(set(object_keys)),
+        )
+    return True
+
 
 MARKET_DATA_LEASE_SECONDS = 300
 MARKET_DATA_LEASE_HEARTBEAT_SECONDS = 30
@@ -432,6 +512,31 @@ def _init_schema() -> None:
         conn.execute("""
             CREATE INDEX IF NOT EXISTS research_supervised_samples_group_idx
             ON research_supervised_samples (job_id, independence_group)
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_supervised_sample_archives (
+                job_id TEXT PRIMARY KEY REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
+                object_key TEXT NOT NULL UNIQUE,
+                row_count INTEGER NOT NULL CHECK (row_count >= 0),
+                uncompressed_bytes BIGINT NOT NULL CHECK (uncompressed_bytes >= 0),
+                compressed_bytes BIGINT NOT NULL CHECK (compressed_bytes >= 0),
+                sha256 TEXT NOT NULL,
+                archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_supervised_sample_archive_chunks (
+                job_id TEXT NOT NULL REFERENCES research_tournament_jobs(job_id) ON DELETE CASCADE,
+                chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+                start_offset BIGINT NOT NULL CHECK (start_offset >= 0),
+                object_key TEXT NOT NULL UNIQUE,
+                row_count INTEGER NOT NULL CHECK (row_count > 0),
+                uncompressed_bytes BIGINT NOT NULL CHECK (uncompressed_bytes >= 0),
+                compressed_bytes BIGINT NOT NULL CHECK (compressed_bytes >= 0),
+                sha256 TEXT NOT NULL,
+                archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (job_id, chunk_index)
+            )
         """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS mtf_fallback_runs (
@@ -1852,6 +1957,31 @@ def _recover_research_queue_jobs() -> None:
                     AND newer.status IN ('queued','starting','running','completed')
               )
         """)
+        # A work-budget pause is a safe checkpoint, not a terminal state.
+        # Requeue it only when research is enabled and no newer job supersedes it.
+        # The queue claim remains atomic, and the history/spread JSON checkpoints
+        # are deliberately left untouched for the next bounded execution slice.
+        conn.execute("""
+            UPDATE research_tournament_jobs AS paused
+            SET status='queued', error_code=NULL,
+                progress_stage='budget_checkpoint_requeued',
+                heartbeat_at=NULL, updated_at=NOW()
+            WHERE paused.status='paused'
+              AND paused.error_code='research_run_budget_reached'
+              AND EXISTS (
+                  SELECT 1 FROM research_runtime_control AS control
+                  WHERE control.id=1 AND control.enabled=TRUE
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM research_tournament_jobs AS active
+                  WHERE active.status IN ('starting','running')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM research_tournament_jobs AS newer
+                  WHERE newer.created_at > paused.created_at
+                    AND newer.status IN ('queued','starting','running','completed')
+              )
+        """)
 
 
 class ResearchPaused(Exception):
@@ -1887,6 +2017,8 @@ def _claim_next_research_job():
             WITH next_job AS (
                 SELECT job.job_id FROM research_tournament_jobs AS job
                 WHERE job.status='queued'
+                  AND (job.error_code IS DISTINCT FROM 'm15_market_data_not_fresh'
+                       OR job.updated_at < NOW() - INTERVAL '15 minutes')
                   AND EXISTS (SELECT 1 FROM research_runtime_control AS control
                               WHERE control.id=1 AND control.enabled=TRUE)
                   -- One research tournament at a time across all app instances.
@@ -1966,7 +2098,7 @@ def _research_history_coverage(history: dict, spread_costs: dict) -> dict:
 def _research_tournament_summary(tournament: dict) -> dict:
     """Persist every decision-grade strategy research report, not just aggregates."""
     report_keys = (
-        "symbols", "trade_count", "tournament", "directional_tournament",
+        "symbols", "trade_count", "daily_strategy_outcomes", "tournament", "directional_tournament",
         "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
         "specialist_promotion_gate", "specialist_validation",
         "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
@@ -2190,6 +2322,39 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         if len(demo_accounts) != 1:
             raise RuntimeError("exactly_one_classified_demo_account_required")
         account_id = int(demo_accounts[0]["ctidTraderAccountId"])
+        if timeframe == "M15":
+            # A small live-edge probe prevents a queued M15 research run from
+            # consuming historical pages while the broker feed is stale/closed.
+            freshness_probe = fetch_demo_historical_candles(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                symbol="EURUSD", period="M15", count=200, timeout=25,
+                authorized_accounts=accounts,
+            )
+            freshness = m15_data_freshness(
+                freshness_probe.get("candles", []),
+                now_timestamp=int(datetime.now(timezone.utc).timestamp()),
+            )
+            if (freshness_probe.get("mode") != "DEMO"
+                    or freshness_probe.get("read_only") is not True
+                    or freshness_probe.get("orders_submitted") is not False
+                    or not freshness.get("fresh")):
+                reason = freshness.get("reason", "UNVERIFIED_M15_PROBE")
+                try:
+                    with _connect() as event_conn:
+                        record_rejection_event(
+                            event_conn, event_key=f"m15-freshness:{job_id}:{uuid4().hex}",
+                            stage="MARKET_DATA", reason_code=f"M15_{reason}",
+                            source_component="research_tournament_job",
+                            event_status="BLOCKED", correlation_id=job_id,
+                            symbol="EURUSD",
+                            reason_detail="M15 research deferred until the broker provides fresh completed candles.",
+                            context={"freshness": freshness, "orders_submitted": False,
+                                     "probe_candle_count": freshness_probe.get("returned_count", 0)},
+                        )
+                except Exception:
+                    logger.exception("Could not persist M15 freshness deferral; job_id=%s", job_id)
+                raise ResearchPaused("m15_market_data_not_fresh")
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "before_historical_collection")
         progress("historical_candle_collection_start")
@@ -2310,6 +2475,10 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "orders_submitted": False,
         })
         supervised_rows = tournament.get("supervised_dataset", {}).get("rows", [])
+        satan_rows = [
+            trade for trade in tournament.get("trades", [])
+            if str(trade.get("strategy", "")).startswith("satan_")
+        ]
         # Keep only the compact persisted summary and the supervised rows needed
         # for DB insertion. Release candles, simulated trades and spread inputs
         # before serializing/persisting to keep peak RSS below the service limit.
@@ -2317,17 +2486,61 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         gc.collect()
         _assert_research_enabled(job_id, "before_persisting_results")
         progress("persisting_research_results")
+        archive_object_keys = []
         with _connect() as conn:
-            conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
-            if supervised_rows:
-                _persist_research_supervised_samples(conn, job_id, supervised_rows)
-            conn.execute("""
-                UPDATE research_tournament_jobs
-                SET status='completed', result_json=%s::jsonb, error_code=NULL,
-                    progress_stage='completed', heartbeat_at=NULL, updated_at=NOW()
-                WHERE job_id=%s
-            """, (json.dumps(summary, allow_nan=False), job_id))
+            try:
+                conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
+                conn.execute("DELETE FROM research_supervised_sample_archives WHERE job_id=%s", (job_id,))
+                conn.execute("DELETE FROM research_supervised_sample_archive_chunks WHERE job_id=%s", (job_id,))
+                if supervised_rows:
+                    _persist_research_supervised_samples(
+                        conn, job_id, supervised_rows,
+                        uploaded_object_keys=archive_object_keys,
+                    )
+                for trade in satan_rows:
+                    record_satan_outcome(
+                        conn, account_id=account_id,
+                        strategy_name=trade["strategy"],
+                        strategy_version=trade["strategy_version"],
+                        symbol=trade["symbol"], timeframe=trade["timeframe"],
+                        side=trade["direction"], regime=trade["regime"],
+                        entry_timestamp=trade["entry_timestamp"],
+                        entry_price=trade["entry_price"],
+                        exit_profile=trade["exit_profile"],
+                        entry_context=trade.get("market_context") or {},
+                        spread_cost_pips=trade.get("costs_pips"),
+                        commission_cost_pips=None,
+                        slippage_cost_pips=None,
+                        financing_cost_pips=None,
+                        exit_timestamp=trade["exit_timestamp"],
+                        exit_price=trade["exit_price"],
+                        gross_pips=trade["gross_pips"],
+                    )
+                conn.execute("""
+                    UPDATE research_tournament_jobs
+                    SET status='completed', result_json=%s::jsonb, error_code=NULL,
+                        progress_stage='completed', heartbeat_at=NULL, updated_at=NOW()
+                    WHERE job_id=%s
+                """, (json.dumps(summary, allow_nan=False), job_id))
+            except Exception:
+                # This branch runs only for an exception raised by statements
+                # inside the transaction body. Roll back first; delete R2 objects
+                # only if rollback itself succeeds. Commit errors happen during
+                # context exit and therefore remain for the age-gated reconciler.
+                _rollback_and_cleanup_research_archive(conn, archive_object_keys)
+                raise
     except ResearchPaused as exc:
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn, event_key=f"research-job-paused:{job_id}:{str(exc)[:60]}",
+                    stage="SYSTEM", reason_code="RESEARCH_PAUSED",
+                    source_component="research_tournament_job", event_status="BLOCKED",
+                    correlation_id=job_id, reason_detail=str(exc),
+                    context={"timeframe": timeframe, "pages": pages, "research_only": True},
+                )
+        except Exception:
+            logger.exception("Could not persist research pause event; job_id=%s", job_id)
         # Pausing is not a failed attempt: retain the same durable job for resume.
         # The exact pause reason distinguishes an operator pause from the one-hour work-slice limit.
         try:
@@ -2337,18 +2550,32 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                     SET status=CASE WHEN %s THEN 'paused' ELSE 'queued' END,
                         attempts=GREATEST(attempts-1, 0),
                         market_data_released_at=NULL, error_code=%s,
-                        progress_stage=CASE WHEN %s THEN 'budget_paused' ELSE 'paused' END,
+                        -- Freshness deferrals retain completed history/spread pages.
+                        -- The live-edge probe gates execution; it does not invalidate
+                        -- already persisted historical candles or quote cursors.
+                        progress_stage=CASE WHEN %s THEN 'budget_paused' ELSE 'freshness_deferred' END,
                         heartbeat_at=NULL, updated_at=NOW()
                     WHERE job_id=%s AND status IN ('starting','running')
                 """, (
                     str(exc) == "research_run_budget_reached",
-                    str(exc)[:80],
+                    "m15_market_data_not_fresh" if str(exc) == "m15_market_data_not_fresh" else str(exc)[:80],
                     str(exc) == "research_run_budget_reached",
                     job_id,
                 ))
         except Exception:
             logger.exception("Could not requeue paused research job; job_id=%s", job_id)
     except Exception as exc:
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn, event_key=f"research-job-failed:{job_id}:{type(exc).__name__}",
+                    stage="SYSTEM", reason_code=type(exc).__name__.upper()[:80],
+                    source_component="research_tournament_job", event_status="FAILED",
+                    correlation_id=job_id, reason_detail=str(exc)[:1000],
+                    context={"timeframe": timeframe, "pages": pages, "research_only": True},
+                )
+        except Exception:
+            logger.exception("Could not persist research failure event; job_id=%s", job_id)
         logger.exception("Research tournament job failed; job_id=%s", job_id)
         error_code = type(exc).__name__[:80]
         try:
@@ -2373,6 +2600,28 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 _release_market_data_lease(market_data_lease_owner)
             except Exception:
                 logger.exception("Could not release research market-data lease; job_id=%s", job_id)
+
+
+@app.get("/research/rejection-events")
+def get_research_rejection_events(
+    account_id: int | None = Query(default=None, gt=0),
+    since_utc: datetime | None = Query(default=None),
+    x_start_key: str | None = Header(default=None),
+):
+    """Read-only daily operational rejection/block counts with exact reason and send state."""
+    _require_start_key(x_start_key)
+    if since_utc is not None and since_utc.tzinfo is None:
+        raise HTTPException(status_code=400, detail="since_utc must include a timezone.")
+    with _connect() as conn:
+        return {
+            "daily": daily_rejection_event_summary(
+                conn, account_id=account_id, since=since_utc,
+            ),
+            "summary": rejection_event_summary(conn, since=since_utc),
+            "account_id": account_id,
+            "since_utc": since_utc.isoformat() if since_utc else None,
+            "read_only": True, "research_only": True, "orders_submitted": False,
+        }
 
 
 @app.get("/research/control")
@@ -2419,9 +2668,31 @@ def start_research_tournament(
     """Queue bounded DEMO-only candle research; this endpoint cannot submit orders."""
     _require_start_key(x_start_key)
     if _research_runs_paused():
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn, event_key=f"research-admission-paused:{uuid4().hex}",
+                    stage="SYSTEM", reason_code="RESEARCH_RUNTIME_SWITCH_PAUSED",
+                    source_component="start_research_tournament",
+                    event_status="BLOCKED", reason_detail="Research is paused by the runtime switch.",
+                    context={"timeframe": timeframe, "pages": pages, "orders_submitted": False},
+                )
+        except Exception:
+            logger.exception("Could not persist research admission pause event")
         raise HTTPException(status_code=423, detail="Research is paused by the runtime switch. Turn the switch OFF to resume.")
     if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
             or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn, event_key=f"research-admission-config:{uuid4().hex}",
+                    stage="ACCOUNT", reason_code="RESEARCH_DEMO_CONFIGURATION_REQUIRED",
+                    source_component="start_research_tournament",
+                    event_status="BLOCKED", reason_detail="Research requires DEMO-only configuration.",
+                    context={"mode": os.getenv("MODE", "DEMO"), "live_trading_enabled": os.getenv("LIVE_TRADING_ENABLED", "false")},
+                )
+        except Exception:
+            logger.exception("Could not persist research configuration block event")
         raise HTTPException(status_code=403, detail="Research requires DEMO-only configuration.")
     job_id = uuid4().hex
     with _connect() as conn:
@@ -2559,7 +2830,7 @@ def get_research_tournament_samples(
     offset: int = Query(default=0, ge=0, le=1000000),
     x_start_key: str | None = Header(default=None),
 ):
-    """Read a bounded page of persisted, decision-time supervised research samples."""
+    """Read a bounded page from a verified R2 archive or the legacy PostgreSQL table."""
     _require_start_key(x_start_key)
     with _connect() as conn:
         job = conn.execute(
@@ -2568,41 +2839,73 @@ def get_research_tournament_samples(
         ).fetchone()
         if not job:
             raise HTTPException(status_code=404, detail="Research job was not found.")
-        total = conn.execute(
-            "SELECT COUNT(*) FROM research_supervised_samples WHERE job_id=%s",
-            (job_id,),
-        ).fetchone()[0]
-        rows = conn.execute("""
-            SELECT sample_index,symbol,strategy,regime,direction,
-                   entry_timestamp,label_end_timestamp,independence_group,
-                   features_json,target,net_pips,net_r,cluster_sample_weight
-            FROM research_supervised_samples
-            WHERE job_id=%s
-            ORDER BY entry_timestamp,symbol,direction,strategy,sample_index
-            LIMIT %s OFFSET %s
-        """, (job_id, limit, offset)).fetchall()
+        chunk_rows = conn.execute("""
+            SELECT chunk_index,start_offset,object_key,row_count,sha256
+            FROM research_supervised_sample_archive_chunks
+            WHERE job_id=%s ORDER BY start_offset
+        """, (job_id,)).fetchall()
+        archive_manifest = None
+        chunk_manifests = []
+        if chunk_rows:
+            chunk_manifests = [{"chunk_index": int(r[0]), "start_offset": int(r[1]),
+                "object_key": r[2], "row_count": int(r[3]), "sha256": r[4]} for r in chunk_rows]
+            total = sum(item["row_count"] for item in chunk_manifests)
+            rows = None
+        else:
+            archive_row = conn.execute("""
+                SELECT object_key,row_count,sha256 FROM research_supervised_sample_archives
+                WHERE job_id=%s
+            """, (job_id,)).fetchone()
+            if archive_row:
+                archive_manifest = {"object_key": archive_row[0],
+                    "row_count": int(archive_row[1]), "sha256": archive_row[2]}
+                total = archive_manifest["row_count"]
+                rows = None
+            else:
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM research_supervised_samples WHERE job_id=%s",
+                    (job_id,),
+                ).fetchone()[0]
+                rows = conn.execute("""
+                    SELECT sample_index,symbol,strategy,regime,direction,
+                           entry_timestamp,label_end_timestamp,independence_group,
+                           features_json,target,net_pips,net_r,cluster_sample_weight
+                    FROM research_supervised_samples
+                    WHERE job_id=%s
+                    ORDER BY entry_timestamp,symbol,direction,strategy,sample_index
+                    LIMIT %s OFFSET %s
+                """, (job_id, limit, offset)).fetchall()
+
     fields = (
         "sample_index", "symbol", "strategy", "regime", "direction",
         "entry_timestamp", "label_end_timestamp", "independence_group",
         "features", "target", "net_pips", "net_r", "cluster_sample_weight",
     )
-    return {
-        "job_id": job_id,
-        "job_status": job[0],
-        "total_samples": total,
-        "limit": limit,
-        "offset": offset,
-        "samples": [
+    if chunk_manifests:
+        page = load_archived_sample_page(chunk_manifests, offset=offset, limit=limit)
+        samples = [{key: row.get(key) for key in fields} for row in page]
+    elif archive_manifest:
+        archived_rows = load_archived_samples(archive_manifest)
+        page = archived_rows[offset:offset + limit]
+        samples = [{key: row.get(key) for key in fields} for row in page]
+    else:
+        samples = [
             {
                 **dict(zip(fields, row)),
-                # Keep the public API key stable across database row factories.
                 "features": (
                     row[8] if not isinstance(row, dict)
                     else row.get("features", row.get("features_json", {}))
                 ),
             }
             for row in rows
-        ],
+        ]
+    return {
+        "job_id": job_id,
+        "job_status": job[0],
+        "total_samples": total,
+        "limit": limit,
+        "offset": offset,
+        "samples": samples,
         "research_only": True,
         "orders_submitted": False,
     }
@@ -2798,10 +3101,19 @@ def ctrader_demo_deal_history(
         )
         from google.protobuf.json_format import MessageToDict
         deals_response = history["deals"]
+        broker_deals = list(deals_response.deal)
         deals = [
             MessageToDict(deal, preserving_proto_field_name=True)
-            for deal in deals_response.deal
+            for deal in broker_deals
         ]
+        with _connect() as conn:
+            import_result = persist_broker_deals(
+                conn, account_id=account_id, deals=broker_deals,
+            )
+            cost_evidence = broker_deal_evidence_summary(
+                conn, account_id=account_id,
+                from_timestamp=from_timestamp, to_timestamp=to_timestamp,
+            )
         return {
             "mode": "DEMO",
             "account_id": account_id,
@@ -2810,6 +3122,8 @@ def ctrader_demo_deal_history(
             "history_complete": not bool(getattr(deals_response, "hasMore", False)),
             "has_more": bool(getattr(deals_response, "hasMore", False)),
             "deal_count": len(deals),
+            "persistence": import_result,
+            "broker_cost_evidence": cost_evidence,
             "deals": deals,
         }
     except HTTPException:
@@ -3103,6 +3417,21 @@ def ctrader_demo_candidate(
             if m15_age > TIMEFRAME_FRESHNESS_LIMITS["M15"]:
                 stamp = feature_sets["M15"]["last_timestamp"]
                 close_timestamp = float(stamp) + TIMEFRAME_SECONDS["M15"]
+                try:
+                    with _connect() as event_conn:
+                        record_rejection_event(
+                            event_conn,
+                            event_key=f"candidate-m15-stale:{account_id}:{str(symbol).upper()}:{int(stamp)}",
+                            stage="MARKET_DATA", reason_code="M15_COMPLETED_CANDLE_STALE",
+                            source_component="ctrader_demo_candidate",
+                            event_status="BLOCKED", account_id=account_id,
+                            symbol=symbol, reason_detail="M15 remained stale after one broker refresh.",
+                            context={"age_seconds": round(m15_age, 1),
+                                     "max_age_seconds": TIMEFRAME_FRESHNESS_LIMITS["M15"],
+                                     "last_timestamp": stamp, "research_only": bool(research_only)},
+                        )
+                except Exception:
+                    logger.exception("Could not persist M15 stale rejection event for %s", symbol)
                 return {
                     "mode": "DEMO",
                     "status": "WAIT_M15_STALE",
@@ -3151,6 +3480,22 @@ def ctrader_demo_candidate(
                     now_timestamp=candidate_now.timestamp(),
                     research_only=research_only,
                 )
+                if not candidate.get("candidate"):
+                    try:
+                        with _connect() as event_conn:
+                            record_rejection_event(
+                                event_conn,
+                                event_key=f"candidate-not-eligible:{account_id}:{str(symbol).upper()}:{int(candidate_now.timestamp())}",
+                                stage="STRATEGY", reason_code=str(candidate.get("classification") or "NO_ELIGIBLE_CANDIDATE").upper()[:80],
+                                source_component="ctrader_demo_candidate",
+                                event_status="BLOCKED", account_id=account_id, symbol=symbol,
+                                side=candidate.get("signal") if candidate.get("signal") in {"BUY","SELL"} else None,
+                                reason_detail=str(candidate.get("reason") or "Candidate was not eligible.")[:1000],
+                                context={"research_only": bool(research_only),
+                                         "score": candidate.get("score")},
+                            )
+                    except Exception:
+                        logger.exception("Could not persist candidate rejection event for %s", symbol)
                 break
             except (CandidateError, CTraderAuthError) as exc:
                 retryable_quote_error = str(exc) in {
@@ -3365,6 +3710,27 @@ def ctrader_demo_gold_analysis(
         raise HTTPException(status_code=503, detail="XAUUSD DEMO analysis could not verify complete market data.") from exc
 
 
+def _journal_execution_rejection(*, account_id, symbol, stage, reason_code,
+                                  reason_detail, event_status="BLOCKED",
+                                  client_order_id=None, side=None, context=None):
+    """Best-effort append-only audit; never changes the guarded execution decision."""
+    event_correlation_id = client_order_id or uuid4().hex
+    try:
+        with _connect() as event_conn:
+            record_rejection_event(
+                event_conn,
+                event_key=f"execution:{account_id}:{str(symbol).upper()}:{stage}:{reason_code}:{event_correlation_id}",
+                stage=stage, reason_code=reason_code,
+                source_component="ctrader_execute_demo_candidate",
+                event_status=event_status, account_id=account_id,
+                symbol=symbol, side=side, correlation_id=event_correlation_id,
+                reason_detail=str(reason_detail)[:1000],
+                context=context or {"orders_submitted": False},
+            )
+    except Exception:
+        logger.exception("Could not persist execution rejection event stage=%s reason=%s", stage, reason_code)
+
+
 @app.post("/ctrader/execute-candidate")
 def ctrader_execute_demo_candidate(
     account_id: int = Query(..., gt=0),
@@ -3373,10 +3739,19 @@ def ctrader_execute_demo_candidate(
 ):
     """Evaluate and, only when explicitly enabled, submit one idempotent DEMO candidate."""
     _require_start_key(x_start_key)
+    def journal_block(stage, reason_code, detail, *, status="BLOCKED", client_order_id=None, side=None, context=None):
+        _journal_execution_rejection(
+            account_id=account_id, symbol=symbol, stage=stage,
+            reason_code=reason_code, reason_detail=detail,
+            event_status=status, client_order_id=client_order_id,
+            side=side, context=context,
+        )
     if (os.getenv("CANDLE_ENGINE_PRIMARY", "false").strip().lower() == "true"
             and os.getenv("ENABLE_MTF_DEMO_FALLBACK", "false").strip().lower() != "true"):
+        journal_block("STRATEGY","LEGACY_MTF_FALLBACK_DISABLED","Legacy MTF entries are disabled; the M1 candle engine is primary.")
         raise HTTPException(status_code=409, detail="Legacy MTF entries are disabled; the M1 candle engine is primary.")
     if os.getenv("DEMO_AUTONOMOUS_TRADING_ENABLED", "false").strip().lower() != "true":
+        journal_block("ACCOUNT","AUTONOMOUS_DEMO_EXECUTION_DISABLED","Autonomous DEMO execution is disabled.")
         raise HTTPException(status_code=409, detail="Autonomous DEMO execution is disabled.")
     try:
         evaluated = ctrader_demo_candidate(
@@ -3403,6 +3778,7 @@ def ctrader_execute_demo_candidate(
             ) or candidate.get("reason")
             if not candidate_reason and isinstance(candidate.get("reasons"), list):
                 candidate_reason = "; ".join(str(item) for item in candidate["reasons"][:4])
+            journal_block("STRATEGY",str(candidate.get("classification") or "CANDIDATE_NOT_ELIGIBLE").upper()[:80],candidate_reason or candidate.get("reason") or "Candidate not eligible.",context={"classification":candidate.get("classification"),"orders_submitted":False})
             return {
                 "mode": "DEMO", "status": ("WAIT_M15_STALE" if evaluated.get("status") == "WAIT_M15_STALE" else "NO_TRADE"), "symbol": symbol,
                 "reason": str(candidate_reason or "MTF candidate checks did not produce an eligible setup.")[:240],
@@ -3413,6 +3789,7 @@ def ctrader_execute_demo_candidate(
             if has_unresolved_order_intent_for_symbol(
                 conn, account_id=account_id, symbol=symbol,
             ):
+                journal_block("RECONCILIATION","UNRESOLVED_SYMBOL_INTENT","A prior submission for this symbol still requires broker reconciliation.")
                 return {
                     "mode": "DEMO", "status": "BLOCKED_UNRESOLVED_SYMBOL_INTENT",
                     "symbol": symbol, "orders_submitted": False,
@@ -3426,10 +3803,12 @@ def ctrader_execute_demo_candidate(
                 WHERE id = 1
             """).fetchone()
         if not token_row:
+            journal_block("ACCOUNT","CTRADER_AUTHORIZATION_MISSING","cTrader authorization is no longer connected.")
             raise DemoExecutionError("cTrader authorization is no longer connected.")
         access_enc, expires_at = token_row
         expiry = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
         if expiry <= datetime.now(timezone.utc):
+            journal_block("ACCOUNT","CTRADER_ACCESS_TOKEN_EXPIRED","cTrader access token expired before execution.")
             raise DemoExecutionError("cTrader access token expired before execution.")
         access_token = _cipher().decrypt(access_enc.encode("ascii")).decode("utf-8")
         client_id = _required("CTRADER_CLIENT_ID")
@@ -3442,6 +3821,7 @@ def ctrader_execute_demo_candidate(
         )
         contract = contract_response.get("contract", {})
         if int(account_state.get("pending_orders_count", 0)) > 0:
+            journal_block("RISK","PENDING_ORDERS_MARGIN_UNCERTAIN","Existing pending orders make available margin uncertain.")
             return {
                 "mode": "DEMO", "status": "BLOCKED_PENDING_ORDER_MARGIN",
                 "symbol": symbol, "orders_submitted": False,
@@ -3452,6 +3832,7 @@ def ctrader_execute_demo_candidate(
                 or contract_response.get("account_id") != account_id
                 or not account_state.get("used_margin_verified")
                 or free_margin is None or float(free_margin) <= 0):
+            journal_block("EXECUTION_PRECHECK","MARGIN_UNVERIFIED","Broker contract or available margin could not be verified.")
             return {
                 "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
                 "symbol": symbol, "orders_submitted": False,
@@ -3471,6 +3852,7 @@ def ctrader_execute_demo_candidate(
                 or margin_snapshot.get("account_id") != account_id
                 or margin_snapshot.get("symbol_id") != int(candidate["symbol_id"])
                 or margin_snapshot.get("orders_submitted") is not False):
+            journal_block("EXECUTION_PRECHECK","EXPECTED_MARGIN_RESPONSE_UNVERIFIED","Broker expected-margin response failed account/symbol verification.")
             return {
                 "mode": "DEMO", "status": "BLOCKED_MARGIN_UNVERIFIED",
                 "symbol": symbol, "orders_submitted": False,
@@ -3481,6 +3863,7 @@ def ctrader_execute_demo_candidate(
             free_margin=float(free_margin), reserve_fraction=0.50,
         )
         if margin_choice is None:
+            journal_block("RISK","INSUFFICIENT_RESERVED_MARGIN","Broker minimum volume exceeds the reserved free-margin limit.")
             return {
                 "mode": "DEMO", "status": "BLOCKED_INSUFFICIENT_MARGIN",
                 "symbol": symbol, "orders_submitted": False,
@@ -3529,6 +3912,7 @@ def ctrader_execute_demo_candidate(
                 request_fingerprint=fingerprint,
             )
             if not reservation["created"]:
+                journal_block("RECONCILIATION","DUPLICATE_ORDER_INTENT_NOT_RESENT","An existing idempotent order intent was not resent.",client_order_id=candidate["client_order_id"],side=candidate.get("side"),context={"ledger_state":reservation["state"],"orders_submitted":reservation["state"] not in ("PREPARED","ABORTED")})
                 return {
                     "mode": "DEMO", "status": "DUPLICATE_INTENT_NOT_RESENT",
                     "orders_submitted": reservation["state"] not in ("PREPARED", "ABORTED"),
@@ -3566,6 +3950,7 @@ def ctrader_execute_demo_candidate(
                         "retry_allowed": True,
                     },
                 )
+            journal_block("BROKER","ORDER_NOT_SENT",reason,status="FAILED",client_order_id=candidate["client_order_id"],side=candidate.get("side"),context={"retry_allowed":True,"submission_state":"NOT_SENT"})
             return {
                 "mode": "DEMO", "status": "NOT_SENT",
                 "orders_submitted": False,
@@ -3588,6 +3973,7 @@ def ctrader_execute_demo_candidate(
                         "retry_allowed": False,
                     },
                 )
+            journal_block("BROKER","ORDER_SUBMISSION_OUTCOME_UNKNOWN",reason,status="FAILED",client_order_id=candidate["client_order_id"],side=candidate.get("side"),context={"retry_allowed":False,"submission_state":"UNKNOWN"})
             return {
                 "mode": "DEMO", "status": "UNKNOWN",
                 "orders_submitted": None,
@@ -3610,6 +3996,10 @@ def ctrader_execute_demo_candidate(
             transitions = ("PARTIAL", "UNKNOWN")
         else:
             transitions = ("UNKNOWN",)
+        if status == "REJECTED":
+            journal_block("BROKER","BROKER_ORDER_REJECTED",result.get("reason") or result.get("message") or "Broker rejected the DEMO order.",status="REJECTED",client_order_id=candidate["client_order_id"],side=candidate.get("side"),context={"broker_status":status})
+        elif status in {"NOT_SENT","EMERGENCY_CLOSE_UNCONFIRMED","FILLED_POSITION_NOT_OPEN"}:
+            journal_block("BROKER",str(status).upper(),result.get("reason") or "Broker execution returned a non-final or protected outcome.",status="FAILED",client_order_id=candidate["client_order_id"],side=candidate.get("side"),context={"broker_status":status})
         with _connect() as conn:
             for state in transitions:
                 transition_order_intent(
@@ -3631,6 +4021,8 @@ def ctrader_execute_demo_candidate(
         raise
     except (DemoExecutionError, OrderLedgerError, CTraderAuthError,
             InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        stage = "BROKER" if isinstance(exc, CTraderAuthError) else "EXECUTION_PRECHECK"
+        journal_block(stage,type(exc).__name__.upper()[:80],str(exc)[:1000],status="FAILED")
         raise HTTPException(status_code=503, detail="DEMO execution was blocked by a safety check.") from exc
 
 
@@ -3683,6 +4075,24 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             raise HTTPException(status_code=409, detail="Exactly one explicitly classified DEMO account is required.")
         account_id = int(demos[0]["ctidTraderAccountId"])
         select_demo_account(authorised["accounts"], account_id)
+
+        def journal_profit_event(position, reason_code, detail, *, status="BLOCKED", context=None):
+            try:
+                with _connect() as event_conn:
+                    record_rejection_event(
+                        event_conn,
+                        event_key=f"profit-manager:{account_id}:{int(position.get('position_id', 0))}:{reason_code}:{uuid4().hex}",
+                        stage="RISK" if status == "BLOCKED" else "BROKER",
+                        reason_code=reason_code,
+                        source_component="demo_profit_manager",
+                        event_status=status, account_id=account_id,
+                        symbol=position.get("symbol") or "UNKNOWN",
+                        correlation_id=str(position.get("position_id") or ""),
+                        reason_detail=str(detail)[:1000],
+                        context=context or {"orders_submitted": False},
+                    )
+            except Exception:
+                logger.exception("Could not persist profit-manager event reason=%s", reason_code)
 
         # Profit manager runs before scanning for new entries. It can protect
         # an individually profitable position on a confirmed negative PnL trend,
@@ -3772,6 +4182,10 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             if (not target or (decision.get("keep_position_id") is not None and not keeper)
                     or not target.get("volume_protocol_units")
                     or (keeper is not None and (keeper.get("stop_loss") is None or keeper.get("take_profit") is None))):
+                journal_profit_event(target or {"position_id": decision.get("position_id"), "symbol": "UNKNOWN"},
+                    "PROFIT_EXIT_HELD_PROTECTION_UNVERIFIED",
+                    "Target volume or retained-position stop/target protection could not be verified.",
+                    context={"decision": decision, "orders_submitted": False})
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_HELD", "account_id": account_id,
                     "reason": "position_volume_or_retained_protection_unverified",
@@ -3809,6 +4223,11 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     or profit_gate_failed or len(fresh_by_id) not in (1, 2)
                     or not fresh_target or keeper_state_invalid
                     or int(fresh_target.get("volume_protocol_units", 0)) != int(target["volume_protocol_units"])):
+                journal_profit_event(fresh_target or target,
+                    "PROFIT_EXIT_HELD_FRESH_RECHECK",
+                    "Fresh broker snapshot changed or left the verified profit zone.",
+                    context={"decision": decision, "fresh_combined_pnl": combined,
+                             "fresh_target_pnl": fresh_target_pnl, "orders_submitted": False})
                 return {
                     "mode": "DEMO", "status": "PROFIT_EXIT_HELD", "account_id": account_id,
                     "reason": "fresh_broker_recheck_changed_or_left_profit_zone",
@@ -3838,6 +4257,9 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                 """, (account_id, int(fresh_target["position_id"]),
                       int(fresh_keeper["position_id"]) if fresh_keeper else None)).fetchone()
             if not reserved:
+                journal_profit_event(fresh_target, "PROFIT_EXIT_ALREADY_ATTEMPTED",
+                    "Durable one-shot close intent already exists; automatic resend is prohibited.",
+                    context={"orders_submitted": None, "retry_allowed": False})
                 # The durable one-shot close intent prevents a duplicate close,
                 # but it must not starve independent entry opportunities.
                 logger.info(
@@ -3864,6 +4286,15 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
                     expected_stop_loss=fresh_keeper["stop_loss"] if fresh_keeper else None,
                     expected_take_profit=fresh_keeper["take_profit"] if fresh_keeper else None,
                 )
+                close_status = str(exit_result.get("status", "UNKNOWN")).upper()
+                if close_status not in {"FILLED", "CLOSED", "SUCCESS"}:
+                    journal_profit_event(fresh_target,
+                        "PROFIT_CLOSE_" + close_status[:60],
+                        exit_result.get("reason") or exit_result.get("message") or "Profit-manager close returned " + close_status,
+                        status="FAILED",
+                        context={"broker_status": close_status,
+                                 "orders_submitted": exit_result.get("orders_submitted"),
+                                 "retry_allowed": False})
                 with _connect() as conn:
                     conn.execute("""
                         UPDATE profit_exit_intents
@@ -3968,9 +4399,37 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
             "live_trading_enabled": False, "profit_manager": decision,
             **result,
         }
-    except HTTPException:
+    except HTTPException as exc:
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn,
+                    event_key=f"autonomous-tick-http:{uuid4().hex}",
+                    stage="ACCOUNT", reason_code=f"AUTONOMOUS_TICK_HTTP_{exc.status_code}",
+                    source_component="ctrader_autonomous_demo_tick",
+                    event_status="BLOCKED",
+                    account_id=locals().get("account_id"),
+                    reason_detail=str(exc.detail)[:1000],
+                    context={"http_status": exc.status_code, "orders_submitted": False},
+                )
+        except Exception:
+            logger.exception("Could not persist autonomous tick HTTP block")
         raise
     except (CTraderAuthError, InvalidToken, UnicodeError, RuntimeError, ValueError) as exc:
+        try:
+            with _connect() as event_conn:
+                record_rejection_event(
+                    event_conn,
+                    event_key=f"autonomous-tick-failed:{uuid4().hex}",
+                    stage="SYSTEM", reason_code=type(exc).__name__.upper()[:80],
+                    source_component="ctrader_autonomous_demo_tick",
+                    event_status="FAILED",
+                    account_id=locals().get("account_id"),
+                    reason_detail=str(exc)[:1000],
+                    context={"orders_submitted": False, "failed_closed": True},
+                )
+        except Exception:
+            logger.exception("Could not persist autonomous tick failure")
         logger.exception("Autonomous DEMO tick failed closed; exception_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Autonomous DEMO tick failed closed.") from exc
 

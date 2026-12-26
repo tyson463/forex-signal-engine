@@ -116,6 +116,8 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
         mfe = (entry - observed_low) / pip_size
         mae = (entry - observed_high) / pip_size
     result = {
+        "entry_price": round(entry, 10),
+        "exit_price": round(exit_price, 10),
         "strategy": strategy,
         "regime": regime,
         "direction": direction,
