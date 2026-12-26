@@ -90,8 +90,10 @@ jobs:
           echo "Monitoring persisted research job ${job_id} for at most 10 minutes."
           echo "Session quota: 10 per day. The API enforces a one-hour maximum work slice; checkpoints persist between sessions."
 
-          for attempt in $(seq 1 20); do
-            sleep 30
+          # Status is diagnostic, not the research work itself. Poll every
+          # two minutes to avoid repeatedly waking Postgres between checkpoints.
+          for attempt in $(seq 1 5); do
+            sleep 120
             status_file="$(mktemp)"
             status_code="$(curl --silent --show-error --max-time 20 \
               --output "${status_file}" --write-out "%{http_code}" \
