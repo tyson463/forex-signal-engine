@@ -23,6 +23,8 @@ COMMANDS = {
                           "-p", "test_independent_research_market_data.py", "-v"],
     "all-tests": ["python", "-m", "pytest", "-q"],
     "compile-check": ["python", "-m", "compileall", "-q", "tools"],
+    "install-test-deps": ["pkg", "install", "-y", "python-pytest"],
+    "research-data-download": None,
 }
 
 
@@ -40,6 +42,59 @@ def api(token: str, method: str, path: str, payload=None):
         return json.loads(raw) if raw else None
 
 
+def run_research_download(repo: Path) -> tuple[int, str]:
+    """Run only the reviewed fixed-date, 11-pair independent M15 downloader."""
+    if not shutil.which("npx"):
+        return 127, "Missing npx. Install Termux nodejs-lts before retrying."
+    worktree = repo.parent / ".forex-research-pipeline-worktree"
+    branch_ref = "research/independent-market-data-pipeline"
+    fetch = subprocess.run(
+        ["git", "fetch", "origin", branch_ref], cwd=repo, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
+    )
+    output = "FETCH RESEARCH BRANCH\n" + fetch.stdout
+    if fetch.returncode:
+        return fetch.returncode, output
+    if (worktree / ".git").exists():
+        sync = subprocess.run(
+            ["git", "fetch", "origin", branch_ref], cwd=worktree, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
+        )
+        output += "\nSYNC RESEARCH WORKTREE\n" + sync.stdout
+        if sync.returncode:
+            return sync.returncode, output
+        reset = subprocess.run(
+            ["git", "reset", "--hard", "FETCH_HEAD"], cwd=worktree, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180,
+        )
+        output += reset.stdout
+        if reset.returncode:
+            return reset.returncode, output
+    else:
+        add = subprocess.run(
+            ["git", "worktree", "add", "--detach", str(worktree), "FETCH_HEAD"],
+            cwd=repo, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=300,
+        )
+        output += "\nCREATE ISOLATED RESEARCH WORKTREE\n" + add.stdout
+        if add.returncode:
+            return add.returncode, output
+    env = os.environ.copy()
+    env.pop("DATABASE_URL", None)  # download/aggregate only; no database writes
+    env["REPO_DIR"] = str(worktree)
+    command = [
+        "bash", "tools/download_research_fx_universe.sh",
+        "2026-03-26", "2026-12-26",
+        str(Path.home() / "forex-research-universe"),
+    ]
+    result = subprocess.run(
+        command, cwd=worktree, env=env, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=21600,
+    )
+    output += "\nFIXED RESEARCH DATA COMMAND: " + " ".join(command) + "\n" + result.stdout
+    return result.returncode, output[-50000:]
+
+
 def run_fixed(task: str, repo: Path, branch: str) -> tuple[int, str]:
     # Synchronize only the configured development branch. No checkout of
     # user-supplied refs and no force reset.
@@ -51,6 +106,9 @@ def run_fixed(task: str, repo: Path, branch: str) -> tuple[int, str]:
     if pull.returncode:
         return pull.returncode, output + "\nTask not run: branch sync failed."
 
+    if task == "research-data-download":
+        code, result = run_research_download(repo)
+        return code, (output + "\n" + result)[-50000:]
     if task == "status":
         command = ["git", "status", "--short", "--branch"]
     else:
