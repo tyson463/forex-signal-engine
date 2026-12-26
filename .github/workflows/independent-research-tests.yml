@@ -8,6 +8,8 @@ on:
       - "candidate_generator.py"
       - "app.py"
       - "tools/run_independent_research.py"
+      - "tools/aggregate_dukascopy_ticks_to_m15.py"
+      - "tests/test_dukascopy_tick_aggregation.py"
       - "tests/test_candidate_generator.py"
       - "tools/import_research_m15_csv.py"
       - "tests/test_independent_research_market_data.py"
@@ -33,5 +35,5 @@ jobs:
         run: |
           python -m unittest discover -s tests -p "test_independent_research_market_data.py" -v
           python -m unittest discover -s tests -p "test_research_independent_history.py" -v
-          pytest -q tests/test_candidate_generator.py
-          python -m compileall -q research_independent_history.py research_pipeline.py candidate_generator.py tools/import_research_m15_csv.py tools/run_independent_research.py app.py
+          pytest -q tests/test_candidate_generator.py tests/test_dukascopy_tick_aggregation.py
+          python -m compileall -q research_independent_history.py research_pipeline.py candidate_generator.py tools/import_research_m15_csv.py tools/run_independent_research.py tools/aggregate_dukascopy_ticks_to_m15.py app.py
