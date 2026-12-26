@@ -83,7 +83,7 @@ Set the connection string interactively and run the importer:
 ```sh
 cd ~/forex-signal-engine
 read -rsp "Recovery DATABASE_URL: " DATABASE_URL
-printf '\\n'
+printf '\n'
 export DATABASE_URL
 python tools/import_research_m15_csv.py ~/forex-research-pilot/eurusd_m15.csv --source dukascopy_historical_ticks --reference "EURUSD 2026-12-22 UTC" --notes "One-day Termux pilot; bid OHLC; per-bar tick spread p90"
 unset DATABASE_URL
