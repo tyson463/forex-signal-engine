@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from candidate_generator import generate_research_candidates
-from ctrader_trendbars import PERIOD_SECONDS
+PERIOD_SECONDS = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400}
 from research_tournament import (evaluate_directional_tournament, evaluate_tournament,
                                   evaluate_walk_forward, simulate_candidate)
 from research_dataset import (assign_overlapping_market_groups, assign_time_block_market_groups, build_context_supervised_dataset)
