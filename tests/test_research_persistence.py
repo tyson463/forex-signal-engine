@@ -22,6 +22,10 @@ class FakeCursor:
 class FakeConnection:
     def __init__(self):
         self.created_cursors = []
+        self.calls = []
+
+    def execute(self, sql, params=None):
+        self.calls.append((sql, params))
 
     def cursor(self):
         cursor = FakeCursor()
