@@ -4,7 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       confirm_transfer:
-        description: "Confirm that SOURCE_DATABASE_URL is the suspended original and RECOVERY_DATABASE_URL is the empty recovery database"
+        description: "Confirm SOURCE_DATABASE_URL is the original and RECOVERY_DATABASE_URL is the separate Recovery database"
+        required: true
+        type: boolean
+        default: false
+      confirm_target_replacement:
+        description: "Confirm the workflow may replace all objects in the Recovery database public schema"
         required: true
         type: boolean
         default: false
@@ -18,7 +23,7 @@ concurrency:
 
 jobs:
   transfer:
-    if: ${{ inputs.confirm_transfer == true }}
+    if: ${{ inputs.confirm_transfer == true && inputs.confirm_target_replacement == true }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -61,7 +66,11 @@ jobs:
           pg_dump --format=custom --no-owner --no-acl --verbose \
             --dbname="$SOURCE_DATABASE_URL" --file="$dump_file"
           test -s "$dump_file"
-          pg_restore --clean --if-exists --no-owner --no-acl --exit-on-error \
+          # The Recovery database contains a temporary schema baseline. Replace
+          # only its public schema, never the original source database.
+          psql "$RECOVERY_DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+          pg_restore --no-owner --no-acl --exit-on-error \
             --dbname="$RECOVERY_DATABASE_URL" "$dump_file"
           rm -f "$dump_file"
 
