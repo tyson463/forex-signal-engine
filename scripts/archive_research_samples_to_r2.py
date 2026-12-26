@@ -45,6 +45,18 @@ def _sample(row):
         "net_r": row[11], "cluster_sample_weight": row[12]}
 
 
+def _rollback_and_cleanup_uploaded_objects(conn, object_keys: list[str]) -> list[str]:
+    """Return possible orphans; never delete objects unless rollback is confirmed."""
+    try:
+        conn.rollback()
+    except Exception:
+        return list(dict.fromkeys(object_keys))
+    try:
+        return delete_archive_objects(object_keys)
+    except Exception:
+        return list(dict.fromkeys(object_keys))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true",
@@ -217,24 +229,15 @@ def main() -> int:
                 elif conn is not None:
                     # The failure occurred in the transaction body. Only clean R2
                     # after PostgreSQL explicitly confirms rollback.
-                    try:
-                        conn.rollback()
-                    except Exception:
-                        orphaned.extend(uploaded_object_keys)
+                    rollback_candidates = list(dict.fromkeys(uploaded_object_keys + orphaned))
+                    possible_orphans = _rollback_and_cleanup_uploaded_objects(conn, rollback_candidates)
+                    orphaned.extend(possible_orphans)
+                    if possible_orphans:
                         print(
-                            "PostgreSQL rollback could not be confirmed; leaving "
-                            "uploaded objects untouched for reconciliation.",
+                            "Rollback or cleanup was not fully confirmed; remaining "
+                            "objects are left for reconciliation.",
                             file=sys.stderr,
                         )
-                    else:
-                        try:
-                            orphaned.extend(delete_archive_objects(
-                                list(dict.fromkeys(uploaded_object_keys + orphaned))
-                            ))
-                        except Exception:
-                            # Preserve the original failure and report keys for the
-                            # read-only/age-gated reconciler.
-                            orphaned.extend(uploaded_object_keys)
                 else:
                     # Connection establishment failed before a transaction existed.
                     orphaned.extend(uploaded_object_keys)
