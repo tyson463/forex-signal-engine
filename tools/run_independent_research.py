@@ -73,6 +73,25 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
         if one_shot:
             if not control or control[0] is not False:
                 raise RuntimeError("one_shot_requires_global_research_runtime_to_remain_disabled")
+            coverage = conn.execute("""
+                SELECT symbol,count(*) AS candles,count(spread_pips) AS spread_rows,
+                       count(*) FILTER (WHERE source_name='dukascopy_m1_bid_ask_aggregated') AS source_rows,
+                       min(candle_at),max(candle_at)
+                FROM research_market_candles
+                WHERE timeframe='M15'
+                  AND candle_at >= '2026-03-26 00:00:00+00'::timestamptz
+                  AND candle_at < '2026-12-26 00:00:00+00'::timestamptz
+                GROUP BY symbol ORDER BY symbol
+            """).fetchall()
+            expected = {"EURUSD","GBPUSD","USDJPY","USDCHF","AUDUSD","USDCAD",
+                        "NZDUSD","EURJPY","GBPJPY","EURGBP","AUDJPY"}
+            if {row[0] for row in coverage} != expected:
+                raise RuntimeError("one_shot_requires_all_11_validated_fx_pairs")
+            for symbol, candles, spread_rows, source_rows, first, last in coverage:
+                if candles <= 0 or candles != spread_rows or candles != source_rows:
+                    raise RuntimeError(f"one_shot_data_quality_gate_failed:{symbol}")
+                if first is None or last is None or first.date().isoformat() > "2026-03-27" or last.date().isoformat() < "2026-12-24":
+                    raise RuntimeError(f"one_shot_history_window_gate_failed:{symbol}")
         elif not control or control[0] is not True:
             raise RuntimeError("research_runtime_switch_is_paused; enable research explicitly before running")
         conn.execute("""
