@@ -79,7 +79,7 @@ def read_rows(path: Path):
     return digest, list(unique.values()), rejected, len(accepted) - len(unique), dict(rejected_by_symbol), dict(duplicate_by_symbol)
 
 
-def import_csv(path: Path, source: str, reference: str | None, notes: str | None):
+def import_csv(path: Path, source: str, reference: str | None, notes: str | None, replace_existing: bool = False):
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
         raise RuntimeError("DATABASE_URL is required")
@@ -109,12 +109,19 @@ def import_csv(path: Path, source: str, reference: str | None, notes: str | None
         inserted = 0
         for symbol, items in grouped.items():
             cursor = conn.cursor()
-            cursor.executemany(
-                """INSERT INTO research_market_candles
-                   (symbol,timeframe,candle_at,open,high,low,close,tick_volume,
-                    spread_pips,source_name,source_batch_id)
-                   VALUES (%s,'M15',%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                   ON CONFLICT (symbol,timeframe,candle_at) DO NOTHING""",
+            conflict_sql = (\
+                "DO UPDATE SET open=EXCLUDED.open, high=EXCLUDED.high, low=EXCLUDED.low, "\
+                "close=EXCLUDED.close, tick_volume=EXCLUDED.tick_volume, "\
+                "spread_pips=EXCLUDED.spread_pips, source_name=EXCLUDED.source_name, "\
+                "source_batch_id=EXCLUDED.source_batch_id, ingested_at=NOW()"\
+                if replace_existing else "DO NOTHING"\
+            )\
+            cursor.executemany(\
+                """INSERT INTO research_market_candles\
+                   (symbol,timeframe,candle_at,open,high,low,close,tick_volume,\
+                    spread_pips,source_name,source_batch_id)\
+                   VALUES (%s,'M15',%s,%s,%s,%s,%s,%s,%s,%s,%s)\
+                   ON CONFLICT (symbol,timeframe,candle_at) """ + conflict_sql,
                 [(r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],source,batch_id) for r in items],
             )
             inserted += max(cursor.rowcount, 0)
@@ -148,8 +155,10 @@ def main():
     parser.add_argument("--source", required=True)
     parser.add_argument("--reference")
     parser.add_argument("--notes")
+    parser.add_argument("--replace-existing", action="store_true",\
+                        help="replace conflicting candle values and provenance with this validated source")
     args = parser.parse_args()
-    print(import_csv(args.csv_file, args.source, args.reference, args.notes))
+    print(import_csv(args.csv_file, args.source, args.reference, args.notes, args.replace_existing))
 
 
 if __name__ == "__main__":
