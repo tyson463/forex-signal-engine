@@ -46,7 +46,7 @@ def test_one_sided_minute_excludes_only_affected_m15_bucket(tmp_path: Path) -> N
     ask_path.write_text("\n".join(lines) + "\n")
     rows = aggregate(read_side(bid_path), read_side(ask_path), 0.0001)
     assert len(rows) == 1
-    assert rows[0]["timestamp"].endswith("00:15:00+00:00")
+    assert rows[0]["timestamp"].endswith("22:15:00+00:00")
 
 
 def test_missing_minute_on_both_sides_excludes_partial_bucket(tmp_path: Path) -> None:
