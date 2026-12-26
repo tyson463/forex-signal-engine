@@ -40,7 +40,7 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
         stamp = stamp.astimezone(timezone.utc)
         if stamp.second or stamp.microsecond or stamp.minute % 15:
             raise ValueError("candle_at is not aligned to M15")
-        candle = {"timestamp": int(stamp.timestamp())}
+        candle = {"timestamp": int(stamp.timestamp()), "complete": True}
         for key in ("open", "high", "low", "close"):
             value = float(row[key])
             if not math.isfinite(value) or value <= 0:
@@ -53,7 +53,7 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
         spread = row.get("spread_pips")
         candle["spread_pips"] = None if spread is None else float(spread)
         if candle["spread_pips"] is not None and (
-            candle["spread_pips"] < 0 or candle["spread_pips"] == float("inf")
+            not math.isfinite(candle["spread_pips"]) or candle["spread_pips"] < 0
         ):
             raise ValueError("invalid spread_pips")
         grouped[symbol].append(candle)
@@ -65,11 +65,14 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
             raise ValueError(f"duplicate candle timestamp for {symbol}")
         segments, current = [], []
         gap_count = 0
+        segment_break_count = 0
         for candle in candles:
             if current and candle["timestamp"] - current[-1]["timestamp"] != M15_SECONDS:
+                missing = max(0, (candle["timestamp"] - current[-1]["timestamp"]) // M15_SECONDS - 1)
+                gap_count += missing
+                segment_break_count += 1
                 segments.append(current)
                 current = []
-                gap_count += 1
             current.append(candle)
         if current:
             segments.append(current)
@@ -78,7 +81,8 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
         if len(observations) < min_spread_observations:
             quality[symbol] = {
                 "candle_count": len(candles), "segment_count": len(segments),
-                "gap_count": gap_count, "spread_observation_count": len(observations),
+                "gap_count": gap_count, "segment_break_count": segment_break_count,
+                "spread_observation_count": len(observations),
                 "eligible_for_costed_research": False,
                 "reason": "insufficient_independent_spread_observations",
             }
@@ -101,7 +105,8 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
             "timeframe": "M15", "candles": candles, "segments": segments,
             "candle_count": len(candles), "pages_fetched": 0,
             "segment_lengths": [len(segment) for segment in segments],
-            "gap_count": gap_count, "contiguous": gap_count == 0,
+            "gap_count": gap_count, "segment_break_count": segment_break_count,
+            "contiguous": segment_break_count == 0,
             "expected_bar_count": len(candles) + gap_count,
             "observed_bar_count": len(candles),
             "missing_bar_count": gap_count,
@@ -110,7 +115,8 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
         }
         quality[symbol] = {
             "candle_count": len(candles), "segment_count": len(segments),
-            "gap_count": gap_count, "spread_observation_count": len(observations),
+            "gap_count": gap_count, "segment_break_count": segment_break_count,
+            "spread_observation_count": len(observations),
             "eligible_for_costed_research": True, "spread_p90_pips": overall,
         }
 
