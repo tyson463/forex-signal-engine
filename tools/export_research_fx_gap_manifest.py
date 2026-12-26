@@ -76,7 +76,9 @@ def main() -> int:
             hi = (max(observed) // M1_MS) * M1_MS
             missing = []
             for stamp in range(lo, hi + M1_MS, M1_MS):
-                if not fx_market_open(stamp // 1000):
+                ny = datetime.fromtimestamp(stamp / 1000, tz=timezone.utc).astimezone(NY)
+                is_daily_rollover = ny.weekday() < 4 and ny.hour == 17 and ny.minute < 15
+                if not fx_market_open(stamp // 1000) and not is_daily_rollover:
                     continue
                 in_bid, in_ask = stamp in bid, stamp in ask
                 if in_bid and in_ask:
