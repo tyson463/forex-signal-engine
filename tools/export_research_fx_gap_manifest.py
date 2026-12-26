@@ -44,14 +44,14 @@ def classify(stamp_ms: int) -> tuple[str, str]:
     ny = dt.astimezone(NY)
     if ny.month == 12 and ny.day in (24, 25):
         return ("CHRISTMAS_HOURS_REVIEW", "VERIFY_DUKASCOPY_HOLIDAY_HOURS")
-    if not fx_market_open(stamp_ms // 1000):
-        return ("CALENDAR_CLOSED_OR_ROLLOVER", "DO_NOT_RECOVER_UNTIL_CALENDAR_VERIFIED")
     if ny.weekday() == 6 and ny.hour == 17 and ny.minute < 15:
         return ("SUNDAY_WEEKLY_OPEN_REVIEW", "VERIFY_PROVIDER_SESSION_OPEN")
     if ny.weekday() == 4 and (ny.hour > 16 or (ny.hour == 16 and ny.minute >= 45)):
         return ("FRIDAY_WEEKLY_CLOSE_REVIEW", "VERIFY_PROVIDER_SESSION_CLOSE")
-    if ny.hour == 17 and ny.minute < 15:
+    if ny.weekday() < 4 and ny.hour == 17 and ny.minute < 15:
         return ("DAILY_ROLLOVER_REVIEW", "VERIFY_PROVIDER_ROLLOVER_POLICY")
+    if not fx_market_open(stamp_ms // 1000):
+        return ("CALENDAR_CLOSED_OR_ROLLOVER", "DO_NOT_RECOVER_UNTIL_CALENDAR_VERIFIED")
     return ("OPEN_SESSION_GAP_REVIEW", "CANDIDATE_FOR_TARGETED_PROVIDER_REFETCH")
 
 def main() -> int:
