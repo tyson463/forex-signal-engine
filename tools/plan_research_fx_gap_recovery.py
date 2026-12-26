@@ -12,6 +12,13 @@ PAIRS=["EURUSD","GBPUSD","USDJPY","USDCHF","AUDUSD","USDCAD","NZDUSD","EURJPY","
 MONTHS=[f"2026-{m:02d}" for m in range(3,13)]
 M1=60_000; M15=900_000
 
+# Run deterministic calendar/coverage tests before inspecting or planning any data recovery.
+test_file = Path(__file__).with_name("test_research_market_calendar.py")
+test_result = subprocess.run([sys.executable, str(test_file)], text=True)
+if test_result.returncode:
+    raise SystemExit(test_result.returncode)
+print("BOUNDARY_TESTS=PASS")
+
 def stamps(path):
     out=set()
     with path.open(newline="",encoding="utf-8-sig") as f:
