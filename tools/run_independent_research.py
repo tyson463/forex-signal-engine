@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run the existing strategy research tournament on independent M15 data only.
 
-Requires DATABASE_URL for the Recovery/research database. The research runtime
-switch must already be enabled. This runner never imports cTrader credentials,
+The Recovery URL comes from DATABASE_URL or the private local config file.
+A --one-shot run requires the global research switch to remain OFF; a normal
+run requires it to be ON. This runner never imports cTrader credentials,
 broker APIs, order execution, or live-trading controls.
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ import psycopg
 
 from research_independent_history import load_independent_history
 from research_pipeline import run_research_tournament
+from tools.research_database_config import load_database_url
 
 def _json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
@@ -186,9 +188,7 @@ def main() -> int:
     parser.add_argument("--one-shot", action="store_true",
                         help="run one authorized research-only tournament while the global runtime switch remains OFF")
     args = parser.parse_args()
-    database_url = os.environ.get("DATABASE_URL", "").strip()
-    if not database_url:
-        raise SystemExit("DATABASE_URL is required")
+    database_url = load_database_url()
     print(json.dumps(run(database_url, one_shot=args.one_shot), sort_keys=True))
     return 0
 
