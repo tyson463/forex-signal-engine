@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Import the audited 11-pair independent M15 dataset into the Recovery research DB.
-# Requires DATABASE_URL in the process environment. Never prints the connection string.
+# Uses DATABASE_URL or the private local Recovery URL file. Never prints the connection string.
 set -euo pipefail
 
 ROOT="${1:-$HOME/forex-research-universe}"
