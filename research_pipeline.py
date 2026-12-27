@@ -104,6 +104,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                         "reason": "insufficient_forward_holding_window",
                         "symbol": symbol, "strategy": candidate["strategy"],
                         "direction": candidate["direction"],
+                        "regime": candidate.get("regime"),
+                        "utc_session": candidate.get("utc_session"),
                         "entry_timestamp": int(candidate["entry_timestamp"]),
                         "available_bars": max(0, len(candles) - candidate["entry_index"]),
                         "required_bars": max_holding_bars,
@@ -284,6 +286,12 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         for report in symbol_reports.values()
         for rejection in report.get("rejections", [])
     ]
+    rejection_breakdown = {}
+    for rejection in rejected_candidates:
+        key = "|".join(str(rejection.get(field) or "UNATTRIBUTED") for field in (
+            "reason", "symbol", "strategy", "direction", "regime", "utc_session"
+        ))
+        rejection_breakdown[key] = rejection_breakdown.get(key, 0) + 1
     maximum_period_seconds = max(
         (PERIOD_SECONDS.get(item.get("timeframe"), 0)
          for item in history_result["history"].values() if isinstance(item, dict)),
@@ -430,6 +438,13 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "totals": totals, "daily_performance": daily_performance,
         "rejected_candidate_count": len(rejected_candidates),
         "rejected_candidates": rejected_candidates,
+        "rejection_diagnostics": {
+            "grouping_dimensions": [
+                "reason", "symbol", "strategy", "direction", "regime", "utc_session"
+            ],
+            "counts_by_reason_pair_strategy_direction_regime_session": rejection_breakdown,
+            "unattributed_legacy_rejections_retained": True,
+        },
         "independence_grouping_diagnostics": {
             "method_used_for_specialist_discovery_ranking_and_oos": "bounded_utc_time_blocks",
             "method_used_for_per_segment_walk_forward": "transitive_overlapping_outcome_intervals",
