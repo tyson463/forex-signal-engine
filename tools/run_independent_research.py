@@ -114,12 +114,37 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
     try:
         with psycopg.connect(database_url) as conn:
             history, pip_sizes, spreads, hourly, quality = load_independent_history(conn)
+            # Report only batches that actually back M15 candle rows loaded
+            # by this runner. Keep unlinked imports visible in a separate
+            # inventory; never silently mix them into the active data manifest.
             batch_manifest = conn.execute("""
-                SELECT batch_id,source_name,source_reference,rows_inserted,
-                       first_candle_at,last_candle_at
-                FROM research_market_data_batches
-                ORDER BY imported_at,batch_id
+                SELECT b.batch_id,b.source_name,b.source_reference,b.rows_inserted,
+                       b.first_candle_at,b.last_candle_at
+                FROM research_market_data_batches b
+                WHERE b.timeframe='M15'
+                  AND EXISTS (
+                      SELECT 1 FROM research_market_candles c
+                      WHERE c.timeframe='M15'
+                        AND c.source_batch_id=b.batch_id
+                  )
+                ORDER BY b.imported_at,b.batch_id
             """).fetchall()
+            unlinked_batch_manifest = conn.execute("""
+                SELECT b.batch_id,b.source_name,b.source_reference,b.rows_inserted,
+                       b.first_candle_at,b.last_candle_at
+                FROM research_market_data_batches b
+                WHERE b.timeframe='M15'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM research_market_candles c
+                      WHERE c.timeframe='M15'
+                        AND c.source_batch_id=b.batch_id
+                  )
+                ORDER BY b.imported_at,b.batch_id
+            """).fetchall()
+            unattributed_candle_count = conn.execute("""
+                SELECT count(*) FROM research_market_candles
+                WHERE timeframe='M15' AND source_batch_id IS NULL
+            """).fetchone()[0]
 
         tournament = run_research_tournament(
             history, pip_sizes=pip_sizes, spreads_pips=spreads,
@@ -145,6 +170,15 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
                     "last_candle_at": row[5].isoformat() if row[5] else None,
                 } for row in batch_manifest
             ],
+            "unlinked_market_data_batches": [
+                {
+                    "batch_id": row[0], "source_name": row[1],
+                    "source_reference": row[2], "rows_inserted": row[3],
+                    "first_candle_at": row[4].isoformat() if row[4] else None,
+                    "last_candle_at": row[5].isoformat() if row[5] else None,
+                } for row in unlinked_batch_manifest
+            ],
+            "unattributed_m15_candle_count": unattributed_candle_count,
             "spread_cost_source": "independent per-candle spread observations; empirical p90 by UTC entry hour",
             "cost_warning": (
                 "Spread-only historical proxy from imported independent data. "
