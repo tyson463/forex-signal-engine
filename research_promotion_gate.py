@@ -117,11 +117,21 @@ def rank_strategy_cells(rows, *, strategies=DEFAULT_STRATEGIES, symbols=None, re
     regimes = sorted(set(regimes) if regimes is not None else {r["regime"] for r in clean})
     directions = ("BUY", "SELL")
     cells = list(product(symbols, directions, regimes, strategy_names))
-    comparisons = max(1, len(cells))
     indexed = {}
     for row in clean:
         key = (row["symbol"], row["direction"], row["regime"], row["strategy"])
         indexed.setdefault(key, []).append(row)
+
+    # The confirmatory family contains only hypotheses that meet the
+    # predeclared, outcome-blind minimum evidence requirements. Empty and
+    # underpowered cells remain visible in the matrix, but are not treated as
+    # statistical tests and therefore cannot inflate the multiplicity penalty.
+    eligible_family = [
+        key for key, members in indexed.items()
+        if len(members) >= min_samples
+        and len({member["independence_group"] for member in members}) >= min_independent_groups
+    ]
+    comparisons = max(1, len(eligible_family))
     report = []
     for symbol, direction, regime, strategy in cells:
         members = indexed.get((symbol, direction, regime, strategy), [])
@@ -148,6 +158,12 @@ def rank_strategy_cells(rows, *, strategies=DEFAULT_STRATEGIES, symbols=None, re
         "strategy_universe": list(strategy_names),
         "symbols": symbols, "directions": list(directions), "regimes": regimes,
         "cell_count": len(report), "rankings": report,
+        "inference_family": {
+            "definition": "cells meeting predeclared sample and independent-group minima before inspecting outcome values",
+            "eligible_hypothesis_count": len(eligible_family),
+            "multiplicity_method": "bonferroni_familywise_99_percent",
+            "underpowered_cells_retained_in_matrix_but_excluded_from_test_family": True,
+        },
         "status_counts": {status: sum(r["status"] == status for r in report)
                           for status in ("EVIDENCE_QUALIFIED", "NOT_QUALIFIED", "INSUFFICIENT_EVIDENCE")},
         "research_only": True, "orders_submitted": False,

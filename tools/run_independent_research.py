@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run the existing strategy research tournament on independent M15 data only.
 
-Requires DATABASE_URL for the Recovery/research database. The research runtime
-switch must already be enabled. This runner never imports cTrader credentials,
+The Recovery URL comes from DATABASE_URL or the private local config file.
+A --one-shot run requires the global research switch to remain OFF; a normal
+run requires it to be ON. This runner never imports cTrader credentials,
 broker APIs, order execution, or live-trading controls.
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ import psycopg
 
 from research_independent_history import load_independent_history
 from research_pipeline import run_research_tournament
+from tools.research_database_config import load_database_url
 
 def _json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
@@ -43,6 +45,8 @@ REPORT_KEYS = (
     "specialist_promotion_gate", "specialist_validation", "cost_sensitivity",
     "directional_cost_sensitivity", "cost_model", "totals",
     "supervised_dataset_summary", "supervised_model_evaluation",
+    "independence_grouping_diagnostics", "rejection_diagnostics",
+    "daily_rejection_performance",
 )
 
 
@@ -84,6 +88,14 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
             coverage = conn.execute("""
                 SELECT symbol,count(*) AS candles,count(spread_pips) AS spread_rows,
                        count(*) FILTER (WHERE source_name='dukascopy_m1_bid_ask_aggregated') AS source_rows,
+                       count(*) FILTER (
+                           WHERE source_batch_id IS NOT NULL AND EXISTS (
+                               SELECT 1 FROM research_market_data_batches b
+                               WHERE b.batch_id=research_market_candles.source_batch_id
+                                 AND b.timeframe='M15'
+                                 AND b.source_name=research_market_candles.source_name
+                           )
+                       ) AS provenance_rows,
                        min(candle_at),max(candle_at)
                 FROM research_market_candles
                 WHERE timeframe='M15'
@@ -95,11 +107,35 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
                         "NZDUSD","EURJPY","GBPJPY","EURGBP","AUDJPY"}
             if {row[0] for row in coverage} != expected:
                 raise RuntimeError("one_shot_requires_all_11_validated_fx_pairs")
-            for symbol, candles, spread_rows, source_rows, first, last in coverage:
-                if candles <= 0 or candles != spread_rows or candles != source_rows:
-                    raise RuntimeError(f"one_shot_data_quality_gate_failed:{symbol}")
+            for symbol, candles, spread_rows, source_rows, provenance_rows, first, last in coverage:
+                if (candles <= 0 or candles != spread_rows or candles != source_rows
+                        or candles != provenance_rows):
+                    raise RuntimeError(f"one_shot_data_quality_or_provenance_gate_failed:{symbol}")
                 if first is None or last is None or first.date().isoformat() > "2026-03-27" or last.date().isoformat() < "2026-12-24":
                     raise RuntimeError(f"one_shot_history_window_gate_failed:{symbol}")
+            # The loader consumes every M15 row, not only the coverage window.
+            # Gate the complete loaded inventory so out-of-window rows cannot
+            # bypass source, spread, or batch-provenance validation.
+            inventory = conn.execute("""
+                SELECT count(*) AS candles,
+                       count(spread_pips) AS spread_rows,
+                       count(*) FILTER (
+                           WHERE source_name='dukascopy_m1_bid_ask_aggregated'
+                       ) AS source_rows,
+                       count(*) FILTER (
+                           WHERE source_batch_id IS NOT NULL AND EXISTS (
+                               SELECT 1 FROM research_market_data_batches b
+                               WHERE b.batch_id=research_market_candles.source_batch_id
+                                 AND b.timeframe='M15'
+                                 AND b.source_name=research_market_candles.source_name
+                           )
+                       ) AS provenance_rows
+                FROM research_market_candles
+                WHERE timeframe='M15'
+            """).fetchone()
+            if not inventory or not inventory[0] or any(
+                    count != inventory[0] for count in inventory[1:]):
+                raise RuntimeError("one_shot_full_inventory_quality_or_provenance_gate_failed")
         elif not control or control[0] is not True:
             raise RuntimeError("research_runtime_switch_is_paused; enable research explicitly before running")
         conn.execute("""
@@ -110,12 +146,37 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
     try:
         with psycopg.connect(database_url) as conn:
             history, pip_sizes, spreads, hourly, quality = load_independent_history(conn)
+            # Report only batches that actually back M15 candle rows loaded
+            # by this runner. Keep unlinked imports visible in a separate
+            # inventory; never silently mix them into the active data manifest.
             batch_manifest = conn.execute("""
-                SELECT batch_id,source_name,source_reference,rows_inserted,
-                       first_candle_at,last_candle_at
-                FROM research_market_data_batches
-                ORDER BY imported_at,batch_id
+                SELECT b.batch_id,b.source_name,b.source_reference,b.rows_inserted,
+                       b.first_candle_at,b.last_candle_at
+                FROM research_market_data_batches b
+                WHERE b.timeframe='M15'
+                  AND EXISTS (
+                      SELECT 1 FROM research_market_candles c
+                      WHERE c.timeframe='M15'
+                        AND c.source_batch_id=b.batch_id
+                  )
+                ORDER BY b.imported_at,b.batch_id
             """).fetchall()
+            unlinked_batch_manifest = conn.execute("""
+                SELECT b.batch_id,b.source_name,b.source_reference,b.rows_inserted,
+                       b.first_candle_at,b.last_candle_at
+                FROM research_market_data_batches b
+                WHERE b.timeframe='M15'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM research_market_candles c
+                      WHERE c.timeframe='M15'
+                        AND c.source_batch_id=b.batch_id
+                  )
+                ORDER BY b.imported_at,b.batch_id
+            """).fetchall()
+            unattributed_candle_count = conn.execute("""
+                SELECT count(*) FROM research_market_candles
+                WHERE timeframe='M15' AND source_batch_id IS NULL
+            """).fetchone()[0]
 
         tournament = run_research_tournament(
             history, pip_sizes=pip_sizes, spreads_pips=spreads,
@@ -141,6 +202,15 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
                     "last_candle_at": row[5].isoformat() if row[5] else None,
                 } for row in batch_manifest
             ],
+            "unlinked_market_data_batches": [
+                {
+                    "batch_id": row[0], "source_name": row[1],
+                    "source_reference": row[2], "rows_inserted": row[3],
+                    "first_candle_at": row[4].isoformat() if row[4] else None,
+                    "last_candle_at": row[5].isoformat() if row[5] else None,
+                } for row in unlinked_batch_manifest
+            ],
+            "unattributed_m15_candle_count": unattributed_candle_count,
             "spread_cost_source": "independent per-candle spread observations; empirical p90 by UTC entry hour",
             "cost_warning": (
                 "Spread-only historical proxy from imported independent data. "
@@ -184,9 +254,7 @@ def main() -> int:
     parser.add_argument("--one-shot", action="store_true",
                         help="run one authorized research-only tournament while the global runtime switch remains OFF")
     args = parser.parse_args()
-    database_url = os.environ.get("DATABASE_URL", "").strip()
-    if not database_url:
-        raise SystemExit("DATABASE_URL is required")
+    database_url = load_database_url()
     print(json.dumps(run(database_url, one_shot=args.one_shot), sort_keys=True))
     return 0
 

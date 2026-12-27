@@ -8,7 +8,7 @@ from __future__ import annotations
 from math import isfinite
 
 
-VERSION = "candidate-generator-0.4-expanded-lab"
+VERSION = "candidate-generator-0.5-opportunity-attribution"
 MIN_HISTORY = 60
 MAX_SPREAD_TO_ATR = 0.20
 STOP_ATR = 1.5
@@ -177,12 +177,6 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         atr_slow = _atr(history, 40)
         if atr <= 0 or atr_slow <= 0:
             continue
-        if spread * pip / atr > MAX_SPREAD_TO_ATR:
-            rejections.append({"reason": "spread_to_atr_exceeded", "symbol": symbol.upper(),
-                               "entry_timestamp": int(entry_bar["timestamp"]),
-                               "spread_pips": spread, "atr_price": atr})
-            continue
-
         ema20 = _ema(closes[-80:], 20)
         ema50 = _ema(closes[-100:], 50)
         rsi = _rsi(closes)
@@ -409,11 +403,37 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
                 hypotheses.append(("satan_failed_break_reclaim", "BUY"))
 
         entry = entry_bar["open"]
+        candidate_regime = (
+            "VOLATILITY_COMPRESSION" if compression else
+            "TREND" if abs(ema20 - ema50) / atr >= 0.5 else "RANGE_OR_MIXED"
+        )
+        utc_session = (
+            "ASIA" if utc_hour < 7 else
+            "LONDON" if utc_hour < 13 else
+            "NEW_YORK" if utc_hour < 21 else "ROLLOVER"
+        )
+        spread_to_atr = spread * pip / atr
         for strategy, direction in hypotheses:
+            # Evaluate the suppressor against each already-identified desired
+            # strategy opportunity. This preserves the same cost threshold while
+            # making rejected opportunities attributable to strategy/direction.
+            if spread_to_atr > MAX_SPREAD_TO_ATR:
+                rejections.append({
+                    "reason": "spread_to_atr_exceeded", "symbol": symbol.upper(),
+                    "strategy": strategy, "direction": direction,
+                    "regime": candidate_regime, "utc_session": utc_session,
+                    "utc_hour": utc_hour, "entry_timestamp": int(entry_bar["timestamp"]),
+                    "spread_pips": spread, "atr_price": atr,
+                    "spread_to_atr": round(spread_to_atr, 8),
+                    "threshold": MAX_SPREAD_TO_ATR,
+                })
+                continue
             adverse_gap = entry - close if direction == "BUY" else close - entry
             if adverse_gap > MAX_ENTRY_GAP_ATR * atr:
                 rejections.append({"reason": "adverse_entry_gap_exceeded", "symbol": symbol.upper(),
                                    "strategy": strategy, "direction": direction,
+                                   "regime": candidate_regime, "utc_session": utc_session,
+                                   "utc_hour": utc_hour,
                                    "entry_timestamp": int(entry_bar["timestamp"]),
                                    "adverse_gap_atr": adverse_gap / atr})
                 continue
@@ -425,10 +445,8 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
                 "strategy": strategy,
                 "strategy_version": (f"{VERSION}:{strategy}:0.1" if strategy.startswith("satan_") else VERSION),
                 "symbol": symbol.upper(),
-                "regime": (
-                    "VOLATILITY_COMPRESSION" if compression else
-                    "TREND" if abs(ema20 - ema50) / atr >= 0.5 else "RANGE_OR_MIXED"
-                ),
+                "regime": candidate_regime,
+                "utc_session": utc_session,
                 "direction": direction,
                 "signal_index": signal_index,
                 "signal_timestamp": int(signal_bar["timestamp"]),
