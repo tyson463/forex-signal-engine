@@ -9,7 +9,13 @@ if [ -z "${DATABASE_URL:-}" ]; then
   DATABASE_URL_FILE="${RESEARCH_DATABASE_URL_FILE:-$HOME/.config/forex-signal-engine/research_database_url}"
   if [ -r "$DATABASE_URL_FILE" ]; then
     IFS= read -r DATABASE_URL < "$DATABASE_URL_FILE" || true
-    DATABASE_URL="${DATABASE_URL%
+    export DATABASE_URL
+  fi
+fi
+if [ -z "${DATABASE_URL:-}" ]; then
+  echo "ERROR: DATABASE_URL is unset and the local Recovery URL file is unavailable. Save it at ~/.config/forex-signal-engine/research_database_url or set RESEARCH_DATABASE_URL_FILE." >&2
+  exit 2
+fi
 
 python "$REPO_DIR/tools/audit_research_fx_universe.py" "$ROOT"
 
