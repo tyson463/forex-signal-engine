@@ -104,7 +104,16 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
         _number(row.get(value_key), value_key)
         grouped.setdefault((strategy.strip(), version.strip()) + cell, []).append(row)
 
-    comparisons = max(1, len(grouped))
+    # Count only cells that satisfy the predeclared evidence floor.
+    # Underpowered cells stay in the report but are not confirmatory tests.
+    eligible_family = [
+        rows for rows in grouped.values()
+        if len(rows) >= min_trades
+        and len({row.get("independence_group") for row in rows
+                 if isinstance(row.get("independence_group"), str)
+                 and row["independence_group"].strip()}) >= min_independent_clusters
+    ]
+    comparisons = max(1, len(eligible_family))
     reports = []
     for (strategy, strategy_version, *cell), rows in sorted(grouped.items()):
         values, trade_count = _clustered_values(rows, value_key)
@@ -163,6 +172,12 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
             {field: row[field] for field in ("strategy",) + CELL_FIELDS}
             for row in reports if row["status"] == "INSUFFICIENT_EVIDENCE"
         ],
+        "inference_family": {
+            "definition": "strategy cells meeting predeclared trade and independent-group minima before outcome inspection",
+            "eligible_hypothesis_count": len(eligible_family),
+            "multiplicity_method": "bonferroni_familywise_99_percent",
+            "underpowered_cells_retained_in_report_but_excluded_from_test_family": True,
+        },
         "policy": "cell_specific_only; bonferroni_adjusted_clustered_confidence; training_data_only",
         "research_only": True,
         "orders_submitted": False,
