@@ -287,11 +287,25 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         for rejection in report.get("rejections", [])
     ]
     rejection_breakdown = {}
+    daily_rejection_performance = {}
     for rejection in rejected_candidates:
-        key = "|".join(str(rejection.get(field) or "UNATTRIBUTED") for field in (
-            "reason", "symbol", "strategy", "direction", "regime", "utc_session"
-        ))
+        dimensions = ("reason", "symbol", "strategy", "direction", "regime", "utc_session")
+        key = "|".join(str(rejection.get(field) or "UNATTRIBUTED") for field in dimensions)
         rejection_breakdown[key] = rejection_breakdown.get(key, 0) + 1
+        timestamp = rejection.get("entry_timestamp")
+        if isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool):
+            day = datetime.fromtimestamp(int(timestamp), tz=timezone.utc).date().isoformat()
+        else:
+            day = "UNKNOWN_DATE"
+        daily_cell_key = "|".join(str(rejection.get(field) or "UNATTRIBUTED") for field in (
+            "symbol", "strategy", "direction", "regime", "utc_session", "reason"
+        ))
+        day_report = daily_rejection_performance.setdefault(day, {
+            "rejected_candidate_count": 0, "by_pair_strategy_direction_regime_session_and_reason": {}
+        })
+        day_report["rejected_candidate_count"] += 1
+        cells = day_report["by_pair_strategy_direction_regime_session_and_reason"]
+        cells[daily_cell_key] = cells.get(daily_cell_key, 0) + 1
     maximum_period_seconds = max(
         (PERIOD_SECONDS.get(item.get("timeframe"), 0)
          for item in history_result["history"].values() if isinstance(item, dict)),
@@ -438,6 +452,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "totals": totals, "daily_performance": daily_performance,
         "rejected_candidate_count": len(rejected_candidates),
         "rejected_candidates": rejected_candidates,
+        "daily_rejection_performance": daily_rejection_performance,
         "rejection_diagnostics": {
             "grouping_dimensions": [
                 "reason", "symbol", "strategy", "direction", "regime", "utc_session"
