@@ -316,3 +316,38 @@ def test_runtime_pause_checkpoint_interrupts_active_candidate_loop(monkeypatch):
             checkpoint=checkpoint,
         )
     assert "before_candidate_simulation" in calls
+
+
+def test_rejections_are_attributed_and_reported_daily_by_pair_strategy_and_suppressor(monkeypatch):
+    import research_pipeline
+
+    candles = [
+        {"timestamp": 1_800_000_000 + 900 * i, "open": 1.1, "high": 1.101,
+         "low": 1.099, "close": 1.1, "complete": True}
+        for i in range(70)
+    ]
+    monkeypatch.setattr(
+        research_pipeline, "generate_research_candidates",
+        lambda *args, **kwargs: {
+            "candidate_count": 0, "candidates": [],
+            "rejected_candidate_count": 1,
+            "rejections": [{
+                "reason": "spread_to_atr_exceeded", "symbol": "EURUSD",
+                "strategy": "trend_pullback", "direction": "BUY",
+                "regime": "TREND", "utc_session": "LONDON",
+                "entry_timestamp": 1_800_000_000 + 900 * 65,
+                "spread_to_atr": 0.24, "threshold": 0.20,
+            }],
+        },
+    )
+    result = run_research_tournament(
+        {"history": {"EURUSD": {"timeframe": "M15", "segments": [candles]}}},
+        pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 1.0},
+    )
+    assert result["rejected_candidate_count"] == 1
+    assert result["rejection_diagnostics"]["counts_by_reason_pair_strategy_direction_regime_session"][
+        "spread_to_atr_exceeded|EURUSD|trend_pullback|BUY|TREND|LONDON"
+    ] == 1
+    day = "2027-01-01"
+    assert result["daily_rejection_performance"][day]["rejected_candidate_count"] == 1
+    assert result["orders_submitted"] is False
