@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.research_market_calendar import count_missing_m15_bars
+from tools.research_database_config import load_database_url
 
 import psycopg
 
@@ -80,9 +81,7 @@ def read_rows(path: Path):
 
 
 def import_csv(path: Path, source: str, reference: str | None, notes: str | None, replace_existing: bool = False):
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        raise RuntimeError("DATABASE_URL is required")
+    database_url = load_database_url()
     digest, rows, rejected, duplicates, rejected_by_symbol, duplicate_by_symbol = read_rows(path)
     if not rows:
         raise ValueError('CSV contains no valid M15 candles; empty batches are not imported')
