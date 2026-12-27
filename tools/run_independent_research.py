@@ -43,7 +43,7 @@ REPORT_KEYS = (
     "specialist_promotion_gate", "specialist_validation", "cost_sensitivity",
     "directional_cost_sensitivity", "cost_model", "totals",
     "supervised_dataset_summary", "supervised_model_evaluation",
-    "independence_grouping_diagnostics",
+    "independence_grouping_diagnostics", "rejection_diagnostics",
 )
 
 
