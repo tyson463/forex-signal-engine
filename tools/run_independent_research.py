@@ -44,6 +44,7 @@ REPORT_KEYS = (
     "directional_cost_sensitivity", "cost_model", "totals",
     "supervised_dataset_summary", "supervised_model_evaluation",
     "independence_grouping_diagnostics", "rejection_diagnostics",
+    "daily_rejection_performance",
 )
 
 
