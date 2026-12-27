@@ -229,7 +229,11 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         }
 
     check("before_global_validation")
-    all_trades = assign_overlapping_market_groups(all_trades)
+    # Keep overlap components for the legacy per-segment diagnostics only.
+    # Specialist discovery must use the same bounded, cross-symbol UTC market
+    # blocks as the supervised dataset; transitive overlap chains can otherwise
+    # collapse long runs of distinct opportunities into one evidence cluster.
+    overlap_clustered_trades = assign_overlapping_market_groups(all_trades)
     # Preserve a daily audit trail for every simulated outcome. Values are in
     # pips and R; no account-currency conversion is implied by these metrics.
     from collections import defaultdict
@@ -285,16 +289,22 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
          for item in history_result["history"].values() if isinstance(item, dict)),
         default=0,
     )
-    # The interval-component clusters above remain the conservative source for
-    # strategy ranking. For supervised direction research, use bounded UTC blocks
-    # (2x the maximum outcome horizon) to prevent transitive overlap chains from
-    # collapsing days of distinct observations into one model cluster. The model
-    # evaluator still enforces a full-horizon embargo and purges shared groups.
-    supervised_block_seconds = max(1, 2 * max_holding_bars * maximum_period_seconds)
-    supervised_trades = assign_time_block_market_groups(
-        all_trades, block_seconds=supervised_block_seconds,
+    # Use one bounded UTC grouping definition for specialist discovery,
+    # specialist ranking, rolling purged OOS validation and supervised learning.
+    # Blocks are twice the maximum outcome horizon; downstream evaluators retain
+    # their full-horizon embargo and shared-group purging.
+    independence_block_seconds = max(1, 2 * max_holding_bars * maximum_period_seconds)
+    time_blocked_trades = assign_time_block_market_groups(
+        all_trades, block_seconds=independence_block_seconds,
     )
+    supervised_trades = time_blocked_trades
     supervised_dataset = build_context_supervised_dataset(supervised_trades)
+    overlap_group_count = len({
+        trade["independence_group"] for trade in overlap_clustered_trades
+    })
+    time_block_group_count = len({
+        trade["independence_group"] for trade in time_blocked_trades
+    })
 
     # Complete cell matrix plus rolling purged OOS validation. All strategies
     # remain in the research universe; the promotion gate is a shortlist only.
@@ -302,11 +312,11 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         (*DEFAULT_STRATEGIES, *(trade["strategy"] for trade in all_trades))
     ))
     specialist_rankings = rank_strategy_cells(
-        all_trades, strategies=strategy_universe,
+        time_blocked_trades, strategies=strategy_universe,
         min_samples=48, min_independent_groups=30, alpha=0.01,
     )
     specialist_rolling_oos = rolling_purged_oos(
-        all_trades, strategies=strategy_universe, folds=4,
+        time_blocked_trades, strategies=strategy_universe, folds=4,
         min_train_samples=48, min_train_groups=30,
         min_validation_samples=24, min_validation_groups=15, alpha=0.01,
     )
@@ -319,7 +329,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     # must start and finish within the holdout. Gaps never join segments.
     specialist_training = []
     specialist_validation = []
-    for trade in all_trades:
+    for trade in time_blocked_trades:
         segment_key = (trade["symbol"], trade["segment_number"])
         segment_length = segment_lengths.get(segment_key)
         if not segment_length:
@@ -377,7 +387,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "feature_names": supervised_dataset["feature_names"],
         "eligible_label_count": supervised_dataset["label_count"],
         "independent_group_count": supervised_dataset["independent_group_count"],
-        "independence_block_seconds": supervised_block_seconds,
+        "independence_block_seconds": independence_block_seconds,
         "label_counts": label_counts,
         "direction_label_counts": direction_counts,
         "strategy_regime_sample_counts": strategy_regime_counts,
@@ -420,6 +430,15 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "totals": totals, "daily_performance": daily_performance,
         "rejected_candidate_count": len(rejected_candidates),
         "rejected_candidates": rejected_candidates,
+        "independence_grouping_diagnostics": {
+            "method_used_for_specialist_discovery_ranking_and_oos": "bounded_utc_time_blocks",
+            "method_used_for_per_segment_walk_forward": "transitive_overlapping_outcome_intervals",
+            "block_seconds": independence_block_seconds,
+            "overlap_component_group_count": overlap_group_count,
+            "bounded_time_block_group_count": time_block_group_count,
+            "trade_count": len(all_trades),
+            "specialist_and_supervised_grouping_aligned": True,
+        },
         "supervised_dataset_summary": supervised_dataset_summary,
         "supervised_model_evaluation": supervised_model_evaluation,
         "supervised_dataset": supervised_dataset,
