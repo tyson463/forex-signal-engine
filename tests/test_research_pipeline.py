@@ -348,6 +348,6 @@ def test_rejections_are_attributed_and_reported_daily_by_pair_strategy_and_suppr
     assert result["rejection_diagnostics"]["counts_by_reason_pair_strategy_direction_regime_session"][
         "spread_to_atr_exceeded|EURUSD|trend_pullback|BUY|TREND|LONDON"
     ] == 1
-    day = "2027-01-01"
+    day = "2027-01-16"
     assert result["daily_rejection_performance"][day]["rejected_candidate_count"] == 1
     assert result["orders_submitted"] is False
