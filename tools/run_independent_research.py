@@ -88,6 +88,14 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
             coverage = conn.execute("""
                 SELECT symbol,count(*) AS candles,count(spread_pips) AS spread_rows,
                        count(*) FILTER (WHERE source_name='dukascopy_m1_bid_ask_aggregated') AS source_rows,
+                       count(*) FILTER (
+                           WHERE source_batch_id IS NOT NULL AND EXISTS (
+                               SELECT 1 FROM research_market_data_batches b
+                               WHERE b.batch_id=research_market_candles.source_batch_id
+                                 AND b.timeframe='M15'
+                                 AND b.source_name=research_market_candles.source_name
+                           )
+                       ) AS provenance_rows,
                        min(candle_at),max(candle_at)
                 FROM research_market_candles
                 WHERE timeframe='M15'
@@ -99,11 +107,35 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
                         "NZDUSD","EURJPY","GBPJPY","EURGBP","AUDJPY"}
             if {row[0] for row in coverage} != expected:
                 raise RuntimeError("one_shot_requires_all_11_validated_fx_pairs")
-            for symbol, candles, spread_rows, source_rows, first, last in coverage:
-                if candles <= 0 or candles != spread_rows or candles != source_rows:
-                    raise RuntimeError(f"one_shot_data_quality_gate_failed:{symbol}")
+            for symbol, candles, spread_rows, source_rows, provenance_rows, first, last in coverage:
+                if (candles <= 0 or candles != spread_rows or candles != source_rows
+                        or candles != provenance_rows):
+                    raise RuntimeError(f"one_shot_data_quality_or_provenance_gate_failed:{symbol}")
                 if first is None or last is None or first.date().isoformat() > "2026-03-27" or last.date().isoformat() < "2026-12-24":
                     raise RuntimeError(f"one_shot_history_window_gate_failed:{symbol}")
+            # The loader consumes every M15 row, not only the coverage window.
+            # Gate the complete loaded inventory so out-of-window rows cannot
+            # bypass source, spread, or batch-provenance validation.
+            inventory = conn.execute("""
+                SELECT count(*) AS candles,
+                       count(spread_pips) AS spread_rows,
+                       count(*) FILTER (
+                           WHERE source_name='dukascopy_m1_bid_ask_aggregated'
+                       ) AS source_rows,
+                       count(*) FILTER (
+                           WHERE source_batch_id IS NOT NULL AND EXISTS (
+                               SELECT 1 FROM research_market_data_batches b
+                               WHERE b.batch_id=research_market_candles.source_batch_id
+                                 AND b.timeframe='M15'
+                                 AND b.source_name=research_market_candles.source_name
+                           )
+                       ) AS provenance_rows
+                FROM research_market_candles
+                WHERE timeframe='M15'
+            """).fetchone()
+            if not inventory or not inventory[0] or any(
+                    count != inventory[0] for count in inventory[1:]):
+                raise RuntimeError("one_shot_full_inventory_quality_or_provenance_gate_failed")
         elif not control or control[0] is not True:
             raise RuntimeError("research_runtime_switch_is_paused; enable research explicitly before running")
         conn.execute("""
