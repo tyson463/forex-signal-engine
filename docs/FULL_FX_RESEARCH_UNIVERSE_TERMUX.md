@@ -72,8 +72,14 @@ complete. The script stops rather than silently skipping it.
 
 ## 3. Optional direct import into Recovery
 
-Only set DATABASE_URL if the user already has the Recovery research database
-connection string available locally. Never paste it into chat or commit it.
+The importer and one-shot runner first use DATABASE_URL. If it is unset, they
+read one line from the private local file
+`~/.config/forex-signal-engine/research_database_url`. Set
+`RESEARCH_DATABASE_URL_FILE` to override that path. The URL is never printed.
+Never paste it into chat or commit it.
+
+If the file is not present, you can set DATABASE_URL for the current Termux
+session without displaying it:
 
 ```sh
 read -rsp "Recovery research DATABASE_URL: " DATABASE_URL
