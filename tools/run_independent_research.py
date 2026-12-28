@@ -77,26 +77,44 @@ def _persist_samples(conn, job_id: str, rows: list[dict]) -> int:
     return len(rows)
 
 
+def _heartbeat_connection(database_url: str):
+    """Bound heartbeat connection latency so telemetry cannot stall research."""
+    return psycopg.connect(
+        database_url,
+        connect_timeout=8,
+        autocommit=True,
+        options="-c statement_timeout=5000 -c lock_timeout=3000",
+    )
+
+
 def _record_loading_heartbeat(database_url: str, job_id: str, rows_read: int) -> None:
-    """Persist loader progress on a separate connection from the streaming cursor."""
-    with psycopg.connect(database_url) as heartbeat_conn:
-        heartbeat_conn.execute("""
-            UPDATE research_tournament_jobs
-            SET heartbeat_at=NOW(),updated_at=NOW(),
-                progress_stage='independent_data_loading',
-                error_code=NULL
-            WHERE job_id=%s AND status='running'
-        """, (job_id,))
+    """Best-effort progress update; a telemetry outage must not stop data loading."""
+    try:
+        with _heartbeat_connection(database_url) as heartbeat_conn:
+            heartbeat_conn.execute("""
+                UPDATE research_tournament_jobs
+                SET heartbeat_at=NOW(),updated_at=NOW(),
+                    progress_stage='independent_data_loading',
+                    error_code=NULL
+                WHERE job_id=%s AND status='running'
+            """, (job_id,))
+    except psycopg.OperationalError:
+        # The main research connection remains authoritative. A missed heartbeat
+        # is preferable to aborting a long-running research calculation.
+        return
 
 
 def _record_research_heartbeat(database_url: str, job_id: str, stage: str) -> None:
-    """Persist the current tournament stage without holding its data connection."""
-    with psycopg.connect(database_url) as heartbeat_conn:
-        heartbeat_conn.execute("""
-            UPDATE research_tournament_jobs
-            SET heartbeat_at=NOW(),updated_at=NOW(),progress_stage=%s,error_code=NULL
-            WHERE job_id=%s AND status='running'
-        """, (stage[:80], job_id))
+    """Best-effort stage update; bound DB waits cannot stall candidate simulation."""
+    try:
+        with _heartbeat_connection(database_url) as heartbeat_conn:
+            heartbeat_conn.execute("""
+                UPDATE research_tournament_jobs
+                SET heartbeat_at=NOW(),updated_at=NOW(),progress_stage=%s,error_code=NULL
+                WHERE job_id=%s AND status='running'
+            """, (stage[:80], job_id))
+    except psycopg.OperationalError:
+        return
 
 
 def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> dict:
