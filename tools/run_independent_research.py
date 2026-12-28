@@ -12,6 +12,7 @@ import json
 import math
 import os
 import sys
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -86,6 +87,16 @@ def _record_loading_heartbeat(database_url: str, job_id: str, rows_read: int) ->
                 error_code=NULL
             WHERE job_id=%s AND status='running'
         """, (job_id,))
+
+
+def _record_research_heartbeat(database_url: str, job_id: str, stage: str) -> None:
+    """Persist the current tournament stage without holding its data connection."""
+    with psycopg.connect(database_url) as heartbeat_conn:
+        heartbeat_conn.execute("""
+            UPDATE research_tournament_jobs
+            SET heartbeat_at=NOW(),updated_at=NOW(),progress_stage=%s,error_code=NULL
+            WHERE job_id=%s AND status='running'
+        """, (stage[:80], job_id))
 
 
 def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> dict:
@@ -169,7 +180,7 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
     try:
         with psycopg.connect(database_url) as conn:
             history, pip_sizes, spreads, hourly, quality = load_independent_history(
-                conn,
+                conn, batch_size=20000,
                 progress_callback=lambda rows_read: _record_loading_heartbeat(
                     database_url, job_id, rows_read
                 ),
@@ -206,9 +217,19 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
                 WHERE timeframe='M15' AND source_batch_id IS NULL
             """).fetchone()[0]
 
+        last_checkpoint_at = [0.0]
+        def record_tournament_checkpoint(stage: str) -> None:
+            now = time.monotonic()
+            if now - last_checkpoint_at[0] >= 5.0 or stage in {
+                "before_symbol", "before_global_validation"
+            }:
+                _record_research_heartbeat(database_url, job_id, stage)
+                last_checkpoint_at[0] = now
+
         tournament = run_research_tournament(
             history, pip_sizes=pip_sizes, spreads_pips=spreads,
             spreads_pips_by_utc_hour=hourly,
+            checkpoint=record_tournament_checkpoint,
         )
         missing = [key for key in REPORT_KEYS if key not in tournament]
         if missing:
