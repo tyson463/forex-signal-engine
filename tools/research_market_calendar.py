@@ -1,7 +1,7 @@
 """Calendar-aware missing M15 bar counting for the FX trading week."""
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 NEW_YORK = ZoneInfo("America/New_York")
@@ -96,7 +96,9 @@ def count_missing_m15_bars(previous_timestamp: int, next_timestamp: int) -> int:
             )
 
         for window_start, window_end in windows:
-            lower = max(previous_timestamp, window_start)
+            # Include a market-window opening timestamp, but never re-count
+            # the previous observed candle when it lies on that boundary.
+            lower = max(previous_timestamp, window_start - 1)
             upper = min(next_timestamp, window_end)
             if lower < upper:
                 missing += _count_grid_points_between(lower, upper)
