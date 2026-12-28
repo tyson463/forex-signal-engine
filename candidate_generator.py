@@ -126,6 +126,29 @@ def _context_features(history, *, atr, atr_slow, ema20, ema50, rsi):
     }
 
 
+def _session_opening_ranges(rows, timeframe_seconds):
+    """Pre-index completed UTC session ranges once; lookup is constant-time."""
+    ranges = {}
+    for row in rows:
+        timestamp = int(row["timestamp"])
+        day_start = timestamp - timestamp % 86400
+        seconds_of_day = timestamp - day_start
+        for session_name, start_hour, end_hour in (("LONDON", 7, 10), ("NEW_YORK", 13, 16)):
+            start = start_hour * 3600
+            end = end_hour * 3600
+            if start <= seconds_of_day < end:
+                key = (day_start, session_name)
+                current = ranges.get(key)
+                if current is None:
+                    ranges[key] = [1, row["high"], row["low"], timestamp]
+                else:
+                    current[0] += 1
+                    current[1] = max(current[1], row["high"])
+                    current[2] = min(current[2], row["low"])
+                    current[3] = timestamp
+    return ranges
+
+
 def generate_research_candidates(candles, *, symbol, timeframe_seconds,
                                  pip_size, spread_pips, max_holding_bars=16,
                                  spread_pips_by_utc_hour=None):
@@ -163,10 +186,13 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         raise ValueError("max_holding_bars must be a positive integer")
 
     rows = _validate(candles, timeframe_seconds)
+    session_ranges = _session_opening_ranges(rows, timeframe_seconds)
     candidates = []
     rejections = []
     for signal_index in range(MIN_HISTORY, len(rows) - 1):
-        history = rows[:signal_index + 1]
+        # Every indicator and hypothesis below needs at most the latest 100 bars.
+        # Keeping a rolling causal window avoids copying the entire prefix per bar.
+        history = rows[max(0, signal_index - 99):signal_index + 1]
         signal_bar = history[-1]
         entry_bar = rows[signal_index + 1]
         from datetime import datetime, timezone
@@ -323,21 +349,19 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
 
         # Session opening-range breakout: full completed London/NY range required;
         # only the first close through a boundary in the next four hours qualifies.
-        from datetime import datetime, timezone
-        signal_dt = datetime.fromtimestamp(int(signal_bar["timestamp"]), tz=timezone.utc)
-        day_start = int(signal_dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        signal_timestamp = int(signal_bar["timestamp"])
+        day_start = signal_timestamp - signal_timestamp % 86400
         previous_close = history[-2]["close"]
         for session_name, start_hour, end_hour in (("LONDON", 7, 10), ("NEW_YORK", 13, 16)):
-            range_start = day_start + start_hour * 3600
             range_end = day_start + end_hour * 3600
             expected_bars = (end_hour - start_hour) * 3600 // timeframe_seconds
-            session_bars = [row for row in history if range_start <= int(row["timestamp"]) < range_end]
-            if (len(session_bars) != expected_bars
-                    or int(session_bars[-1]["timestamp"]) + timeframe_seconds != range_end
-                    or not (range_end <= int(signal_bar["timestamp"]) < range_end + 4 * 3600)):
+            session_range = session_ranges.get((day_start, session_name))
+            if (session_range is None or session_range[0] != expected_bars
+                    or session_range[3] + timeframe_seconds != range_end
+                    or not (range_end <= signal_timestamp < range_end + 4 * 3600)):
                 continue
-            opening_high = max(row["high"] for row in session_bars)
-            opening_low = min(row["low"] for row in session_bars)
+            opening_high = session_range[1]
+            opening_low = session_range[2]
             if (close > opening_high + 0.05 * atr and previous_close <= opening_high
                     and close > signal_bar["open"] and close_location >= 0.70):
                 hypotheses.append((f"session_opening_range_breakout_{session_name.lower()}", "BUY"))
