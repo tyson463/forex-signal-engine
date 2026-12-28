@@ -53,6 +53,32 @@ class IndependentHistoryAdapterTests(unittest.TestCase):
         sunday_open = int(datetime(2026, 12, 6, 17, 0, tzinfo=new_york).timestamp())
         self.assertEqual(count_missing_m15_bars(friday_close, sunday_open), 0)
 
+    def test_fast_gap_count_matches_timestamp_reference_across_dst_and_weekends(self):
+        from tools.research_market_calendar import count_missing_m15_bars, fx_market_open
+        new_york = ZoneInfo("America/New_York")
+        windows = (
+            (datetime(2026, 3, 6, 16, 30, tzinfo=new_york),
+             datetime(2026, 3, 9, 18, 0, tzinfo=new_york)),
+            (datetime(2026, 10, 30, 16, 30, tzinfo=new_york),
+             datetime(2026, 11, 2, 18, 0, tzinfo=new_york)),
+            (datetime(2026, 6, 1, 16, 30, tzinfo=new_york),
+             datetime(2026, 6, 4, 18, 0, tzinfo=new_york)),
+            (datetime(2026, 6, 5, 16, 30, tzinfo=new_york),
+             datetime(2026, 6, 8, 18, 0, tzinfo=new_york)),
+        )
+        for start, end in windows:
+            previous = int(start.timestamp())
+            following = int(end.timestamp())
+            expected = sum(
+                1 for stamp in range(previous + 900, following, 900)
+                if fx_market_open(stamp)
+            )
+            self.assertEqual(
+                count_missing_m15_bars(previous, following),
+                expected,
+                msg=f"gap mismatch from {start!r} to {end!r}",
+            )
+
     def test_rejects_non_finite_spread(self):
         rows = self.make_rows()
         rows[0]["spread_pips"] = float("nan")
