@@ -1,7 +1,7 @@
 """Calendar-aware missing M15 bar counting for the FX trading week."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 NEW_YORK = ZoneInfo("America/New_York")
@@ -29,21 +29,80 @@ def fx_market_open(timestamp: int) -> bool:
     return True
 
 
+def _count_grid_points_between(lower: int, upper: int) -> int:
+    """Count 15-minute UTC grid points strictly inside (lower, upper)."""
+    first = (lower // M15_SECONDS + 1) * M15_SECONDS
+    if first >= upper:
+        return 0
+    return (upper - 1 - first) // M15_SECONDS + 1
+
+
 def count_missing_m15_bars(previous_timestamp: int, next_timestamp: int) -> int:
-    """Count expected missing M15 starts between two observed candle starts."""
-    delta = int(next_timestamp) - int(previous_timestamp)
+    """Count expected missing M15 starts, using DST-aware daily market windows.
+
+    The former implementation converted every missing 15-minute timestamp
+    through ZoneInfo. Large historical gaps therefore incurred one timezone
+    conversion per missing bar. This version visits each New York calendar day
+    and counts aligned UTC grid points arithmetically, preserving the exact
+    Sunday-open, Friday-close, Saturday-closed and weekday-rollover rules.
+    """
+    previous_timestamp = int(previous_timestamp)
+    next_timestamp = int(next_timestamp)
+    delta = next_timestamp - previous_timestamp
     if delta <= M15_SECONDS:
         return 0
     if delta % M15_SECONDS:
         raise ValueError("M15 candle timestamps are not aligned to the same interval")
-    return sum(
-        1 for timestamp in range(
-            int(previous_timestamp) + M15_SECONDS,
-            int(next_timestamp),
-            M15_SECONDS,
+
+    first_day = datetime.fromtimestamp(
+        previous_timestamp, tz=timezone.utc
+    ).astimezone(NEW_YORK).date()
+    last_day = datetime.fromtimestamp(
+        next_timestamp, tz=timezone.utc
+    ).astimezone(NEW_YORK).date()
+
+    missing = 0
+    current_day = first_day
+    while current_day <= last_day:
+        weekday = current_day.weekday()
+        midnight = datetime.combine(current_day, time.min, tzinfo=NEW_YORK)
+        next_midnight = datetime.combine(
+            current_day + timedelta(days=1), time.min, tzinfo=NEW_YORK
         )
-        if fx_market_open(timestamp)
-    )
+        day_start = int(midnight.timestamp())
+        day_end = int(next_midnight.timestamp())
+
+        if weekday == 6:  # Sunday: market opens at 17:00 New York.
+            windows = ((int(datetime.combine(
+                current_day, time(17, 0), tzinfo=NEW_YORK
+            ).timestamp()), day_end),)
+        elif weekday == 5:  # Saturday: closed.
+            windows = ()
+        elif weekday == 4:  # Friday: market closes at 17:00 New York.
+            close = int(datetime.combine(
+                current_day, time(17, 0), tzinfo=NEW_YORK
+            ).timestamp())
+            windows = ((day_start, close),)
+        else:  # Monday-Thursday: exclude the 17:00-17:15 rollover.
+            rollover_start = int(datetime.combine(
+                current_day, time(17, 0), tzinfo=NEW_YORK
+            ).timestamp())
+            rollover_end = int(datetime.combine(
+                current_day, time(17, 15), tzinfo=NEW_YORK
+            ).timestamp())
+            windows = (
+                (day_start, rollover_start),
+                (rollover_end, day_end),
+            )
+
+        for window_start, window_end in windows:
+            lower = max(previous_timestamp, window_start)
+            upper = min(next_timestamp, window_end)
+            if lower < upper:
+                missing += _count_grid_points_between(lower, upper)
+        current_day += timedelta(days=1)
+
+    return missing
 
 
 def planner_only_coverage_class(stamp_ms: int, first_observed_ms: int, last_observed_ms: int) -> str:
