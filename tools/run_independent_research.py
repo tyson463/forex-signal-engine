@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import queue
 import sys
+import threading
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -104,19 +106,67 @@ def _record_loading_heartbeat(database_url: str, job_id: str, rows_read: int) ->
         return
 
 
-def _record_research_heartbeat(database_url: str, job_id: str, stage: str) -> None:
-    """Best-effort stage update; bound DB waits cannot stall candidate simulation."""
-    try:
-        with _heartbeat_connection(database_url) as heartbeat_conn:
-            heartbeat_conn.execute("""
-                UPDATE research_tournament_jobs
-                SET heartbeat_at=NOW(),updated_at=NOW(),progress_stage=%s,error_code=NULL
-                WHERE job_id=%s AND status='running'
-            """, (stage[:80], job_id))
-    except psycopg.Error:
-        # Heartbeat telemetry is best-effort; the main research connection
-        # remains authoritative for the tournament.
-        return
+def _start_tournament_heartbeat_worker(database_url: str, job_id: str):
+    """Return nonblocking checkpoint and stop callbacks backed by a daemon worker.
+
+    Candidate simulation must never wait for a new PostgreSQL/SSL connection.
+    A size-one queue coalesces stages when telemetry is slower than research.
+    """
+    pending = queue.Queue(maxsize=1)
+    stopping = threading.Event()
+
+    def publish(stage: str) -> None:
+        try:
+            pending.put_nowait(stage[:80])
+        except queue.Full:
+            try:
+                pending.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                pending.put_nowait(stage[:80])
+            except queue.Full:
+                pass
+
+    def deliver() -> None:
+        connection = None
+        while not stopping.is_set() or not pending.empty():
+            try:
+                stage = pending.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            try:
+                if connection is None or connection.closed:
+                    connection = _heartbeat_connection(database_url)
+                connection.execute("""
+                    UPDATE research_tournament_jobs
+                    SET heartbeat_at=NOW(),updated_at=NOW(),progress_stage=%s,
+                        error_code=NULL
+                    WHERE job_id=%s AND status='running'
+                """, (stage, job_id))
+            except psycopg.Error:
+                if connection is not None:
+                    try:
+                        connection.close()
+                    except psycopg.Error:
+                        pass
+                connection = None
+        if connection is not None:
+            try:
+                connection.close()
+            except psycopg.Error:
+                pass
+
+    worker = threading.Thread(
+        target=deliver, name="research-heartbeat", daemon=True
+    )
+    worker.start()
+
+    def stop() -> None:
+        stopping.set()
+        worker.join(timeout=0.1)
+
+    return publish, stop
 
 
 def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> dict:
@@ -238,19 +288,27 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
             """).fetchone()[0]
 
         last_checkpoint_at = [0.0]
+        publish_heartbeat, stop_heartbeat = _start_tournament_heartbeat_worker(
+            database_url, job_id
+        )
+
         def record_tournament_checkpoint(stage: str) -> None:
             now = time.monotonic()
             if now - last_checkpoint_at[0] >= 5.0 or stage in {
                 "before_symbol", "before_global_validation"
             }:
-                _record_research_heartbeat(database_url, job_id, stage)
+                # Queue-only callback: never performs network or database I/O.
+                publish_heartbeat(stage)
                 last_checkpoint_at[0] = now
 
-        tournament = run_research_tournament(
-            history, pip_sizes=pip_sizes, spreads_pips=spreads,
-            spreads_pips_by_utc_hour=hourly,
-            checkpoint=record_tournament_checkpoint,
-        )
+        try:
+            tournament = run_research_tournament(
+                history, pip_sizes=pip_sizes, spreads_pips=spreads,
+                spreads_pips_by_utc_hour=hourly,
+                checkpoint=record_tournament_checkpoint,
+            )
+        finally:
+            stop_heartbeat()
         missing = [key for key in REPORT_KEYS if key not in tournament]
         if missing:
             raise ValueError("incomplete research result: " + ",".join(missing))
