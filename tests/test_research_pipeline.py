@@ -259,23 +259,40 @@ def test_runner_builds_leakage_controlled_supervised_dataset_summary(monkeypatch
 
 
 
-def test_supervised_model_uses_two_holding_windows_per_market_block(monkeypatch):
+def test_specialist_and_supervised_paths_share_bounded_utc_groups(monkeypatch):
     import research_pipeline
 
     captured = {}
-    original = research_pipeline.assign_time_block_market_groups
+    original_groups = research_pipeline.assign_time_block_market_groups
+    original_rank = research_pipeline.rank_strategy_cells
+    original_oos = research_pipeline.rolling_purged_oos
 
-    def capture(trades, *, block_seconds):
+    def capture_groups(trades, *, block_seconds):
         captured["block_seconds"] = block_seconds
-        return original(trades, block_seconds=block_seconds)
+        grouped = original_groups(trades, block_seconds=block_seconds)
+        captured["bounded_trades"] = grouped
+        return grouped
 
-    monkeypatch.setattr(research_pipeline, "assign_time_block_market_groups", capture)
+    def capture_rank(rows, **kwargs):
+        captured["ranking_rows"] = rows
+        return original_rank(rows, **kwargs)
+
+    def capture_oos(rows, **kwargs):
+        captured["oos_rows"] = rows
+        return original_oos(rows, **kwargs)
+
+    monkeypatch.setattr(research_pipeline, "assign_time_block_market_groups", capture_groups)
+    monkeypatch.setattr(research_pipeline, "rank_strategy_cells", capture_rank)
+    monkeypatch.setattr(research_pipeline, "rolling_purged_oos", capture_oos)
     result = run_research_tournament(
         {"history": {"EURUSD": {"timeframe": "M15", "segments": []}}},
         pip_sizes={"EURUSD": 0.0001}, spreads_pips={"EURUSD": 1.0},
     )
-    assert captured["block_seconds"] == 16 * 15 * 60 * 2
-    assert result["supervised_dataset_summary"]["independence_block_seconds"] == 16 * 15 * 60 * 2
+    expected_block_seconds = 16 * 15 * 60 * 2
+    assert captured["block_seconds"] == expected_block_seconds
+    assert captured["ranking_rows"] is captured["bounded_trades"]
+    assert captured["oos_rows"] is captured["bounded_trades"]
+    assert result["supervised_dataset_summary"]["independence_block_seconds"] == expected_block_seconds * 2
     assert result["orders_submitted"] is False
 
 
