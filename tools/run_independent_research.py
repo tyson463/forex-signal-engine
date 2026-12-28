@@ -76,6 +76,18 @@ def _persist_samples(conn, job_id: str, rows: list[dict]) -> int:
     return len(rows)
 
 
+def _record_loading_heartbeat(database_url: str, job_id: str, rows_read: int) -> None:
+    """Persist loader progress on a separate connection from the streaming cursor."""
+    with psycopg.connect(database_url) as heartbeat_conn:
+        heartbeat_conn.execute("""
+            UPDATE research_tournament_jobs
+            SET heartbeat_at=NOW(),updated_at=NOW(),
+                progress_stage='independent_data_loading',
+                error_code=NULL
+            WHERE job_id=%s AND status='running'
+        """, (job_id,))
+
+
 def run(database_url: str, *, one_shot: bool = False) -> dict:
     job_id = uuid4().hex
     with psycopg.connect(database_url) as conn:
@@ -139,13 +151,19 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
         elif not control or control[0] is not True:
             raise RuntimeError("research_runtime_switch_is_paused; enable research explicitly before running")
         conn.execute("""
-            INSERT INTO research_tournament_jobs (job_id,status,timeframe,pages,progress_stage)
-            VALUES (%s,'running','M15',0,'independent_data_loading')
+            INSERT INTO research_tournament_jobs
+                (job_id,status,timeframe,pages,progress_stage,heartbeat_at)
+            VALUES (%s,'running','M15',0,'independent_data_loading',NOW())
         """, (job_id,))
 
     try:
         with psycopg.connect(database_url) as conn:
-            history, pip_sizes, spreads, hourly, quality = load_independent_history(conn)
+            history, pip_sizes, spreads, hourly, quality = load_independent_history(
+                conn,
+                progress_callback=lambda rows_read: _record_loading_heartbeat(
+                    database_url, job_id, rows_read
+                ),
+            )
             # Report only batches that actually back M15 candle rows loaded
             # by this runner. Keep unlinked imports visible in a separate
             # inventory; never silently mix them into the active data manifest.
