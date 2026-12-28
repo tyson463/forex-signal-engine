@@ -88,7 +88,7 @@ def _record_loading_heartbeat(database_url: str, job_id: str, rows_read: int) ->
         """, (job_id,))
 
 
-def run(database_url: str, *, one_shot: bool = False) -> dict:
+def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> dict:
     job_id = uuid4().hex
     with psycopg.connect(database_url) as conn:
         control = conn.execute(
@@ -97,6 +97,16 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
         if one_shot:
             if not control or control[0] is not False:
                 raise RuntimeError("one_shot_requires_global_research_runtime_to_remain_disabled")
+            active_jobs = conn.execute("""
+                SELECT job_id FROM research_tournament_jobs
+                WHERE status IN ('starting','running')
+                ORDER BY created_at
+            """).fetchall()
+            if active_jobs:
+                active_ids = ",".join(row[0] for row in active_jobs)
+                raise RuntimeError(
+                    "one_shot_blocked_by_active_research_jobs:" + active_ids
+                )
             coverage = conn.execute("""
                 SELECT symbol,count(*) AS candles,count(spread_pips) AS spread_rows,
                        count(*) FILTER (WHERE source_name='dukascopy_m1_bid_ask_aggregated') AS source_rows,
@@ -264,6 +274,29 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
                 WHERE job_id=%s
             """, (type(exc).__name__[:80], job_id))
         raise
+
+
+# A session-level lock serializes one-shot invocations across Termux processes.
+# The active-job guard below separately prevents overlap with any other runner.
+ONE_SHOT_ADVISORY_LOCK_KEY = 5065786268250031171
+
+
+def run(database_url: str, *, one_shot: bool = False) -> dict:
+    if not one_shot:
+        return _run_without_one_shot_lock(database_url, one_shot=False)
+
+    with psycopg.connect(database_url, autocommit=True) as lock_conn:
+        acquired = lock_conn.execute(
+            "SELECT pg_try_advisory_lock(%s)", (ONE_SHOT_ADVISORY_LOCK_KEY,)
+        ).fetchone()[0]
+        if not acquired:
+            raise RuntimeError("one_shot_research_runner_already_active")
+        try:
+            return _run_without_one_shot_lock(database_url, one_shot=True)
+        finally:
+            lock_conn.execute(
+                "SELECT pg_advisory_unlock(%s)", (ONE_SHOT_ADVISORY_LOCK_KEY,)
+            )
 
 
 def main() -> int:
