@@ -127,16 +127,40 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
     return {"history": history}, pip_sizes, spreads, hourly, quality
 
 
-def load_independent_history(conn, *, min_spread_observations: int = 20):
-    """Read all imported M15 rows in stable order and build tournament inputs."""
-    rows = conn.execute("""
-        SELECT symbol,candle_at,open,high,low,close,spread_pips
-        FROM research_market_candles
-        WHERE timeframe='M15'
-        ORDER BY symbol,candle_at
-    """).fetchall()
+def load_independent_history(
+    conn, *, min_spread_observations: int = 20,
+    batch_size: int = 5000, progress_callback=None,
+):
+    """Stream imported M15 rows in stable order and build tournament inputs.
+
+    A named PostgreSQL cursor avoids buffering the complete query result in
+    psycopg before the history builder consumes it. The callback is invoked
+    after each batch so the caller can persist an independent job heartbeat.
+    """
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
     names = ("symbol", "candle_at", "open", "high", "low", "close", "spread_pips")
+
+    def iter_rows():
+        rows_read = 0
+        with conn.cursor(name="independent_m15_history_stream") as cursor:
+            cursor.itersize = batch_size
+            cursor.execute("""
+                SELECT symbol,candle_at,open,high,low,close,spread_pips
+                FROM research_market_candles
+                WHERE timeframe='M15'
+                ORDER BY symbol,candle_at
+            """)
+            while True:
+                batch = cursor.fetchmany(batch_size)
+                if not batch:
+                    break
+                rows_read += len(batch)
+                for row in batch:
+                    yield dict(zip(names, row)) if not isinstance(row, dict) else row
+                if progress_callback is not None:
+                    progress_callback(rows_read)
+
     return build_independent_history(
-        (dict(zip(names, row)) if not isinstance(row, dict) else row for row in rows),
-        min_spread_observations=min_spread_observations,
+        iter_rows(), min_spread_observations=min_spread_observations,
     )
