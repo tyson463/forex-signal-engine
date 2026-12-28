@@ -285,28 +285,31 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
          for item in history_result["history"].values() if isinstance(item, dict)),
         default=0,
     )
-    # The interval-component clusters above remain the conservative source for
-    # strategy ranking. For supervised direction research, use bounded UTC blocks
-    # (2x the maximum outcome horizon) to prevent transitive overlap chains from
-    # collapsing days of distinct observations into one model cluster. The model
-    # evaluator still enforces a full-horizon embargo and purges shared groups.
-    supervised_block_seconds = max(1, 2 * max_holding_bars * maximum_period_seconds)
-    supervised_trades = assign_time_block_market_groups(
-        all_trades, block_seconds=supervised_block_seconds,
+    # Use one bounded UTC independence definition for BOTH supervised learning
+    # and specialist evidence. Transitive interval components can chain many
+    # distinct market moments together and collapse the specialist group counts.
+    # A block spans 2x the maximum outcome horizon across the research universe;
+    # cross-symbol observations in the same block remain grouped conservatively.
+    # Chronological label-horizon embargoes and shared-group purges still apply
+    # in rolling OOS and the 70/30 specialist holdout.
+    specialist_block_seconds = max(1, 2 * max_holding_bars * maximum_period_seconds)
+    specialist_trades = assign_time_block_market_groups(
+        all_trades, block_seconds=specialist_block_seconds,
     )
+    supervised_trades = specialist_trades
     supervised_dataset = build_context_supervised_dataset(supervised_trades)
 
     # Complete cell matrix plus rolling purged OOS validation. All strategies
     # remain in the research universe; the promotion gate is a shortlist only.
     strategy_universe = tuple(dict.fromkeys(
-        (*DEFAULT_STRATEGIES, *(trade["strategy"] for trade in all_trades))
+        (*DEFAULT_STRATEGIES, *(trade["strategy"] for trade in specialist_trades))
     ))
     specialist_rankings = rank_strategy_cells(
-        all_trades, strategies=strategy_universe,
+        specialist_trades, strategies=strategy_universe,
         min_samples=48, min_independent_groups=30, alpha=0.01,
     )
     specialist_rolling_oos = rolling_purged_oos(
-        all_trades, strategies=strategy_universe, folds=4,
+        specialist_trades, strategies=strategy_universe, folds=4,
         min_train_samples=48, min_train_groups=30,
         min_validation_samples=24, min_validation_groups=15, alpha=0.01,
     )
@@ -319,7 +322,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     # must start and finish within the holdout. Gaps never join segments.
     specialist_training = []
     specialist_validation = []
-    for trade in all_trades:
+    for trade in specialist_trades:
         segment_key = (trade["symbol"], trade["segment_number"])
         segment_length = segment_lengths.get(segment_key)
         if not segment_length:
