@@ -98,9 +98,9 @@ def _record_loading_heartbeat(database_url: str, job_id: str, rows_read: int) ->
                     error_code=NULL
                 WHERE job_id=%s AND status='running'
             """, (job_id,))
-    except psycopg.OperationalError:
-        # The main research connection remains authoritative. A missed heartbeat
-        # is preferable to aborting a long-running research calculation.
+    except psycopg.Error:
+        # Connection failures and server-side query/lock cancellations are
+        # telemetry failures, not reasons to abort the main research run.
         return
 
 
@@ -113,7 +113,9 @@ def _record_research_heartbeat(database_url: str, job_id: str, stage: str) -> No
                 SET heartbeat_at=NOW(),updated_at=NOW(),progress_stage=%s,error_code=NULL
                 WHERE job_id=%s AND status='running'
             """, (stage[:80], job_id))
-    except psycopg.OperationalError:
+    except psycopg.Error:
+        # Heartbeat telemetry is best-effort; the main research connection
+        # remains authoritative for the tournament.
         return
 
 
