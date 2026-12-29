@@ -30,15 +30,14 @@ def _partition(rows):
     for name, selected in bounds.items():
         for row in ordered:
             if int(row["signal_timestamp"]) in selected:
-                group = row.get("independence_group")
-                if group:
-                    group_parts[str(group)].add(name)
+                group = str(row.get("independence_group") or "UNCLUSTERED")
+                group_parts[group].add(name)
     shared = {group for group, parts in group_parts.items() if len(parts) > 1}
     result = {}
     for name, selected in bounds.items():
         result[name] = [r for r in ordered
                         if int(r["signal_timestamp"]) in selected
-                        and (not r.get("independence_group") or str(r["independence_group"]) not in shared)]
+                        and str(r.get("independence_group") or "UNCLUSTERED") not in shared]
     return {**result, "purged_groups": len(shared), "status": "CHRONOLOGICAL_GROUP_PURGED"}
 
 
@@ -120,7 +119,8 @@ def _make_events(rows, strategy_a, strategy_b, mode):
         directions = {r["direction"] for r in present}
         regimes = {r["regime"] for r in present}
         profiles = {str(r["exit_profile"]) for r in present}
-        if len(directions) != 1 or len(regimes) != 1 or len(profiles) != 1:
+        groups = {str(r.get("independence_group") or "UNCLUSTERED") for r in present}
+        if len(directions) != 1 or len(regimes) != 1 or len(profiles) != 1 or len(groups) != 1:
             conflict_count += 1
             continue
         net_r = sum(float(r["net_r"]) for r in present) / len(present)
@@ -257,7 +257,7 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                     "holdout_comparison_status": (
                         "SCORABLE_HOLDOUT" if partitions["holdout"]["accepted_positions"] else "INSUFFICIENT_HOLDOUT_POSITIONS"
                     ),
-                    "primary_identity": "PAIR_STRATEGY_PAIR_WITH_DIRECTION_REGIME_BREAKDOWNS_IN_EVENT_ROWS",
+                    "primary_identity": "PAIR_STRATEGY_PAIR_WITH_DIRECTION_REGIME_CELL_BREAKDOWN",
                     "cost_status": "SPREAD_PROXY_ONLY_COMMISSION_SLIPPAGE_FINANCING_CONVERSION_UNKNOWN",
                     "research_only": True, "execution_enabled": False,
                     "orders_submitted": False, "promotion_authorized": False,
