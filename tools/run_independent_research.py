@@ -45,7 +45,7 @@ def _json_safe(value):
 
 REPORT_KEYS = (
     "symbols", "trade_count", "tournament", "directional_tournament",
-    "full_ecosystem_report",
+    "full_ecosystem_report", "global_portfolio_risk_report",
     "daily_performance", "rejected_candidate_count", "rejected_candidates",
     "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
     "specialist_promotion_gate", "specialist_validation",
@@ -319,7 +319,7 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
         summary = {key: tournament[key] for key in REPORT_KEYS}
         samples = tournament.get("supervised_dataset", {}).get("rows", [])
         result = {
-            "result_schema_version": 3,
+            "result_schema_version": 4,
             "job_id": job_id,
             "code_revision": os.getenv("GIT_COMMIT_SHA") or os.getenv("GITHUB_SHA"),
             "timeframe": "M15",
