@@ -217,7 +217,10 @@ def main() -> int:
     quality_defects = sum(v for k, v in quality.items()
                           if k.endswith(("invalid_timestamp_rows", "off_minute_rows", "duplicate_timestamp_rows", "missing_timestamp_header")))
     expected = len(PAIRS) * len(MONTHS)
-    quality_sum_ok = all(\n        sum(stats.get(key, 0) for stats in quality_by_pair_month) == quality.get(key, 0)\n        for key in quality_keys\n    )
+    quality_sum_ok = all(
+        sum(stats.get(key, 0) for stats in quality_by_pair_month) == quality.get(key, 0)
+        for key in quality_keys
+    )
     planner_side_sum = sum(planner_scope.get(k, 0) for k in SCOPE_KEYS)
     expanded_side_sum = sum(expanded_scope.get(k, 0) for k in SCOPE_KEYS)
     reconciliation_ok = (
