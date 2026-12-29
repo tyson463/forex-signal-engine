@@ -182,7 +182,7 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
         "pair_count": len(pairs),
         "pairs": pair_reports,
         "satan": {
-            "status": "RESULTS_PRESENT" if satan_reports else "NO_SATAN_OUTCOMES",
+            "status": "RESULTS_PRESENT" if any(r["strategy"] in SATAN_STRATEGIES for r in rows) else "NO_SATAN_OUTCOMES",
             "family_count": len(satan_ids),
             "families": list(satan_ids),
             "per_pair_cells": satan_reports,
