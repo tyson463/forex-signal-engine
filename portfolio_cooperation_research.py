@@ -70,6 +70,7 @@ def _portfolio_metrics(events, *, max_concurrent_positions, risk_budget_r):
     days = {int(r["entry_timestamp"]) // 86400 for r in accepted}
     return {
         "candidate_events": len(events), "accepted_positions": len(accepted),
+        "accepted_event_ids": [str(r["event_id"]) for r in accepted],
         "blocked_by_position_limit": blocked_overlap,
         "blocked_by_opposite_direction_overlap": blocked_opposite,
         "wins": sum(v > 0 for v in values), "losses": sum(v < 0 for v in values),
@@ -163,6 +164,7 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                     )
                 # Constituents use identical risk and position constraints.
                 constituent = {}
+                constituent_by_partition = {}
                 for strategy in (left, right):
                     own = [r for r in pair_rows if r["strategy"] == strategy]
                     own_events = [{
@@ -195,7 +197,10 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                         risk_budget_r=budget,
                     ),
                     "standalone_full_period": constituent,
+                    "standalone_by_partition": constituent_by_partition,
                     "no_combination_baseline": no_combination,
+                    "no_combination_by_partition": no_combination_by_partition,
+                    "pair_direction_regime_breakdown": cell_breakdown,
                     "holdout_comparison_status": (
                         "SCORABLE_HOLDOUT" if partitions["holdout"]["accepted_positions"] else "INSUFFICIENT_HOLDOUT_POSITIONS"
                     ),
