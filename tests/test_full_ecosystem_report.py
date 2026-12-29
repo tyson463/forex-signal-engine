@@ -53,3 +53,15 @@ def test_no_satan_outcomes_are_reported_as_unavailable_not_zero_performance():
         strategy_universe=("atr_extension_snapback", "satan_displacement_retest"),
     )
     assert report["satan"]["status"] == "NO_SATAN_OUTCOMES"
+
+
+def test_imported_pair_with_zero_trades_is_still_reported():
+    report = build_full_ecosystem_report(
+        [_trade("EURUSD", "atr_extension_snapback", "BUY", "TREND", 1.0, "e1", 1767000000)],
+        strategy_universe=("atr_extension_snapback",),
+        symbols=("EURUSD", "USDJPY"),
+    )
+    pairs = {item["symbol"]: item for item in report["pairs"]}
+    assert set(pairs) == {"EURUSD", "USDJPY"}
+    assert pairs["USDJPY"]["strategy_cell_count"] == 6
+    assert all(cell["sample_count"] == 0 for cell in pairs["USDJPY"]["strategy_cells"])
