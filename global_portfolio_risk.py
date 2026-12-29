@@ -172,23 +172,22 @@ def build_global_portfolio_risk_report(
             continue
         row.update(symbol=symbol, net_r=result, signal_timestamp=signal,
                    entry_timestamp=entry, exit_timestamp=exit_)
-        grouped[(symbol, signal)].append(row)
+        grouped[(symbol, signal, str(row["exit_profile"]))].append(row)
 
     events, ambiguous = [], 0
-    for (symbol, signal), rows in sorted(grouped.items()):
+    for (symbol, signal, profile), rows in sorted(grouped.items()):
         directions = {r["direction"] for r in rows}
         regimes = {str(r["regime"]) for r in rows}
-        profiles = {str(r["exit_profile"]) for r in rows}
         groups = {str(r.get("independence_group") or f"ungrouped:{symbol}:{signal}") for r in rows}
         entries = {r["entry_timestamp"] for r in rows}
         exits = {r["exit_timestamp"] for r in rows}
-        if any(len(v) != 1 for v in (directions, regimes, profiles, groups, entries, exits)):
+        if any(len(v) != 1 for v in (directions, regimes, groups, entries, exits)):
             ambiguous += 1
             continue
         events.append({
             "event_id": f"{symbol}:{signal}",
             "symbol": symbol, "direction": next(iter(directions)),
-            "regime": next(iter(regimes)), "exit_profile": next(iter(profiles)),
+            "regime": next(iter(regimes)), "exit_profile": profile,
             "signal_timestamp": signal, "entry_timestamp": next(iter(entries)),
             "exit_timestamp": next(iter(exits)),
             "net_r": sum(r["net_r"] for r in rows) / len(rows),
@@ -196,34 +195,46 @@ def build_global_portfolio_risk_report(
             "source_strategy_count": len(rows),
         })
 
-    split = _partition(events)
-    metrics = {
-        name: _replay(split[name], risk_budget_r=budget,
-                      max_concurrent_positions=max_concurrent_positions,
-                      currency_gross_limit_r=currency_limit)
-        for name in ("training", "validation", "holdout")
-    }
+    profiles = sorted({e["exit_profile"] for e in events})
+    profile_reports = []
+    for profile in profiles:
+        profile_events = [e for e in events if e["exit_profile"] == profile]
+        split = _partition(profile_events)
+        metrics = {
+            name: _replay(split[name], risk_budget_r=budget,
+                          max_concurrent_positions=max_concurrent_positions,
+                          currency_gross_limit_r=currency_limit)
+            for name in ("training", "validation", "holdout")
+        }
+        profile_reports.append({
+            "exit_profile": profile,
+            "event_count": len(profile_events),
+            "purged_shared_independence_groups": split["purged_group_count"],
+            "partition_status": split["status"],
+            "training": metrics["training"],
+            "validation": metrics["validation"],
+            "untouched_later_holdout": metrics["holdout"],
+        })
     return {
         "status": "GLOBAL_PORTFOLIO_REPLAY_AVAILABLE" if events else "NO_VALID_GLOBAL_EVENTS",
         "event_count": len(events), "ambiguous_signal_groups_abstained": ambiguous,
         "invalid_rows_skipped": invalid_rows,
         "chronological_method": "60_20_20_SIGNAL_TIME_WITH_CROSS_PARTITION_GROUP_PURGE",
-        "purged_shared_independence_groups": split["purged_group_count"],
-        "partition_status": split["status"],
-        "training": metrics["training"], "validation": metrics["validation"],
-        "untouched_later_holdout": metrics["holdout"],
+        "exit_profile_policy_reports": profile_reports,
         "global_portfolio_policy": {
-            "one_shared_risk_budget_across_all_symbols": budget,
-            "max_concurrent_positions_across_all_symbols": max_concurrent_positions,
+            "one_shared_risk_budget_across_all_symbols_per_exit_profile": budget,
+            "max_concurrent_positions_across_all_symbols_per_exit_profile": max_concurrent_positions,
             "currency_gross_exposure_cap_r": currency_limit,
-            "same_pair_same_signal": "ONE_EQUAL_WEIGHT_COMPOSITE_EVENT",
+            "same_pair_same_signal_and_exit_profile": "ONE_EQUAL_WEIGHT_COMPOSITE_EVENT",
             "simultaneous_entries": "BATCH_ACCEPT_ONLY_IF_ALL_GLOBAL_LIMITS_PASS",
+            "exit_profiles": "SEPARATE_NON_ADDITIVE_POLICY_ALTERNATIVES",
             "risk_units": "ABSTRACT_R_NOT_ACCOUNT_CURRENCY",
         },
         "limitations": [
             "Completed trade outcomes are combined into a research counterfactual, not tick-level execution.",
             "Currency exposure is a simplified base/quote risk proxy; it is not notional, delta, margin, or leverage.",
             "Commission, actual slippage, financing/swap, conversion, and account-currency equity remain unknown.",
+            "Exit-profile reports are alternative policies and must not be added together.",
             "The holdout is for review only and does not authorize promotion or execution.",
         ],
         "research_only": True, "execution_enabled": False,
