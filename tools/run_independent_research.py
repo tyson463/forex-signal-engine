@@ -93,17 +93,24 @@ def _heartbeat_connection(database_url: str):
     )
 
 
-def _record_loading_heartbeat(database_url: str, job_id: str, rows_read: int) -> None:
-    """Best-effort progress update; a telemetry outage must not stop data loading."""
+def _record_loading_heartbeat(
+    database_url: str, job_id: str, rows_read: int, elapsed_seconds: float
+) -> None:
+    """Persist batch progress without allowing telemetry to stop data loading."""
+    # progress_stage is already the job's durable, user-visible stage field.
+    # Keep the payload short and bounded while exposing both throughput inputs.
+    stage = (
+        f"independent_data_loading rows={int(rows_read)} "
+        f"elapsed_s={max(0.0, float(elapsed_seconds)):.1f}"
+    )[:80]
     try:
         with _heartbeat_connection(database_url) as heartbeat_conn:
             heartbeat_conn.execute("""
                 UPDATE research_tournament_jobs
                 SET heartbeat_at=NOW(),updated_at=NOW(),
-                    progress_stage='independent_data_loading',
-                    error_code=NULL
+                    progress_stage=%s,error_code=NULL
                 WHERE job_id=%s AND status='running'
-            """, (job_id,))
+            """, (stage, job_id))
     except psycopg.Error:
         # Connection failures and server-side query/lock cancellations are
         # telemetry failures, not reasons to abort the main research run.
@@ -261,11 +268,13 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
         """, (job_id,))
 
     try:
+        loading_started = time.monotonic()
         with psycopg.connect(database_url) as conn:
             history, pip_sizes, spreads, hourly, quality = load_independent_history(
                 conn, batch_size=20000,
                 progress_callback=lambda rows_read: _record_loading_heartbeat(
-                    database_url, job_id, rows_read
+                    database_url, job_id, rows_read,
+                    time.monotonic() - loading_started,
                 ),
             )
             # Report only batches that actually back M15 candle rows loaded
@@ -382,14 +391,18 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
                 "rejected_candidate_count": tournament["rejected_candidate_count"],
                 "supervised_sample_count": len(samples),
                 "research_only": True, "orders_submitted": False}
-    except Exception as exc:
+    except BaseException as exc:
+        # KeyboardInterrupt (SIGINT) inherits from BaseException, not Exception.
+        # Record an interrupted one-shot instead of leaving a false 'running' job.
+        interrupted = isinstance(exc, KeyboardInterrupt)
+        stage = "interrupted" if interrupted else "failed"
         with psycopg.connect(database_url) as conn:
             conn.execute("""
                 UPDATE research_tournament_jobs
-                SET status='failed',error_code=%s,progress_stage='failed',
+                SET status='failed',error_code=%s,progress_stage=%s,
                     heartbeat_at=NULL,updated_at=NOW()
                 WHERE job_id=%s
-            """, (type(exc).__name__[:80], job_id))
+            """, (type(exc).__name__[:80], stage, job_id))
         raise
 
 
