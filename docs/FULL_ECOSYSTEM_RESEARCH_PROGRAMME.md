@@ -119,8 +119,9 @@ deviations and categorical unseen rates are reported separately. The model
 preprocessing remains fit on base-training rows only.
 
 A shift flag is a reason to distrust or abstain from interpreting the fold,
-not a learned correction. The screen is marginal rather than multivariate and
-does not establish regime stability. ECE and reliability bins are diagnostics,
+not a learned correction. The marginal screen is supplemented by a robust
+multivariate heuristic described below; neither establishes regime stability.
+ECE and reliability bins are diagnostics,
 not a calibration guarantee. No probability threshold, specialist switch, or
 market-state rule is authorized for execution.
 
@@ -146,8 +147,8 @@ this programme.
    policy; separate exit-profile reports must not be added together. The
    base/quote exposure proxy is not a broker margin or account-currency model.
 3. Review held-out ECE/reliability and feature-shift diagnostics across fresh
-   folds. A robust multivariate regime-shift detector and external calibration
-   validation remain outstanding.
+   folds. The robust multivariate shift screen is implemented as a heuristic
+   diagnostic; independent external calibration validation remains outstanding.
 4. Keep the existing M1 shadow pipeline independently validated. It is not
    connected to the M15 specialist controller or broker execution.
 5. Complete independent cost evidence: broker commission, actual deal slippage,
