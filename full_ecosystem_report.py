@@ -89,6 +89,37 @@ def _metrics(rows):
     }
 
 
+def _satan_oos_folds(rolling_oos, *, symbol, strategy, direction, regime):
+    """Extract exact-cell fold evidence from the existing purged OOS report."""
+    if not isinstance(rolling_oos, dict):
+        return {"status": "NO_ROLLING_OOS_REPORT", "folds": []}
+    folds = []
+    for fold in rolling_oos.get("folds", []):
+        train = next((row for row in fold.get("training_rankings", [])
+                      if row.get("symbol", "").upper() == symbol
+                      and row.get("strategy") == strategy
+                      and row.get("direction") == direction
+                      and row.get("regime") == regime), None)
+        oos = next((row for row in fold.get("out_of_sample_rankings", [])
+                    if row.get("symbol", "").upper() == symbol
+                    and row.get("strategy") == strategy
+                    and row.get("direction") == direction
+                    and row.get("regime") == regime), None)
+        folds.append({
+            "fold": fold.get("fold"),
+            "training": train,
+            "out_of_sample": oos,
+            "purged_shared_group_count": fold.get("purged_shared_group_count"),
+        })
+    return {
+        "status": "FOLD_EVIDENCE_AVAILABLE" if folds else "NO_FOLDS",
+        "fold_count": len(folds),
+        "folds": folds,
+        "source": "existing_rolling_purged_oos_exact_pair_direction_regime_cell",
+        "research_only": True,
+    }
+
+
 def build_full_ecosystem_report(trades, *, rejected_candidates=None,
                                 strategy_universe=None, rolling_oos=None,
                                 symbols=None, regimes=None):
@@ -165,7 +196,10 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
                         "comparison_method": "UNPAIRED_SAME_CELL_REFERENCE_NOT_IDENTICAL_EVENT_COMPARISON",
                         "original_parent": None,
                         "parent_comparison_status": SATAN_PARENT_MAPPING_STATUS,
-                        "oos_fold_evidence": "SEE_SPECIALIST_ROLLING_OOS; SATAN_FOLD_ATTRIBUTION_NOT_YET_IMPLEMENTED",
+                        "oos_fold_evidence": _satan_oos_folds(
+                            rolling_oos, symbol=pair, strategy=satan,
+                            direction=direction, regime=regime,
+                        ),
                         "promotion_status": "NOT_ELIGIBLE_FROM_THIS_REPORT",
                     })
 
