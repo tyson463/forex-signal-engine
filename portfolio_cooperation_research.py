@@ -189,7 +189,9 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
             pair_rows = [r for r in symbol_rows if r["strategy"] in (left, right)]
             if not pair_rows:
                 continue
-            for mode in ("AND", "OR"):
+            for exit_profile in sorted({str(r["exit_profile"]) for r in profile_rows}):
+                profile_rows = [r for r in pair_rows if str(r["exit_profile"]) == exit_profile]
+                for mode in ("AND", "OR"):
                 events, signal_conflicts = _make_events(pair_rows, left, right, mode)
                 if not events and not signal_conflicts:
                     continue
@@ -265,7 +267,7 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                     ) for name in ("training", "validation", "holdout")
                 }
                 reports.append({
-                    "symbol": symbol, "strategy_a": left, "strategy_b": right,
+                    "symbol": symbol, "strategy_a": left, "strategy_b": right, "exit_profile": exit_profile,
                     "policy": mode, "event_count": len(events),
                     "signal_conflicts_abstained": signal_conflicts,
                     "chronological_partitions": {
