@@ -68,9 +68,12 @@ pair, strategy, direction, regime and session. Tercile buckets are descriptive
 in-sample diagnostics only. There is no calibrated probability classifier,
 news feed, order-book feed, or authorized market-state routing threshold.
 
-A true cooperation experiment still needs explicit AND/OR/context policies
-replayed on identical untouched chronological events with costs and opportunity
-flow compared against each constituent strategy and no-combination baselines.
+The report now includes explicit AND-intersection and OR-union policy proxies
+on same observed events, with each constituent strategy and opportunity-flow
+coverage shown beside them. These equal-weight constituent-outcome proxies are
+descriptive only: a true cooperation experiment still needs risk/position
+aggregation and independent chronological holdout replay with cost-complete
+outcomes compared against each constituent and no-combination baseline.
 
 ## Switching replay
 
