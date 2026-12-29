@@ -10,16 +10,16 @@ from datetime import datetime, timezone
 from math import isfinite
 
 REPORT_VERSION = "full-ecosystem-report-1.0"
-ORIGINAL_STRATEGIES = (
+CANONICAL_STRATEGY_UNIVERSE = (
     "atr_extension_snapback", "liquidity_sweep_reversal",
     "three_bar_momentum", "range_breakout", "rsi_divergence_reversal",
     "impulse_continuation", "ema_reclaim", "inside_bar_breakout",
     "trend_pullback", "volatility_expansion_breakout", "range_reversion",
     "session_opening_range_breakout_new_york",
     "session_opening_range_breakout_london",
-    # The remaining original strategy identities are retained from the
-    # canonical 16-strategy research universe below; never infer them from
-    # which strategies happened to emit a trade in this sample.
+    # The current independent-M15 branch calls this a 16-strategy universe.
+    # It contains 13 non-SATAN identities and these 3 SATAN identities; it
+    # does NOT prove the distinct requirement of 16 originals plus SATAN.
     "satan_displacement_retest", "satan_trend_acceleration",
     "satan_failed_break_reclaim",
 )
@@ -106,7 +106,7 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
         for field in ("gross_pips", "net_pips", "net_r"):
             if not _finite(row.get(field)):
                 raise ValueError(f"trade {field} must be finite")
-    universe = tuple(dict.fromkeys(strategy_universe or ORIGINAL_STRATEGIES))
+    universe = tuple(dict.fromkeys(strategy_universe or CANONICAL_STRATEGY_UNIVERSE))
     satan_ids = tuple(name for name in SATAN_STRATEGIES if name in universe or any(r["strategy"] == name for r in rows))
     pairs = sorted({r["symbol"].upper() for r in rows})
     regimes = sorted({r["regime"] for r in rows})
@@ -196,6 +196,13 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
             for k, v in sorted(rejection_counts.items())
         ],
         "strategy_universe": list(universe),
+        "strategy_inventory_reconciliation": {
+            "branch_declared_strategy_count": len(universe),
+            "non_satan_strategy_count": sum(name not in SATAN_STRATEGIES for name in universe),
+            "satan_strategy_count": sum(name in SATAN_STRATEGIES for name in universe),
+            "sixteen_originals_plus_additional_satan_verified": False,
+            "status": "CURRENT_BRANCH_UNIVERSE_CONTAINS_SATAN_IDS; DISTINCT_16_ORIGINALS_NOT_YET_RECONCILED",
+        },
         "rolling_oos_available": bool(rolling_oos),
         "research_only": True,
         "execution_enabled": False,
