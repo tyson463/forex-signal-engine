@@ -51,6 +51,7 @@ def _max_drawdown(values):
 
 
 def _metrics(rows):
+    rows = sorted(rows, key=lambda r: int(r.get("entry_timestamp", 0) or 0))
     gross = [float(r.get("gross_pips", 0.0)) for r in rows]
     net = [float(r.get("net_pips", 0.0)) for r in rows]
     net_r = [float(r.get("net_r", 0.0)) for r in rows]
