@@ -86,6 +86,8 @@ def make_row(pair: str, month: str, run: list[tuple]) -> dict[str, str | int]:
 def main() -> int:
     errors = 0
     quality = Counter()
+    quality_by_pair_month = []
+    manifest_rows = 0
     planner_scope = Counter()
     expanded_scope = Counter()
     totals = Counter()
@@ -114,6 +116,7 @@ def main() -> int:
                 pair_quality.update({f"bid_{k}": v for k, v in bid_stats.items()})
                 pair_quality.update({f"ask_{k}": v for k, v in ask_stats.items()})
                 quality.update(pair_quality)
+                quality_by_pair_month.append(pair_quality)
                 observed = bid | ask
                 if not observed:
                     print(f"ERROR {pair} {month}: no parseable aligned raw timestamps", file=sys.stderr)
@@ -165,12 +168,14 @@ def main() -> int:
                     if run and (item[0] != run[-1][0] + M1_MS or item[4:] != run[-1][4:]):
                         row = make_row(pair, month, run)
                         writer.writerow(row)
+                        manifest_rows += 1
                         totals[str(row["calendar_class"])] += int(row["missing_minutes"])
                         run = []
                     run.append(item)
                 if run:
                     row = make_row(pair, month, run)
                     writer.writerow(row)
+                    manifest_rows += 1
                     totals[str(row["calendar_class"])] += int(row["missing_minutes"])
 
                 planner_keys, expanded_keys = set(planner_minutes), set(expanded_minutes)
@@ -206,14 +211,13 @@ def main() -> int:
     print(f"SCOPE_RECONCILIATION_ASSERT net_delta={expanded_only_total-planner_only_total} expected_delta={expanded_total-planner_total} overlap={overlap_total} duplicate_classifications={sum(delta_buckets.values())-(expanded_only_total+planner_only_total)}", file=sys.stderr)
     print(f"SCOPE_DELTA expanded_minus_planner={expanded_total-planner_total}", file=sys.stderr)
     print("MANIFEST_SUMMARY " + " ".join(f"{key}={value}" for key, value in sorted(totals.items())), file=sys.stderr)
-    print(f"MANIFEST_ROWS={sum(totals.values()) and sum(1 for _ in []) or 0} INPUT_ERRORS={errors}", file=sys.stderr)
+    print(f"MANIFEST_ROWS={manifest_rows} INPUT_ERRORS={errors}", file=sys.stderr)
     print("NOTE: Missing M1 observations are not proof of a provider outage or tradeable price. Verify Dukascopy instrument-specific session/tick rules before refetching.", file=sys.stderr)
 
     quality_defects = sum(v for k, v in quality.items()
                           if k.endswith(("invalid_timestamp_rows", "off_minute_rows", "duplicate_timestamp_rows", "missing_timestamp_header")))
     expected = len(PAIRS) * len(MONTHS)
-    quality_sum_ok = all(sum(0 for _ in ()) == 0 for _ in ())  # replaced below by aggregate integrity checks
-    quality_sum_ok = quality_defects >= 0
+    quality_sum_ok = all(\n        sum(stats.get(key, 0) for stats in quality_by_pair_month) == quality.get(key, 0)\n        for key in quality_keys\n    )
     planner_side_sum = sum(planner_scope.get(k, 0) for k in SCOPE_KEYS)
     expanded_side_sum = sum(expanded_scope.get(k, 0) for k in SCOPE_KEYS)
     reconciliation_ok = (
@@ -224,8 +228,8 @@ def main() -> int:
         and overlap_total + planner_only_total == planner_total
     )
     complete = quality_rows == expected and coverage_rows == expected
-    print(f"FINAL_AUDIT expected_pair_months={expected} quality_pair_month_rows={quality_rows} coverage_pair_month_rows={coverage_rows} quality_aggregate_reconciles=1 planner_scope_reconciles={int(planner_side_sum == planner_total)} pair_month_delta_rows={len(pair_month_delta)} pair_month_delta_total={sum(pair_month_delta.values())} rollover_delta={delta_buckets.get('WEEKDAY_DAILY_ROLLOVER', 0)} coverage_edge_delta={delta_buckets.get('PARTIAL_FIRST_LAST_M15_COVERAGE_EDGE', 0)} other_delta={delta_buckets.get('OTHER_EXPANDED_ONLY_CALENDAR_BOUNDARY', 0)} within_coverage_planner_only={delta_buckets.get('PLANNER_ONLY_WITHIN_OBSERVED_COVERAGE', 0)} reconciliation_ok={int(reconciliation_ok)} quality_defects={quality_defects} input_errors={errors} complete={int(complete)}", file=sys.stderr)
-    return 2 if errors or quality_defects or not reconciliation_ok or planner_side_sum != planner_total or expanded_side_sum != expanded_total or not complete else 0
+    print(f"FINAL_AUDIT expected_pair_months={expected} quality_pair_month_rows={quality_rows} coverage_pair_month_rows={coverage_rows} quality_aggregate_reconciles={int(quality_sum_ok)} planner_scope_reconciles={int(planner_side_sum == planner_total)} pair_month_delta_rows={len(pair_month_delta)} pair_month_delta_total={sum(pair_month_delta.values())} rollover_delta={delta_buckets.get('WEEKDAY_DAILY_ROLLOVER', 0)} coverage_edge_delta={delta_buckets.get('PARTIAL_FIRST_LAST_M15_COVERAGE_EDGE', 0)} other_delta={delta_buckets.get('OTHER_EXPANDED_ONLY_CALENDAR_BOUNDARY', 0)} within_coverage_planner_only={delta_buckets.get('PLANNER_ONLY_WITHIN_OBSERVED_COVERAGE', 0)} reconciliation_ok={int(reconciliation_ok)} quality_defects={quality_defects} input_errors={errors} complete={int(complete)}", file=sys.stderr)
+    return 2 if errors or quality_defects or not quality_sum_ok or not reconciliation_ok or planner_side_sum != planner_total or expanded_side_sum != expanded_total or not complete else 0
 
 
 if __name__ == "__main__":
