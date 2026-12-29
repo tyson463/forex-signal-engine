@@ -212,3 +212,34 @@ def test_probability_selection_marks_missing_stress_data_unavailable():
              "features": {"candidate_direction": "BUY"}}]
     report = _probability_selection_report(rows, [0.9])
     assert report["cost_sensitivity"]["spread_1_5x"]["overall"][0]["return_data_available"] is False
+
+
+
+def test_held_out_metrics_include_weighted_reliability_and_calibration_error():
+    from research_model import _metrics
+
+    rows = [
+        {**sample(0), "target": 1, "cluster_sample_weight": 0.5},
+        {**sample(1), "target": 0, "cluster_sample_weight": 0.5},
+    ]
+    result = _metrics(rows, [0.8, 0.2])
+    calibration = result["calibration"]
+    assert calibration["expected_calibration_error"] == pytest.approx(0.2)
+    assert calibration["maximum_bin_calibration_gap"] == pytest.approx(0.2)
+    assert sum(item["weight"] for item in calibration["reliability_bins"]) == pytest.approx(1.0)
+    assert calibration["interpretation"] == "HELD_OUT_DIAGNOSTIC_NOT_A_CALIBRATED_EXECUTION_CONFIDENCE"
+
+
+def test_feature_distribution_shift_flags_unseen_categories_and_large_mean_shift():
+    from research_model import _distribution_shift_report
+
+    train = [sample(i) for i in range(40)]
+    validation = [sample(i + 100) for i in range(20)]
+    for row in validation:
+        row["features"]["atr_price"] = 100.0
+        row["features"]["candidate_strategy"] = "unseen_strategy"
+    result = _distribution_shift_report(train, validation)
+    assert result["shift_detected"] is True
+    assert result["status"] == "SHIFT_FLAGGED"
+    assert result["categorical_unseen_rate"]["candidate_strategy"] == 1.0
+    assert result["maximum_numeric_mean_shift"] >= 1.0
