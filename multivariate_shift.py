@@ -67,8 +67,12 @@ def robust_multivariate_shift(training_rows, validation_rows):
     my = [_median([r[j] for r in y]) for j in range(p)]
     cov_x = [[sum((r[i] - mx[i]) * (r[j] - mx[j]) for r in x) /
               max(1, len(x) - 1) for j in range(p)] for i in range(p)]
-    cov_y = [[sum((r[i] - sum(v[i] for v in y) / len(y)) *
-                  (r[j] - sum(v[j] for v in y) / len(y)) for r in y) /
+    # Compute validation means once. Recomputing these sums inside the
+    # row-pair loop made this O(p^2 * n^2), which stalled large walk-forward
+    # folds on mobile/low-resource runners. This keeps covariance O(p^2 * n).
+    validation_means = [sum(r[j] for r in y) / len(y) for j in range(p)]
+    cov_y = [[sum((r[i] - validation_means[i]) *
+                  (r[j] - validation_means[j]) for r in y) /
               max(1, len(y) - 1) for j in range(p)] for i in range(p)]
     regularized = [[0.75 * cov_x[i][j] + (0.25 if i == j else 0.0)
                     for j in range(p)] for i in range(p)]
