@@ -187,11 +187,11 @@ def test_negative_switch_calibration_values_are_rejected():
 
 
 
-def replay_event(index, timestamp, candidates, a_result=0.1, b_result=0.3):
+def replay_event(index, timestamp, candidates, a_result=0.1, b_result=0.3, context=None):
     return {
         "opportunity_id": f"opp-{index}",
         "timestamp": timestamp,
-        "context": CONTEXT,
+        "context": context or CONTEXT,
         "candidates": candidates,
         "outcomes": [
             {"strategy": "specialist-a", "strategy_version": "v1", "net_r": a_result},
