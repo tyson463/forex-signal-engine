@@ -30,6 +30,8 @@ import psycopg
 from research_independent_history import load_independent_history
 from research_pipeline import run_research_tournament
 from tools.research_database_config import load_database_url
+from research_satan_outcomes import (ensure_research_satan_outcome_schema,
+                                     persist_research_satan_outcomes)
 
 def _json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
@@ -351,6 +353,11 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
         }
         result = _json_safe(result)
         with psycopg.connect(database_url) as conn:
+            ensure_research_satan_outcome_schema(conn)
+            satan_outcome_persisted_count = persist_research_satan_outcomes(
+                conn, job_id=job_id, trades=tournament.get("trades", [])
+            )
+            result["satan_outcome_persisted_count"] = satan_outcome_persisted_count
             conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
             _persist_samples(conn, job_id, samples)
             conn.execute("""
