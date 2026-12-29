@@ -18,7 +18,7 @@ def _finite(value, field):
 
 
 def _partition(rows):
-    ordered = sorted(rows, key=lambda r: (int(r["signal_timestamp"]), str(r["strategy"])))
+    ordered = sorted(rows, key=lambda r: (int(r["signal_timestamp"]), str(r["event_id"])))
     times = sorted({int(r["signal_timestamp"]) for r in ordered})
     if len(times) < 5:
         return {"training": ordered, "validation": [], "holdout": [], "purged_groups": 0,
