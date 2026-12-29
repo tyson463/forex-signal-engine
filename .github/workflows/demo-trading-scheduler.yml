@@ -22,6 +22,11 @@ jobs:
           DEMO_SCHEDULER_ENABLED: ${{ vars.DEMO_SCHEDULER_ENABLED }}
         run: |
           set -euo pipefail
+          nairobi_day="$(TZ=Africa/Nairobi date +%u)"
+          if [[ "$nairobi_day" -ge 6 ]]; then
+            echo "Nairobi weekend: manual Forex scan is blocked."
+            exit 0
+          fi
           if [ "${DEMO_SCHEDULER_ENABLED:-false}" != "true" ]; then
             echo "DEMO scheduler is disabled; entry scan will not run."
             exit 0
