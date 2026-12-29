@@ -24,15 +24,22 @@ def _p90(values: list[float]) -> float:
     return ordered[max(0, int(0.90 * len(ordered) + 0.999999) - 1)]
 
 
-def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_observations: int = 20) -> dict:
+def build_independent_history(
+    rows: Iterable[Mapping[str, Any]], *, min_spread_observations: int = 20,
+    progress_callback=None, progress_interval: int = 1000,
+) -> dict:
     """Return (history_result, pip_sizes, spreads_pips, hourly_spreads, quality).
 
     Each row must contain symbol, candle_at, OHLC and may contain spread_pips.
     Candles are split at every missing M15 interval; no gap is bridged.
     """
+    if progress_interval < 1:
+        raise ValueError("progress_interval must be positive")
     grouped = defaultdict(list)
+    rows_processed = 0
     for raw in rows:
-        row = dict(raw)
+        # The loader already yields mappings; avoid copying every row twice.
+        row = raw
         symbol = str(row["symbol"]).upper()
         if len(symbol) != 6 or not symbol.isalpha():
             raise ValueError(f"invalid FX symbol: {symbol}")
@@ -59,6 +66,12 @@ def build_independent_history(rows: Iterable[Mapping[str, Any]], *, min_spread_o
         ):
             raise ValueError("invalid spread_pips")
         grouped[symbol].append(candle)
+        rows_processed += 1
+        if progress_callback is not None and rows_processed % progress_interval == 0:
+            progress_callback(rows_processed)
+
+    if progress_callback is not None and rows_processed % progress_interval:
+        progress_callback(rows_processed)
 
     history, pip_sizes, spreads, hourly, quality = {}, {}, {}, {}, {}
     for symbol, candles in sorted(grouped.items()):
@@ -142,7 +155,6 @@ def load_independent_history(
     names = ("symbol", "candle_at", "open", "high", "low", "close", "spread_pips")
 
     def iter_rows():
-        rows_read = 0
         with conn.cursor(name="independent_m15_history_stream") as cursor:
             cursor.itersize = batch_size
             cursor.execute("""
@@ -155,12 +167,11 @@ def load_independent_history(
                 batch = cursor.fetchmany(batch_size)
                 if not batch:
                     break
-                rows_read += len(batch)
                 for row in batch:
                     yield dict(zip(names, row)) if not isinstance(row, dict) else row
-                if progress_callback is not None:
-                    progress_callback(rows_read)
 
     return build_independent_history(
         iter_rows(), min_spread_observations=min_spread_observations,
+        progress_callback=progress_callback,
+        progress_interval=min(1000, batch_size),
     )
