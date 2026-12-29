@@ -97,15 +97,21 @@ replay uses the deterministic regime label only; it does not claim a calibrated
 regime probability. It is a spread-proxy diagnostic and never promotion
 evidence or an execution adapter.
 
-## Calibrated market-state diagnostics
+## Walk-forward confidence calibration and market-state diagnostics
 
-The independent supervised walk-forward now emits weighted reliability bins,
-expected calibration error (ECE), maximum bin calibration gap, and a
-training-versus-validation feature-shift screen for each scored chronological
-fold. Numeric mean shifts are measured in training standard deviations and
-categorical unseen rates are reported separately. These diagnostics are
-calculated on held-out validation rows; preprocessing remains fit on training
-rows only.
+Each scored outer walk-forward fold now reserves an inner, earlier
+chronological calibration window. A base weighted logistic model is fit on
+earlier training groups; a Platt scaler is fit on disjoint later calibration
+groups; the calibrated probabilities are then evaluated on the untouched
+outer validation fold. If the inner window lacks independent groups or both
+classes, the calibrator is withheld and the fold remains explicitly
+uncalibrated.
+
+Held-out evaluation emits weighted reliability bins, expected calibration
+error (ECE), maximum bin calibration gap, and a training-versus-validation
+feature-shift screen. Numeric mean shifts are measured in training standard
+deviations and categorical unseen rates are reported separately. The model
+preprocessing remains fit on base-training rows only.
 
 A shift flag is a reason to distrust or abstain from interpreting the fold,
 not a learned correction. The screen is marginal rather than multivariate and
