@@ -66,12 +66,21 @@ pair, strategy, direction, regime and session. Tercile buckets are descriptive
 in-sample diagnostics only. There is no calibrated probability classifier,
 news feed, order-book feed, or authorized market-state routing threshold.
 
-The report now includes explicit AND-intersection and OR-union policy proxies
-on same observed events, with each constituent strategy and opportunity-flow
-coverage shown beside them. These equal-weight constituent-outcome proxies are
-descriptive only: a true cooperation experiment still needs risk/position
-aggregation and independent chronological holdout replay with cost-complete
-outcomes compared against each constituent and no-combination baseline.
+The report retains the original same-event AND/OR overlap diagnostics and
+adds a separate risk- and position-aware portfolio cooperation replay. The
+replay creates at most one synthetic position per agreed event, abstains when
+the two strategies disagree on direction or regime, caps concurrent positions,
+and allocates a fixed shared risk budget across available slots. It reports
+standalone constituent baselines, a no-combination baseline, chronological
+60/20/20 partitions with cross-partition independence-group purging, a later
+holdout, and pair × direction × regime diagnostics. Cell-local diagnostics are
+explicitly non-additive to the symbol-level portfolio.
+
+This is still a completed-outcome counterfactual, not tick-level execution or
+a broker fill simulation. Results inherit the spread-only proxy; commission,
+actual slippage, financing/swap and account-currency conversion remain unknown.
+The later holdout is evidence for review only and cannot authorize promotion
+or execution.
 
 ## Switching replay
 
