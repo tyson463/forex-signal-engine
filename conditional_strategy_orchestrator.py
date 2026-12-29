@@ -1,6 +1,6 @@
 """Research-only conditional strategy assignment controller.
 
-Evaluates specialist assignment changes in shadow mode. It has no broker,
+Evaluates specialist assignment changes in shadow mode on pair × direction × regime. It has no broker,
 order, account, database, or execution dependencies. Callers supply fresh
 context and independently validated cell evidence. Decisions are diagnostic
 only and can never authorize an order.
@@ -211,7 +211,7 @@ def _decision(status, selected, incumbent, reason, eligible, rejected, config,
 
 def evaluate_strategy_switch(*, context, candidates, current_assignment=None,
                              switch_state=None, now, config):
-    """Evaluate one exact pair/direction/regime/session/exit-profile cell.
+    """Evaluate one exact pair/direction/regime cell; session and exit stay secondary.
 
     The caller persists switch_state. Direction is taken from context and is
     never inferred or reversed by the selector. The result is shadow-only.
