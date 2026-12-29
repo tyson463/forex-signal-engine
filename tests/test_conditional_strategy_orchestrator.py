@@ -315,3 +315,12 @@ def test_historical_replay_fails_closed_when_candle_quality_is_not_verified():
     )
     assert result["status"] == "NO_QUALIFIED_STRATEGY"
     assert result["reason"] == "HISTORICAL_DATA_QUALITY_FAILED"
+
+
+def test_replay_validation_hash_normalizes_infinite_metrics_deterministically():
+    from research_pipeline import _canonical_research_value
+
+    value = {"profit_factor": float("inf"), "nested": [float("-inf"), 1.0]}
+    assert _canonical_research_value(value) == {
+        "profit_factor": "INF", "nested": ["-INF", 1.0],
+    }
