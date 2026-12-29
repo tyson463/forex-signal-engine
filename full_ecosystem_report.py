@@ -143,7 +143,7 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
     for pair in pairs:
         for satan in satan_ids:
             for direction in ("BUY", "SELL"):
-                for regime in regimes:
+                for regime in regime_universe:
                     satan_rows = indexed.get((pair, satan, direction, regime), [])
                     comparison_rows = [
                         r for r in rows if r["symbol"].upper() == pair
