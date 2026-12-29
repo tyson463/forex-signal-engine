@@ -605,6 +605,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         min_train_groups=48,
         min_validation_groups=12,
         embargo_seconds=max_holding_bars * maximum_period_seconds,
+        progress_callback=check,
     )
     supervised_groups = {}
     label_counts = {"positive": 0, "negative": 0}

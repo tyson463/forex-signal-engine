@@ -73,7 +73,7 @@ def _vector(features, means, scales, categories):
     return values
 
 
-def fit_weighted_logistic(rows, *, learning_rate=0.08, epochs=900, l2=0.02):
+def fit_weighted_logistic(rows, *, learning_rate=0.08, epochs=900, l2=0.02, progress_callback=None):
     """Fit deterministic weighted logistic regression; expects training rows only."""
     if not isinstance(rows, (list, tuple)) or not rows:
         raise ValueError("training rows must be a non-empty list")
@@ -100,7 +100,7 @@ def fit_weighted_logistic(rows, *, learning_rate=0.08, epochs=900, l2=0.02):
     prevalence = sum(w * target for w, target in zip(weights, y)) / total_weight
     beta = [0.0] * len(columns)
     beta[0] = _logit(prevalence)
-    for _ in range(epochs):
+    for epoch in range(epochs):
         gradient = [0.0] * len(beta)
         for vector, target, weight in zip(x, y, weights):
             error = (_sigmoid(sum(a * b for a, b in zip(beta, vector))) - target)
@@ -109,6 +109,10 @@ def fit_weighted_logistic(rows, *, learning_rate=0.08, epochs=900, l2=0.02):
         for j in range(1, len(beta)):
             gradient[j] += l2 * beta[j]
         beta = [b - learning_rate * g for b, g in zip(beta, gradient)]
+        if progress_callback is not None and (
+            (epoch + 1) % 25 == 0 or epoch + 1 == epochs
+        ):
+            progress_callback(f"supervised_training_epoch_{epoch + 1}_of_{epochs}")
     return {
         "coefficients": beta, "columns": columns, "means": means,
         "scales": scales, "categories": categories,
@@ -436,7 +440,7 @@ def _probability_selection_report(rows, probabilities):
 
 def evaluate_supervised_walk_forward(
     samples, *, folds=3, min_train_groups=48, min_validation_groups=12,
-    min_class_groups=8, embargo_seconds=0,
+    min_class_groups=8, embargo_seconds=0, progress_callback=None,
 ):
     """Expanding timestamp folds; purge any training label reaching validation."""
     if not isinstance(samples, (list, tuple)):
@@ -562,7 +566,19 @@ def evaluate_supervised_walk_forward(
                     calibration_model["base_model_training_groups"] = len(base_groups)
                     calibration_model["base_model_training_rows"] = len(base_candidates)
                     calibration_model["calibration_start"] = calibration_start
-        model = fit_weighted_logistic(train)
+
+        if progress_callback is not None:
+            progress_callback(f"supervised_fold_{fold_index + 1}_training_start")
+        model = fit_weighted_logistic(
+            train,
+            progress_callback=(
+                (lambda stage, fold=fold_index + 1: progress_callback(
+                    f"supervised_fold_{fold}_{stage}"
+                )) if progress_callback is not None else None
+            ),
+        )
+        if progress_callback is not None:
+            progress_callback(f"supervised_fold_{fold_index + 1}_scoring")
         predictions = [predict_probability(model, row["features"]) for row in validation]
         metrics = _metrics(validation, predictions)
         calibrated_model_metrics = None

@@ -159,7 +159,8 @@ def _start_tournament_heartbeat_worker(database_url: str, job_id: str):
                 stage = latest_stage[0]
 
             now = time.monotonic()
-            # Heartbeat periodically, even when no new progress callback arrives.
+            # Refresh the durable heartbeat every three seconds,
+            # even when no new progress callback arrives.
             if stage == latest_stage[0] and now - last_success[0] < 3.0:
                 continue
 
