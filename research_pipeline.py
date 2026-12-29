@@ -519,8 +519,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         specialist_rolling_oos, max_promotions=2, min_passing_folds=3,
     )
 
-    # Three strictly chronological partitions: 60% specialist training,
-    # 20% specialist validation, and later 20% independent switching replay.
+    # Three strictly chronological partitions: 70% specialist training,
+    # 15% specialist validation, and later 15% independent switching replay.
     # A market-event group may appear in only one partition.
     specialist_training = []
     specialist_validation = []
@@ -530,8 +530,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         segment_length = segment_lengths.get(segment_key)
         if not segment_length:
             continue
-        training_split = int(segment_length * 0.60)
-        validation_split = int(segment_length * 0.80)
+        training_split = int(segment_length * 0.70)
+        validation_split = int(segment_length * 0.85)
         if trade["label_end_index"] < training_split:
             specialist_training.append(trade)
         elif (trade["entry_index"] >= training_split
