@@ -282,3 +282,34 @@ def test_replay_keeps_regime_assignments_and_pending_switches_separate():
     result = replay_conditional_strategy_switching(events, config=CONFIG)
     assert result["initial_assignments"] == 2
     assert result["switch_count"] == 0
+
+
+def test_historical_replay_uses_validated_candle_quality_without_live_quote_claims():
+    from conditional_strategy_orchestrator import evaluate_strategy_switch
+
+    historical_context = {
+        "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+        "historical_replay": True, "historical_data_quality_ok": True,
+    }
+    result = evaluate_strategy_switch(
+        context=historical_context,
+        candidates=[candidate("specialist-a", 0.12, 0.25)],
+        now=NOW, config=CONFIG,
+    )
+    assert result["status"] == "HOLD_CANDIDATE"
+    assert result["execution_enabled"] is False
+
+
+def test_historical_replay_fails_closed_when_candle_quality_is_not_verified():
+    from conditional_strategy_orchestrator import evaluate_strategy_switch
+
+    result = evaluate_strategy_switch(
+        context={
+            "symbol": "EURUSD", "direction": "BUY", "regime": "TREND",
+            "historical_replay": True, "historical_data_quality_ok": False,
+        },
+        candidates=[candidate("specialist-a", 0.12, 0.25)],
+        now=NOW, config=CONFIG,
+    )
+    assert result["status"] == "NO_QUALIFIED_STRATEGY"
+    assert result["reason"] == "HISTORICAL_DATA_QUALITY_FAILED"
