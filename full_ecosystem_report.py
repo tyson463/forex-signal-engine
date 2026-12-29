@@ -6,6 +6,8 @@ signals, changes eligibility, routes trades, or treats unknown costs as zero.
 from __future__ import annotations
 
 from collections import defaultdict
+from strategy_interaction_research import build_strategy_interaction_report
+from market_intelligence_research import build_market_intelligence_report
 from datetime import datetime, timezone
 from math import isfinite
 
@@ -181,6 +183,8 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
         "version": REPORT_VERSION,
         "pair_count": len(pairs),
         "pairs": pair_reports,
+        "strategy_cooperation_and_relationships": build_strategy_interaction_report(rows, strategy_universe=universe),
+        "market_intelligence": build_market_intelligence_report(rows),
         "satan": {
             "status": "RESULTS_PRESENT" if any(r["strategy"] in SATAN_STRATEGIES for r in rows) else "NO_SATAN_OUTCOMES",
             "family_count": len(satan_ids),
@@ -204,6 +208,9 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
         "strategy_inventory_reconciliation": {
             "branch_declared_strategy_count": len(universe),
             "non_satan_strategy_count": sum(name not in SATAN_STRATEGIES for name in universe),
+            "verified_original_strategy_count": sum(name not in SATAN_STRATEGIES for name in universe),
+            "expected_original_strategy_count": 16,
+            "unresolved_original_strategy_count": max(0, 16 - sum(name not in SATAN_STRATEGIES for name in universe)),
             "satan_strategy_count": sum(name in SATAN_STRATEGIES for name in universe),
             "sixteen_originals_plus_additional_satan_verified": False,
             "status": "CURRENT_BRANCH_UNIVERSE_CONTAINS_SATAN_IDS; DISTINCT_16_ORIGINALS_NOT_YET_RECONCILED",
