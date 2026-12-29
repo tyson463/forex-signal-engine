@@ -311,6 +311,7 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
         "policy_count": len(reports), "policies": reports,
         "portfolio_model": {
             "risk_budget_r": budget, "max_concurrent_positions": max_concurrent_positions,
+            "risk_budget_scope": "PER_SYMBOL_STRATEGY_PAIR_EXIT_PROFILE_REPLAY_NOT_GLOBAL_ACCOUNT_BUDGET",
             "equal_risk_slot_allocation": True,
             "same_event_same_direction_signals": "ONE_POSITION_EQUAL_WEIGHT_OUTCOME",
             "opposite_direction_or_regime_conflict": "ABSTAIN",
