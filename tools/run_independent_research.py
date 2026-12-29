@@ -203,23 +203,32 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
                                  AND b.source_name=research_market_candles.source_name
                            )
                        ) AS provenance_rows,
-                       min(candle_at),max(candle_at)
+                       min(candle_at),max(candle_at),
+                       (max(candle_at) >= NOW() - INTERVAL '96 hours') AS fresh
                 FROM research_market_candles
                 WHERE timeframe='M15'
                   AND candle_at >= '2026-03-26 00:00:00+00'::timestamptz
-                  AND candle_at < '2026-12-26 00:00:00+00'::timestamptz
+                  AND candle_at < NOW() + INTERVAL '15 minutes'
                 GROUP BY symbol ORDER BY symbol
             """).fetchall()
             expected = {"EURUSD","GBPUSD","USDJPY","USDCHF","AUDUSD","USDCAD",
                         "NZDUSD","EURJPY","GBPJPY","EURGBP","AUDJPY"}
             if {row[0] for row in coverage} != expected:
                 raise RuntimeError("one_shot_requires_all_11_validated_fx_pairs")
-            for symbol, candles, spread_rows, source_rows, provenance_rows, first, last in coverage:
+            for symbol, candles, spread_rows, source_rows, provenance_rows, first, last, fresh in coverage:
                 if (candles <= 0 or candles != spread_rows or candles != source_rows
                         or candles != provenance_rows):
                     raise RuntimeError(f"one_shot_data_quality_or_provenance_gate_failed:{symbol}")
-                if first is None or last is None or first.date().isoformat() > "2026-03-27" or last.date().isoformat() < "2026-12-24":
+                if first is None or last is None or first.date().isoformat() > "2026-03-27":
                     raise RuntimeError(f"one_shot_history_window_gate_failed:{symbol}")
+                # A fixed historical end date can silently admit stale data.
+                # Require each pair to have a recent candle as well as the full
+                # history/spread/provenance checks. 96h tolerates weekends but
+                # fails closed after a prolonged market-data outage.
+                if not fresh:
+                    raise RuntimeError(
+                        f"one_shot_market_data_stale_over_96h:{symbol}:{last.isoformat()}"
+                    )
             # The loader consumes every M15 row, not only the coverage window.
             # Gate the complete loaded inventory so out-of-window rows cannot
             # bypass source, spread, or batch-provenance validation.
