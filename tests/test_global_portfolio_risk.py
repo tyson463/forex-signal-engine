@@ -53,7 +53,7 @@ def test_conflicting_same_pair_signal_abstains():
 def test_group_purge_and_safety_flags():
     rows = [trade("EURUSD", 1000 + i * 3600, group=f"g{i}") for i in range(12)]
     report = build_global_portfolio_risk_report(rows)
-    assert report["partition_status"] == "CHRONOLOGICAL_GROUP_PURGED"
+    assert report["exit_profile_policy_reports"][0]["partition_status"] == "CHRONOLOGICAL_GROUP_PURGED"
     assert report["exit_profile_policy_reports"][0]["untouched_later_holdout"]["candidate_positions"] > 0
     assert report["execution_enabled"] is False
     assert report["orders_submitted"] is False
