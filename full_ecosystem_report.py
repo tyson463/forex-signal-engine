@@ -87,7 +87,8 @@ def _metrics(rows):
 
 
 def build_full_ecosystem_report(trades, *, rejected_candidates=None,
-                                strategy_universe=None, rolling_oos=None):
+                                strategy_universe=None, rolling_oos=None,
+                                symbols=None, regimes=None):
     """Build pair-isolated strategy matrices and a dedicated SATAN section.
 
     No pooled statistic is used to qualify a pair. Every reported strategy
@@ -108,8 +109,9 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
                 raise ValueError(f"trade {field} must be finite")
     universe = tuple(dict.fromkeys(strategy_universe or CANONICAL_STRATEGY_UNIVERSE))
     satan_ids = tuple(name for name in SATAN_STRATEGIES if name in universe or any(r["strategy"] == name for r in rows))
-    pairs = sorted({r["symbol"].upper() for r in rows})
-    regimes = sorted({r["regime"] for r in rows})
+    pairs = sorted({r["symbol"].upper() for r in rows} | {str(s).upper() for s in (symbols or [])})
+    regime_universe = tuple(regimes or ("TREND", "RANGE_OR_MIXED", "VOLATILITY_COMPRESSION"))
+    regime_universe = tuple(sorted(set(regime_universe) | {r["regime"] for r in rows}))
     indexed = defaultdict(list)
     for row in rows:
         indexed[(row["symbol"].upper(), row["strategy"], row["direction"], row["regime"])].append(row)
@@ -119,7 +121,7 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
         matrix = []
         for strategy in universe:
             for direction in ("BUY", "SELL"):
-                for regime in regimes:
+                for regime in regime_universe:
                     members = indexed.get((pair, strategy, direction, regime), [])
                     stats = _metrics(members)
                     enough = stats["sample_count"] >= MIN_REPORT_TRADES and stats["independent_group_count"] >= MIN_REPORT_GROUPS
@@ -131,6 +133,7 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
         pair_reports.append({
             "symbol": pair,
             "strategy_cell_count": len(matrix),
+            "no_trade_pairs_are_retained": True,
             "strategy_cells": matrix,
             "pair_isolation": True,
         })
@@ -156,6 +159,7 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
                                    else "DESCRIPTIVE_EVIDENCE_FLOOR_MET"),
                         **stats,
                         "same_cell_non_satan_baseline": _metrics(comparison_rows),
+                        "comparison_method": "UNPAIRED_SAME_CELL_REFERENCE_NOT_IDENTICAL_EVENT_COMPARISON",
                         "original_parent": None,
                         "parent_comparison_status": SATAN_PARENT_MAPPING_STATUS,
                         "oos_fold_evidence": "SEE_SPECIALIST_ROLLING_OOS; SATAN_FOLD_ATTRIBUTION_NOT_YET_IMPLEMENTED",
