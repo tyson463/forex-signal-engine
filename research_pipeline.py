@@ -75,7 +75,7 @@ def _build_independent_switching_replay(
     candidates_by_cell = {}
     for row in validation_rows:
         if (not isinstance(row, dict) or row.get("status") != "VALIDATED_FOR_THIS_CELL"
-                or row.get("risk_metrics_status") != "COMPLETE"
+                or row.get("risk_metrics_status") != "COMPLETE_SPREAD_PROXY_ONLY"
                 or row.get("max_drawdown_r") is None):
             continue
         identity = tuple(row.get(field) for field in cell_fields)
