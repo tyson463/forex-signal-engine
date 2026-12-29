@@ -222,6 +222,8 @@ def test_chronological_replay_compares_switching_with_no_switch_and_fixed_baseli
     assert {row["strategy"] for row in result["fixed_strategy_baselines"]} == {
         "specialist-a", "specialist-b",
     }
+    assert result["pair_breakdown"][0]["symbol"] == "EURUSD"
+    assert result["cell_breakdown"][0]["direction"] == "BUY"
     assert result["orders_submitted"] is False
     assert result["live_trading_enabled"] is False
 
