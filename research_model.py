@@ -5,7 +5,9 @@ statistic and category vocabulary is learned from the training fold only.
 """
 from __future__ import annotations
 
-from math import exp, isfinite, log, sqrt\n\nfrom multivariate_shift import robust_multivariate_shift
+from math import exp, isfinite, log, sqrt
+
+from multivariate_shift import robust_multivariate_shift
 
 
 _NUMERIC = (
@@ -198,7 +200,8 @@ def _distribution_shift_report(training_rows, validation_rows):
         "categorical_unseen_rate": categorical,
         "maximum_numeric_mean_shift": round(maximum_shift, 8),
         "maximum_categorical_unseen_rate": round(maximum_unknown, 8),
-        "warning": "Marginal drift screen only; joint movement is assessed separately.",\n        "multivariate": robust_multivariate_shift(training_rows, validation_rows),
+        "warning": "Marginal drift screen only; joint movement is assessed separately.",
+        "multivariate": robust_multivariate_shift(training_rows, validation_rows),
     }
 
 
