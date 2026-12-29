@@ -177,9 +177,38 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                         own_events, max_concurrent_positions=max_concurrent_positions,
                         risk_budget_r=budget,
                     )
+                    constituent_by_partition[strategy] = {}
+                    for partition_name in ("training", "validation", "holdout"):
+                        selected_times = {int(r["signal_timestamp"]) for r in split[partition_name]}
+                        own_partition = [e for e in own_events
+                                         if int(e["event_id"].split(":")[0]) in selected_times]
+                        constituent_by_partition[strategy][partition_name] = _portfolio_metrics(
+                            own_partition, max_concurrent_positions=max_concurrent_positions,
+                            risk_budget_r=budget,
+                        )
                 no_combination = _portfolio_metrics(
                     [], max_concurrent_positions=max_concurrent_positions, risk_budget_r=budget
                 )
+                cell_breakdown = []
+                for direction in ("BUY", "SELL"):
+                    for regime in sorted({str(e["regime"]) for e in events}):
+                        cell_events = [e for e in events
+                                       if e["direction"] == direction and e["regime"] == regime]
+                        if cell_events:
+                            cell_breakdown.append({
+                                "direction": direction, "regime": regime,
+                                "metrics": _portfolio_metrics(
+                                    cell_events, max_concurrent_positions=max_concurrent_positions,
+                                    risk_budget_r=budget,
+                                ),
+                                "aggregation_note": "CELL_LOCAL_DIAGNOSTIC_NOT_ADDITIVE_TO_SYMBOL_PORTFOLIO",
+                            })
+                no_combination_by_partition = {
+                    name: _portfolio_metrics(
+                        [], max_concurrent_positions=max_concurrent_positions,
+                        risk_budget_r=budget,
+                    ) for name in ("training", "validation", "holdout")
+                }
                 reports.append({
                     "symbol": symbol, "strategy_a": left, "strategy_b": right,
                     "policy": mode, "event_count": len(events),
