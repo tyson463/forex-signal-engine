@@ -427,6 +427,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     full_ecosystem_report = build_full_ecosystem_report(
         all_trades, rejected_candidates=rejected_candidates,
         strategy_universe=strategy_universe, rolling_oos=specialist_rolling_oos,
+        symbols=tuple(history_result["history"].keys()),
     )
 
     return {
