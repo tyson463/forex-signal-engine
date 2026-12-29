@@ -355,7 +355,10 @@ def replay_conditional_strategy_switching(events, *, config):
         # Assignment and dwell state are exact-cell scoped. Regime changes
         # must not inherit an incumbent or pending challenger from another regime.
         cell = _identity(context, CELL_FIELDS)
-        route_key = "|".join(cell)
+        # Keep the specialist identity pair × direction × regime, but isolate
+        # replay state by the secondary exit profile so three exit variants of
+        # one signal cannot count as three independent confirmation cycles.
+        route_key = "|".join((*cell, str(context.get("exit_profile", "UNKNOWN"))))
         candidates = event.get("candidates")
         outcomes = event.get("outcomes")
         if not isinstance(candidates, (list, tuple)) or not isinstance(outcomes, (list, tuple)):
@@ -446,7 +449,10 @@ def replay_conditional_strategy_switching(events, *, config):
         event_audit.append({
             "opportunity_id": opportunity_id,
             "timestamp": timestamp,
-            "context": {field: context.get(field) for field in CELL_FIELDS},
+            "context": {
+                **{field: context.get(field) for field in CELL_FIELDS},
+                "exit_profile": context.get("exit_profile", "UNKNOWN"),
+            },
             "decision_status": decision["status"],
             "decision_reason": decision["reason"],
             "incumbent": _candidate_identity(incumbent_before) if incumbent_before else None,
@@ -461,7 +467,8 @@ def replay_conditional_strategy_switching(events, *, config):
     grouped_audit = {}
     for event in event_audit:
         context = event["context"]
-        key = (context["symbol"], context["direction"], context["regime"])
+        key = (context["symbol"], context["direction"], context["regime"],
+               context.get("exit_profile", "UNKNOWN"))
         grouped_audit.setdefault(key, []).append(event)
     cell_breakdown = []
     for key, observations in sorted(grouped_audit.items()):
@@ -485,6 +492,7 @@ def replay_conditional_strategy_switching(events, *, config):
                 })
         cell_breakdown.append({
             "symbol": key[0], "direction": key[1], "regime": key[2],
+            "exit_profile": key[3],
             "event_count": len(observations),
             "switch_count": sum(e["decision_status"] == "PROPOSE_SWITCH" for e in observations),
             "false_switch_count": sum((e["switch_event_delta_r"] is not None
