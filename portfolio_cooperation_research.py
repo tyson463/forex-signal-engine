@@ -175,6 +175,8 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                         "event_id": f'{r["signal_timestamp"]}:{r["exit_profile"]}:{strategy}',
                         "entry_timestamp": int(r["entry_timestamp"]),
                         "exit_timestamp": int(r["exit_timestamp"]),
+                        "signal_timestamp": int(r["signal_timestamp"]),
+                        "independence_group": r.get("independence_group"),
                         "direction": r["direction"], "net_r": float(r["net_r"]),
                     } for r in own]
                     constituent[strategy] = _portfolio_metrics(
@@ -183,9 +185,13 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                     )
                     constituent_by_partition[strategy] = {}
                     for partition_name in ("training", "validation", "holdout"):
-                        selected_times = {int(r["signal_timestamp"]) for r in split[partition_name]}
+                        selected_signatures = {
+                            (int(r["signal_timestamp"]), str(r.get("independence_group") or ""))
+                            for r in split[partition_name]
+                        }
                         own_partition = [e for e in own_events
-                                         if int(e["event_id"].split(":")[0]) in selected_times]
+                                         if (e["signal_timestamp"], str(e.get("independence_group") or ""))
+                                         in selected_signatures]
                         constituent_by_partition[strategy][partition_name] = _portfolio_metrics(
                             own_partition, max_concurrent_positions=max_concurrent_positions,
                             risk_budget_r=budget,
