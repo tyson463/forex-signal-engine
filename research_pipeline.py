@@ -11,6 +11,7 @@ from research_dataset import (assign_overlapping_market_groups, assign_time_bloc
 from research_model import evaluate_supervised_walk_forward
 from specialist_strategy_discovery import (discover_specialists, validate_specialist_assignments)
 from research_promotion_gate import (DEFAULT_STRATEGIES, promotion_gate, rank_strategy_cells, rolling_purged_oos)
+from full_ecosystem_report import build_full_ecosystem_report
 
 
 def _utc_session(timestamp):
@@ -423,7 +424,13 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "orders_submitted": False,
     }
 
+    full_ecosystem_report = build_full_ecosystem_report(
+        all_trades, rejected_candidates=rejected_candidates,
+        strategy_universe=strategy_universe, rolling_oos=specialist_rolling_oos,
+    )
+
     return {
+        "full_ecosystem_report": full_ecosystem_report,
         "symbols": symbol_reports, "trade_count": len(all_trades),
         "trades": all_trades, "tournament": evaluate_tournament(all_trades),
         "directional_tournament": evaluate_directional_tournament(all_trades),
