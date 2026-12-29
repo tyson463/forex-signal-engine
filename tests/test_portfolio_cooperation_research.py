@@ -25,6 +25,9 @@ def test_portfolio_replay_has_later_holdout_and_standalone_baselines():
     assert partitions["untouched_later_holdout"]["candidate_events"] > 0
     assert set(policy["standalone_full_period"]) == {"alpha", "beta"}
     assert policy["no_combination_baseline"]["accepted_positions"] == 0
+    assert policy["holdout_comparison"]["status"] in {"SCORABLE_HOLDOUT", "INSUFFICIENT_HOLDOUT_POSITIONS"}
+    assert "delta_vs_a_r" in policy["holdout_comparison"]
+    assert "pair_direction_regime_breakdown" in policy
     assert report["execution_enabled"] is False
     assert report["promotion_authorized"] is False
 
