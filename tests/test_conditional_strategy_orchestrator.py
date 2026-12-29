@@ -324,3 +324,16 @@ def test_replay_validation_hash_normalizes_infinite_metrics_deterministically():
     assert _canonical_research_value(value) == {
         "profit_factor": "INF", "nested": ["-INF", 1.0],
     }
+
+
+def test_exit_profile_is_secondary_state_and_does_not_double_confirm_same_cell():
+    a = candidate("specialist-a", 0.12, 0.25)
+    first_context = dict(CONTEXT)
+    second_context = {**CONTEXT, "exit_profile": "FIXED_2R"}
+    events = [
+        replay_event(1, NOW, [a], context=first_context),
+        replay_event(2, NOW, [a], context=second_context),
+    ]
+    result = replay_conditional_strategy_switching(events, config=CONFIG)
+    assert result["initial_assignments"] == 0
+    assert result["event_count"] == 2
