@@ -265,6 +265,19 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                             risk_budget_r=budget,
                         ) for name in ("training", "validation", "holdout")
                     }
+                    holdout_a = constituent_by_partition[left]["holdout"]
+                    holdout_b = constituent_by_partition[right]["holdout"]
+                    holdout_policy = partitions["holdout"]
+                    holdout_scorable = bool(holdout_policy["accepted_positions"])
+                    holdout_comparison = {
+                        "status": "SCORABLE_HOLDOUT" if holdout_scorable else "INSUFFICIENT_HOLDOUT_POSITIONS",
+                        "policy_net_portfolio_r": holdout_policy["net_portfolio_r"] if holdout_scorable else None,
+                        "standalone_a_net_portfolio_r": holdout_a["net_portfolio_r"] if holdout_scorable else None,
+                        "standalone_b_net_portfolio_r": holdout_b["net_portfolio_r"] if holdout_scorable else None,
+                        "no_combination_net_portfolio_r": 0.0 if holdout_scorable else None,
+                        "delta_vs_a_r": round(holdout_policy["net_portfolio_r"] - holdout_a["net_portfolio_r"], 8) if holdout_scorable else None,
+                        "delta_vs_b_r": round(holdout_policy["net_portfolio_r"] - holdout_b["net_portfolio_r"], 8) if holdout_scorable else None,
+                    }
                     reports.append({
                         "symbol": symbol, "strategy_a": left, "strategy_b": right,
                         "exit_profile": exit_profile, "policy": mode, "event_count": len(events),
@@ -286,10 +299,8 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                         "no_combination_baseline": no_combination,
                         "no_combination_by_partition": no_combination_by_partition,
                         "pair_direction_regime_breakdown": cell_breakdown,
-                        "holdout_comparison_status": (
-                            "SCORABLE_HOLDOUT" if partitions["holdout"]["accepted_positions"]
-                            else "INSUFFICIENT_HOLDOUT_POSITIONS"
-                        ),
+                        "holdout_comparison": holdout_comparison,
+                        "holdout_comparison_status": holdout_comparison["status"],
                         "primary_identity": "PAIR_STRATEGY_PAIR_WITH_DIRECTION_REGIME_CELL_BREAKDOWN",
                         "cost_status": "SPREAD_PROXY_ONLY_COMMISSION_SLIPPAGE_FINANCING_CONVERSION_UNKNOWN",
                         "research_only": True, "execution_enabled": False,
