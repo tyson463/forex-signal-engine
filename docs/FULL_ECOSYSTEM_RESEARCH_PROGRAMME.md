@@ -67,17 +67,22 @@ in-sample diagnostics only. There is no calibrated probability classifier,
 news feed, order-book feed, or authorized market-state routing threshold.
 
 The report retains the original same-event AND/OR overlap diagnostics and
-adds a separate risk- and position-aware portfolio cooperation replay. The
-replay creates at most one synthetic position per agreed event, abstains when
-the two strategies disagree on direction or regime, caps concurrent positions,
-and allocates a fixed shared risk budget across available slots. It reports
-standalone constituent baselines, a no-combination baseline, chronological
-60/20/20 partitions with cross-partition independence-group purging, a later
-holdout, and pair × direction × regime diagnostics. Cell-local diagnostics are
-explicitly non-additive to the symbol-level portfolio.
+adds a separate risk- and position-aware portfolio cooperation replay. A new
+account-wide layer also replays all currency pairs together under one shared
+risk budget, one concurrent-position cap, and shared base/quote currency gross
+exposure limits. Same-pair duplicate strategy emissions collapse into one
+equal-weight event; conflicting same-pair signals abstain. Simultaneous entries
+are assessed as a batch and accepted only if all global limits pass, avoiding
+symbol-order-dependent allocation. Exit profiles are evaluated as separate,
+non-additive policy alternatives. Each profile has chronological 60/20/20
+partitions with cross-partition independence-group purging and an untouched
+later holdout. The account-wide exposure measure is an abstract-R base/quote
+proxy, not account-currency notional, delta, margin, or leverage.
 
 This is still a completed-outcome counterfactual, not tick-level execution or
-a broker fill simulation. Results inherit the spread-only proxy; commission,
+a broker fill simulation. The global risk layer uses abstract R units and
+simplified base/quote currency exposure; it does not model notional conversion,
+margin, leverage, or account-currency equity. Results inherit the spread-only proxy; commission,
 actual slippage, financing/swap and account-currency conversion remain unknown.
 The later holdout is evidence for review only and cannot authorize promotion
 or execution.
@@ -135,9 +140,11 @@ this programme.
 1. Obtain verified original-parent identities for all three SATAN families and
    encode explicit lineage metadata/tests. Parent IDs are not present in the
    candidate schema and must not be inferred from names or logic.
-2. Review the risk/position-aware cooperation replay on its untouched later
-   holdout. Its risk budget is per isolated replay, not global account-wide;
-   context-conditioned combinations need further evidence.
+2. Review the account-wide portfolio risk replay and every exit-profile
+   alternative on their untouched later holdouts. Its shared risk budget and
+   currency gross caps are global across symbols within each exit-profile
+   policy; separate exit-profile reports must not be added together. The
+   base/quote exposure proxy is not a broker margin or account-currency model.
 3. Review held-out ECE/reliability and feature-shift diagnostics across fresh
    folds. A robust multivariate regime-shift detector and external calibration
    validation remain outstanding.
