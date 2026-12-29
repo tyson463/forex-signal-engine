@@ -87,35 +87,39 @@ def _portfolio_metrics(events, *, max_concurrent_positions, risk_budget_r):
 
 
 def _make_events(rows, strategy_a, strategy_b, mode):
-    by_event = defaultdict(dict)
+    by_event = defaultdict(lambda: defaultdict(list))
     for row in rows:
         if row["strategy"] in (strategy_a, strategy_b):
-            key = (int(row["signal_timestamp"]), str(row["exit_profile"]))
-            by_event[key].setdefault(row["strategy"], row)
+            by_event[int(row["signal_timestamp"])][row["strategy"]].append(row)
     events, conflict_count = [], 0
-    for (signal_time, exit_profile), members in sorted(by_event.items()):
-        a, b = members.get(strategy_a), members.get(strategy_b)
-        if mode == "AND" and (a is None or b is None):
+    for signal_time, members in sorted(by_event.items()):
+        a_rows, b_rows = members.get(strategy_a, []), members.get(strategy_b, [])
+        if mode == "AND" and (not a_rows or not b_rows):
             continue
-        present = [r for r in (a, b) if r is not None]
-        directions = {r["direction"] for r in present}
-        regimes = {r["regime"] for r in present}
-        if len(directions) != 1 or len(regimes) != 1:
+        present_groups = [group for group in (a_rows, b_rows) if group]
+        # Multiple exit variants at one signal are not independent votes or
+        # separate positions. Abstain rather than arbitrarily choosing one.
+        if any(len({str(r["exit_profile"]) for r in group}) != 1 for group in present_groups):
             conflict_count += 1
             continue
-        # Both strategies agreeing on an event share one position. Unique OR
-        # events retain their originating strategy outcome; no duplicate order.
+        present = [group[0] for group in present_groups]
+        directions = {r["direction"] for r in present}
+        regimes = {r["regime"] for r in present}
+        profiles = {str(r["exit_profile"]) for r in present}
+        if len(directions) != 1 or len(regimes) != 1 or len(profiles) != 1:
+            conflict_count += 1
+            continue
         net_r = sum(float(r["net_r"]) for r in present) / len(present)
         entry = max(int(r["entry_timestamp"]) for r in present)
         exit_ = max(int(r["exit_timestamp"]) for r in present)
         if exit_ <= entry:
             continue
         events.append({
-            "event_id": f"{signal_time}:{exit_profile}", "signal_timestamp": signal_time,
-            "entry_timestamp": entry, "exit_timestamp": exit_,
-            "symbol": str(present[0]["symbol"]).upper(),
+            "event_id": f"{signal_time}:{next(iter(profiles))}",
+            "signal_timestamp": signal_time, "entry_timestamp": entry,
+            "exit_timestamp": exit_, "symbol": str(present[0]["symbol"]).upper(),
             "direction": present[0]["direction"], "regime": present[0]["regime"],
-            "exit_profile": exit_profile, "net_r": net_r,
+            "exit_profile": next(iter(profiles)), "net_r": net_r,
             "independence_group": present[0].get("independence_group"),
             "source_count": len(present),
         })
