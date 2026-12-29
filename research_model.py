@@ -202,6 +202,80 @@ def _distribution_shift_report(training_rows, validation_rows):
     }
 
 
+def _fit_platt_calibrator(rows, probabilities, *, epochs=600, learning_rate=0.05, l2=0.01):
+    """Fit a one-dimensional Platt scaler on a separate chronological calibration set."""
+    if len(rows) != len(probabilities) or not rows:
+        raise ValueError("calibration rows and probabilities must be non-empty and aligned")
+    if any(int(row["target"]) not in (0, 1) for row in rows):
+        raise ValueError("calibration targets must be binary")
+    groups = {row["independence_group"] for row in rows}
+    class_groups = {
+        label: len({row["independence_group"] for row in rows if int(row["target"]) == label})
+        for label in (0, 1)
+    }
+    if len(groups) < 8 or min(class_groups.values()) < 3:
+        return {
+            "status": "INSUFFICIENT_INDEPENDENT_CALIBRATION_GROUPS",
+            "calibration_rows": len(rows), "calibration_groups": len(groups),
+            "calibration_class_groups": class_groups,
+            "parameters": None,
+        }
+    x = []
+    weights = []
+    labels = []
+    for row, probability in zip(rows, probabilities):
+        p = float(probability)
+        if not isfinite(p) or not 0.0 <= p <= 1.0:
+            raise ValueError("calibration probabilities must be finite and within [0,1]")
+        p = min(max(p, 1e-6), 1.0 - 1e-6)
+        x.append(log(p / (1.0 - p)))
+        labels.append(float(row["target"]))
+        weight = float(row.get("cluster_sample_weight", 1.0))
+        if not isfinite(weight) or weight <= 0:
+            raise ValueError("calibration weights must be finite and positive")
+        weights.append(weight)
+    total = sum(weights)
+    prevalence = sum(w * y for w, y in zip(weights, labels)) / total
+    intercept = _logit(prevalence)
+    slope = 1.0
+    for _ in range(epochs):
+        grad_intercept = 0.0
+        grad_slope = l2 * slope
+        for value, target, weight in zip(x, labels, weights):
+            error = _sigmoid(intercept + slope * value) - target
+            grad_intercept += weight * error / total
+            grad_slope += weight * error * value / total
+        intercept -= learning_rate * grad_intercept
+        slope -= learning_rate * grad_slope
+    if not isfinite(intercept) or not isfinite(slope):
+        return {
+            "status": "CALIBRATOR_NUMERIC_FAILURE",
+            "calibration_rows": len(rows), "calibration_groups": len(groups),
+            "calibration_class_groups": class_groups, "parameters": None,
+        }
+    return {
+        "status": "PLATT_CALIBRATOR_FIT",
+        "calibration_rows": len(rows), "calibration_groups": len(groups),
+        "calibration_class_groups": class_groups,
+        "parameters": {"intercept": round(intercept, 10), "slope": round(slope, 10)},
+        "fit_method": "WEIGHTED_LOGISTIC_ON_LOGIT_BASE_MODEL_PROBABILITY",
+    }
+
+
+def _apply_platt_calibrator(calibrator, probabilities):
+    if calibrator.get("status") != "PLATT_CALIBRATOR_FIT":
+        return None
+    intercept = float(calibrator["parameters"]["intercept"])
+    slope = float(calibrator["parameters"]["slope"])
+    return [
+        _sigmoid(intercept + slope * log(
+            min(max(float(p), 1e-6), 1.0 - 1e-6) /
+            (1.0 - min(max(float(p), 1e-6), 1.0 - 1e-6))
+        ))
+        for p in probabilities
+    ]
+
+
 def _metrics(rows, probabilities):
     if not rows:
         return {"sample_count": 0, "calibration": _calibration_diagnostics([], [])}
@@ -441,9 +515,57 @@ def evaluate_supervised_walk_forward(
                 "train_class_group_counts": train_class_groups,
             })
             continue
+        # Inner chronological calibration split: the base model never sees
+        # calibration outcomes, and neither partition touches the later fold.
+        train_times = sorted({int(row["entry_timestamp"]) for row in train})
+        calibration_model = {
+            "status": "INSUFFICIENT_INNER_CALIBRATION_WINDOW",
+            "calibration_rows": 0, "calibration_groups": 0, "parameters": None,
+        }
+        calibrated_predictions = None
+        if len(train_times) >= 5:
+            calibration_start_index = max(1, int(len(train_times) * 0.80))
+            calibration_start = train_times[calibration_start_index]
+            calibration_rows = [
+                row for row in train
+                if int(row["entry_timestamp"]) >= calibration_start
+            ]
+            calibration_groups = {row["independence_group"] for row in calibration_rows}
+            base_candidates = [
+                row for row in train
+                if int(row["entry_timestamp"]) < calibration_start
+                and int(row["label_end_timestamp"]) < calibration_start - embargo_seconds
+                and row["independence_group"] not in calibration_groups
+            ]
+            base_groups = {row["independence_group"] for row in base_candidates}
+            base_class_groups = {
+                label: len({row["independence_group"] for row in base_candidates
+                            if int(row["target"]) == label})
+                for label in (0, 1)
+            }
+            if (len(base_groups) >= 24 and min(base_class_groups.values()) >= 4
+                    and len(calibration_groups) >= 8):
+                calibration_base_model = fit_weighted_logistic(base_candidates)
+                calibration_raw = [
+                    predict_probability(calibration_base_model, row["features"])
+                    for row in calibration_rows
+                ]
+                calibration_model = _fit_platt_calibrator(calibration_rows, calibration_raw)
+                if calibration_model["status"] == "PLATT_CALIBRATOR_FIT":
+                    calibrated_base = _apply_platt_calibrator(calibration_model, calibration_raw)
+                    calibration_model["held_out_calibration_metrics"] = _metrics(
+                        calibration_rows, calibrated_base
+                    )
+                    calibration_model["base_model_training_groups"] = len(base_groups)
+                    calibration_model["base_model_training_rows"] = len(base_candidates)
+                    calibration_model["calibration_start"] = calibration_start
         model = fit_weighted_logistic(train)
         predictions = [predict_probability(model, row["features"]) for row in validation]
         metrics = _metrics(validation, predictions)
+        calibrated_model_metrics = None
+        if calibration_model.get("status") == "PLATT_CALIBRATOR_FIT":
+            calibrated_predictions = _apply_platt_calibrator(calibration_model, predictions)
+            calibrated_model_metrics = _metrics(validation, calibrated_predictions)
         directional_metrics = {}
         for direction in ("BUY", "SELL"):
             selected = [
@@ -501,8 +623,14 @@ def evaluate_supervised_walk_forward(
             "validation_start": validation_start, "validation_end": validation_end,
             "model": metrics,
             "model_by_direction": directional_metrics,
+            "calibrated_model": calibrated_model_metrics,
+            "calibration_model": calibration_model,
             "feature_distribution_shift": _distribution_shift_report(train, validation),
             "probability_selection": _probability_selection_report(validation, predictions),
+            "calibrated_probability_selection": (
+                _probability_selection_report(validation, calibrated_predictions)
+                if calibrated_predictions is not None else None
+            ),
             "majority_baseline": _metrics(validation, global_baseline),
             "direction_only_baseline": _metrics(validation, direction_baseline),
             "strategy_regime_direction_baseline": _metrics(validation, context_bucket_baseline),
