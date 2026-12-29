@@ -17,6 +17,7 @@ from research_model import evaluate_supervised_walk_forward
 from specialist_strategy_discovery import (discover_specialists, validate_specialist_assignments)
 from research_promotion_gate import (DEFAULT_STRATEGIES, promotion_gate, rank_strategy_cells, rolling_purged_oos)
 from full_ecosystem_report import build_full_ecosystem_report
+from global_portfolio_risk import build_global_portfolio_risk_report
 from conditional_strategy_orchestrator import replay_conditional_strategy_switching, normalize_validated_specialist
 
 
@@ -639,6 +640,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "orders_submitted": False,
     }
 
+    global_portfolio_risk_report = build_global_portfolio_risk_report(time_blocked_trades)
+
     full_ecosystem_report = build_full_ecosystem_report(
         time_blocked_trades, rejected_candidates=rejected_candidates,
         strategy_universe=strategy_universe, rolling_oos=specialist_rolling_oos,
@@ -647,6 +650,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
 
     return {
         "full_ecosystem_report": full_ecosystem_report,
+        "global_portfolio_risk_report": global_portfolio_risk_report,
         "symbols": symbol_reports, "trade_count": len(all_trades),
         "trades": all_trades, "tournament": evaluate_tournament(all_trades),
         "directional_tournament": evaluate_directional_tournament(all_trades),
