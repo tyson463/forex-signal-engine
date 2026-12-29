@@ -114,8 +114,10 @@ def _start_tournament_heartbeat_worker(database_url: str, job_id: str):
     """
     pending = queue.Queue(maxsize=1)
     stopping = threading.Event()
+    latest_stage = ["tournament_start"]
 
     def publish(stage: str) -> None:
+        latest_stage[0] = stage[:80]
         try:
             pending.put_nowait(stage[:80])
         except queue.Full:
@@ -132,9 +134,13 @@ def _start_tournament_heartbeat_worker(database_url: str, job_id: str):
         connection = None
         while not stopping.is_set() or not pending.empty():
             try:
-                stage = pending.get(timeout=0.25)
+                stage = pending.get(timeout=5.0)
             except queue.Empty:
-                continue
+                # Keep the database heartbeat alive even when a long model fit
+                # has no pipeline-level callback between epochs.
+                stage = latest_stage[0]
+                if stopping.is_set():
+                    break
             try:
                 if connection is None or connection.closed:
                     connection = _heartbeat_connection(database_url)
@@ -164,7 +170,7 @@ def _start_tournament_heartbeat_worker(database_url: str, job_id: str):
 
     def stop() -> None:
         stopping.set()
-        worker.join(timeout=0.1)
+        worker.join(timeout=6.0)
 
     return publish, stop
 
