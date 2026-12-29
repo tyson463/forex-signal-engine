@@ -130,6 +130,9 @@ def _build_independent_switching_replay(
         context = dict(zip(cell_fields, cell))
         context["session"] = key[-3]
         context["exit_profile"] = key[-2]
+        context["historical_replay"] = True
+        context["historical_data_quality_ok"] = True
+        context["regime_confidence_mode"] = "RULE_BASED_LABEL_ONLY_NOT_A_PROBABILITY"
         outcome_groups = {}
         for trade in trades:
             outcome_key = (trade["strategy"], trade["strategy_version"])
@@ -194,6 +197,8 @@ def _build_independent_switching_replay(
         "policy_config": config,
         "holdout_partition": "chronologically_later_20_percent_after_separate_20_percent_specialist_validation",
         "cost_model": "per_trade_spread_only_proxy_commission_slippage_swap_excluded",
+        "regime_confidence_mode": "RULE_BASED_LABEL_ONLY_NOT_A_PROBABILITY",
+        "historical_replay_only": True,
     }
 
 
