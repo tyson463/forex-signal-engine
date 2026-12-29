@@ -122,9 +122,91 @@ def predict_probability(model, features):
     return _sigmoid(sum(a * b for a, b in zip(model["coefficients"], vector)))
 
 
+def _calibration_diagnostics(rows, probabilities, *, bins=10):
+    """Weighted reliability bins and expected calibration error on held-out rows."""
+    if len(rows) != len(probabilities):
+        raise ValueError("rows and probabilities must have equal length")
+    if isinstance(bins, bool) or not isinstance(bins, int) or bins < 2:
+        raise ValueError("bins must be an integer >= 2")
+    buckets = [[] for _ in range(bins)]
+    for row, probability in zip(rows, probabilities):
+        p = float(probability)
+        if not isfinite(p) or not 0.0 <= p <= 1.0:
+            raise ValueError("probabilities must be finite values between zero and one")
+        weight = float(row.get("cluster_sample_weight", 1.0))
+        if not isfinite(weight) or weight <= 0:
+            raise ValueError("calibration weights must be finite and positive")
+        index = min(bins - 1, int(p * bins))
+        buckets[index].append((p, int(row["target"]), weight))
+    total_weight = sum(item[2] for bucket in buckets for item in bucket)
+    reliability = []
+    ece = 0.0
+    max_gap = 0.0
+    for index, bucket in enumerate(buckets):
+        weight = sum(item[2] for item in bucket)
+        if not weight:
+            reliability.append({
+                "bin": index, "lower": index / bins, "upper": (index + 1) / bins,
+                "weight": 0.0, "mean_probability": None, "observed_rate": None,
+            })
+            continue
+        mean_probability = sum(p * w for p, _, w in bucket) / weight
+        observed_rate = sum(y * w for _, y, w in bucket) / weight
+        gap = abs(mean_probability - observed_rate)
+        ece += weight / total_weight * gap
+        max_gap = max(max_gap, gap)
+        reliability.append({
+            "bin": index, "lower": index / bins, "upper": (index + 1) / bins,
+            "weight": round(weight, 8),
+            "mean_probability": round(mean_probability, 8),
+            "observed_rate": round(observed_rate, 8),
+            "absolute_calibration_gap": round(gap, 8),
+        })
+    return {
+        "bin_count": bins, "expected_calibration_error": round(ece, 8),
+        "maximum_bin_calibration_gap": round(max_gap, 8),
+        "reliability_bins": reliability,
+        "interpretation": "HELD_OUT_DIAGNOSTIC_NOT_A_CALIBRATED_EXECUTION_CONFIDENCE",
+    }
+
+
+def _distribution_shift_report(training_rows, validation_rows):
+    """Detect large feature-distribution changes without using validation to fit."""
+    if not training_rows or not validation_rows:
+        return {"status": "INSUFFICIENT_DATA", "shift_detected": None}
+    numeric = {}
+    for name in _NUMERIC:
+        train = [float(row["features"][name]) for row in training_rows]
+        valid = [float(row["features"][name]) for row in validation_rows]
+        mean = sum(train) / len(train)
+        variance = sum((value - mean) ** 2 for value in train) / len(train)
+        scale = sqrt(variance) or 1.0
+        valid_mean = sum(valid) / len(valid)
+        z_shift = abs(valid_mean - mean) / scale
+        numeric[name] = round(z_shift, 8)
+    categorical = {}
+    for name in _CATEGORICAL:
+        known = {str(row["features"][name]) for row in training_rows}
+        unknown = sum(str(row["features"][name]) not in known for row in validation_rows)
+        categorical[name] = round(unknown / len(validation_rows), 8)
+    maximum_shift = max(numeric.values(), default=0.0)
+    maximum_unknown = max(categorical.values(), default=0.0)
+    return {
+        "status": "SHIFT_FLAGGED" if maximum_shift >= 1.0 or maximum_unknown > 0.10 else "NO_SIMPLE_SHIFT_FLAG",
+        "shift_detected": bool(maximum_shift >= 1.0 or maximum_unknown > 0.10),
+        "numeric_mean_shift_in_training_standard_deviations": numeric,
+        "categorical_unseen_rate": categorical,
+        "maximum_numeric_mean_shift": round(maximum_shift, 8),
+        "maximum_categorical_unseen_rate": round(maximum_unknown, 8),
+        "warning": "Simple marginal drift screen only; not a multivariate drift test or proof of stability.",
+    }
+
+
 def _metrics(rows, probabilities):
     if not rows:
-        return {"sample_count": 0}
+        return {"sample_count": 0, "calibration": _calibration_diagnostics([], [])}
+    if len(rows) != len(probabilities):
+        raise ValueError("rows and probabilities must have equal length")
     weights = [float(row.get("cluster_sample_weight", 1.0)) for row in rows]
     total = sum(weights)
     labels = [int(row["target"]) for row in rows]
@@ -159,8 +241,8 @@ def _metrics(rows, probabilities):
             if sensitivity is not None and specificity is not None else None
         ),
         "observed_sample_mean_net_r": mean_net_r,
+        "calibration": _calibration_diagnostics(rows, probabilities),
     }
-
 
 
 def _selection_metrics(rows, probabilities, *, threshold, return_field="net_r"):
@@ -419,6 +501,7 @@ def evaluate_supervised_walk_forward(
             "validation_start": validation_start, "validation_end": validation_end,
             "model": metrics,
             "model_by_direction": directional_metrics,
+            "feature_distribution_shift": _distribution_shift_report(train, validation),
             "probability_selection": _probability_selection_report(validation, predictions),
             "majority_baseline": _metrics(validation, global_baseline),
             "direction_only_baseline": _metrics(validation, direction_baseline),
