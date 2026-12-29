@@ -526,3 +526,17 @@ def test_m1_market_data_lease_is_not_blocked_by_queued_research(monkeypatch):
     assert "status='starting'" in query
     assert "status='running'" in query
     assert "status IN ('queued','starting')" not in query
+
+
+
+def test_nairobi_weekday_gate_uses_local_market_day():
+    from datetime import datetime, timezone
+    from app import _is_nairobi_weekday
+
+    # Friday 23:59 in Nairobi is still a weekday.
+    assert _is_nairobi_weekday(datetime(2026, 12, 25, 20, 59, tzinfo=timezone.utc))
+    # The following instant is Saturday 00:00 in Nairobi.
+    assert not _is_nairobi_weekday(datetime(2026, 12, 25, 21, 0, tzinfo=timezone.utc))
+    # Sunday 23:59 remains closed; Monday 00:00 reopens the weekday gate.
+    assert not _is_nairobi_weekday(datetime(2026, 12, 27, 20, 59, tzinfo=timezone.utc))
+    assert _is_nairobi_weekday(datetime(2026, 12, 27, 21, 0, tzinfo=timezone.utc))

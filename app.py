@@ -106,6 +106,15 @@ def _required(name: str) -> str:
 def _connect():
     return psycopg.connect(_required("DATABASE_URL"), connect_timeout=10)
 
+def _is_nairobi_weekday(now: datetime | None = None) -> bool:
+    """Return True only on Monday-Friday in Nairobi time (UTC+3)."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    nairobi_now = current.astimezone(timezone(timedelta(hours=3)))
+    return nairobi_now.weekday() < 5
+
+
 
 def _persist_research_supervised_samples(conn, job_id: str, supervised_rows: list[dict]) -> int:
     """Bulk-insert research labels using a psycopg cursor within the caller's transaction."""
@@ -3652,6 +3661,12 @@ def ctrader_autonomous_demo_tick(request: Request, x_start_key: str | None = Hea
         return {
             "mode": "DEMO", "status": "DISABLED",
             "orders_submitted": False, "live_trading_enabled": False,
+        }
+    if not _is_nairobi_weekday():
+        return {
+            "mode": "DEMO", "status": "MARKET_CLOSED_WEEKEND",
+            "market_closed": True, "orders_submitted": False,
+            "live_trading_enabled": False,
         }
     try:
         with _connect() as conn:

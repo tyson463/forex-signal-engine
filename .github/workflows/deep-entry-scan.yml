@@ -2,8 +2,10 @@ name: DEMO Profit Protection and Entry Scan / M1 Cutover Guard Every 5 Minutes
 
 on:
   schedule:
-    # Five-minute protection cadence; full-universe scans run at :00/:15/:30/:45 UTC.
-    - cron: "*/5 * * * *"
+    # Five-minute market cadence on Nairobi weekdays (UTC cron split at EAT midnight).
+    - cron: "*/5 21-23 * * 0"
+    - cron: "*/5 * * * 1-4"
+    - cron: "*/5 0-20 * * 5"
   workflow_dispatch:
   push:
     branches: [main]
@@ -29,6 +31,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          nairobi_day="$(TZ=Africa/Nairobi date +%u)"
+          if [[ "$nairobi_day" -ge 6 ]]; then
+            echo "Nairobi weekend: Forex market scan is intentionally skipped."
+            exit 0
+          fi
           echo "Unified DEMO scheduler started at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
           if [ -z "${OAUTH_START_KEY}" ]; then
             echo "::error::Repository secret OAUTH_START_KEY is missing; scan did not run."
