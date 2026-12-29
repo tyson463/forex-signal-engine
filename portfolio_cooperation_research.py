@@ -18,27 +18,47 @@ def _finite(value, field):
 
 
 def _partition(rows):
-    ordered = sorted(rows, key=lambda r: (int(r["signal_timestamp"]), str(r["event_id"])))
+    ordered = sorted(rows, key=lambda r: (
+        int(r["signal_timestamp"]), str(r.get("strategy", r.get("event_id", "")))
+    ))
     times = sorted({int(r["signal_timestamp"]) for r in ordered})
     if len(times) < 5:
-        return {"training": ordered, "validation": [], "holdout": [], "purged_groups": 0,
+        ranges = {"training": (times[0], times[-1]) if times else None,
+                  "validation": None, "holdout": None}
+        return {"training": ordered, "validation": [], "holdout": [],
+                "ranges": ranges, "purged_groups": 0, "purged_group_ids": set(),
                 "status": "INSUFFICIENT_CHRONOLOGICAL_EVENTS"}
     a, b = max(1, int(len(times) * 0.60)), max(2, int(len(times) * 0.80))
     b = min(b, len(times) - 1)
-    bounds = {"training": set(times[:a]), "validation": set(times[a:b]), "holdout": set(times[b:])}
+    ranges = {
+        "training": (times[0], times[a - 1]),
+        "validation": (times[a], times[b - 1]) if b > a else None,
+        "holdout": (times[b], times[-1]),
+    }
     group_parts = defaultdict(set)
-    for name, selected in bounds.items():
+    for name, bounds in ranges.items():
+        if bounds is None:
+            continue
+        start, end = bounds
         for row in ordered:
-            if int(row["signal_timestamp"]) in selected:
+            timestamp = int(row["signal_timestamp"])
+            if start <= timestamp <= end:
                 group = str(row.get("independence_group") or "UNCLUSTERED")
                 group_parts[group].add(name)
     shared = {group for group, parts in group_parts.items() if len(parts) > 1}
     result = {}
-    for name, selected in bounds.items():
-        result[name] = [r for r in ordered
-                        if int(r["signal_timestamp"]) in selected
-                        and str(r.get("independence_group") or "UNCLUSTERED") not in shared]
-    return {**result, "purged_groups": len(shared), "status": "CHRONOLOGICAL_GROUP_PURGED"}
+    for name, bounds in ranges.items():
+        if bounds is None:
+            result[name] = []
+            continue
+        start, end = bounds
+        result[name] = [
+            row for row in ordered
+            if start <= int(row["signal_timestamp"]) <= end
+            and str(row.get("independence_group") or "UNCLUSTERED") not in shared
+        ]
+    return {**result, "ranges": ranges, "purged_groups": len(shared),
+            "purged_group_ids": shared, "status": "CHRONOLOGICAL_GROUP_PURGED"}
 
 
 def _portfolio_metrics(events, *, max_concurrent_positions, risk_budget_r):
@@ -173,11 +193,23 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                 events, signal_conflicts = _make_events(pair_rows, left, right, mode)
                 if not events and not signal_conflicts:
                     continue
-                split = _partition(events)
+                split = _partition(pair_rows)
+                partition_events = {}
                 partitions = {}
                 for name in ("training", "validation", "holdout"):
+                    bounds = split["ranges"][name]
+                    if bounds is None:
+                        partition_events[name] = []
+                    else:
+                        start_time, end_time = bounds
+                        partition_events[name] = [
+                            event for event in events
+                            if start_time <= int(event["signal_timestamp"]) <= end_time
+                            and str(event.get("independence_group") or "UNCLUSTERED")
+                            not in split["purged_group_ids"]
+                        ]
                     partitions[name] = _portfolio_metrics(
-                        split[name], max_concurrent_positions=max_concurrent_positions,
+                        partition_events[name], max_concurrent_positions=max_concurrent_positions,
                         risk_budget_r=budget,
                     )
                 # Constituents use identical risk and position constraints.
@@ -199,13 +231,12 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
                     )
                     constituent_by_partition[strategy] = {}
                     for partition_name in ("training", "validation", "holdout"):
-                        selected_signatures = {
-                            (int(r["signal_timestamp"]), str(r.get("independence_group") or ""))
-                            for r in split[partition_name]
-                        }
-                        own_partition = [e for e in own_events
-                                         if (e["signal_timestamp"], str(e.get("independence_group") or ""))
-                                         in selected_signatures]
+                        own_partition = [{
+                            "event_id": "{}:{}:{}".format(r["signal_timestamp"], r["exit_profile"], strategy),
+                            "entry_timestamp": int(r["entry_timestamp"]),
+                            "exit_timestamp": int(r["exit_timestamp"]),
+                            "direction": r["direction"], "net_r": float(r["net_r"]),
+                        } for r in split[partition_name] if r["strategy"] == strategy]
                         constituent_by_partition[strategy][partition_name] = _portfolio_metrics(
                             own_partition, max_concurrent_positions=max_concurrent_positions,
                             risk_budget_r=budget,
