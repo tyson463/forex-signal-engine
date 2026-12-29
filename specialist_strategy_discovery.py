@@ -147,7 +147,7 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
         reports.append({
             "strategy": strategy,
             "strategy_version": strategy_version,
-            **dict(zip(CELL_FIELDS, cell)),
+            **dict(zip(fields, cell)),
             "trade_count": trade_count,
             **stats,
             "status": status,
