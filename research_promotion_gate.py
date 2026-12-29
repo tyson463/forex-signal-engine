@@ -244,7 +244,9 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
     A cell is eligible only when training and OOS both qualify in the same
     chronological fold, and the OOS familywise lower bound is positive with
     profit factor > 1. Negative or unproven pairs/directions/regimes are never
-    included in a strategy's promotion allowlist. This remains research-only.
+    included in a strategy's research allowlist. Missing broker cost components
+    never remove a candidate from research; all rankings here remain explicitly
+    spread-proxy evidence and cannot authorize production or live execution.
     """
     if max_promotions < 0 or max_promotions > 2:
         raise ValueError("max_promotions must be between 0 and 2")
@@ -269,6 +271,13 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
             ],
             "reason": reason,
             "all_other_strategies_retained_in_research": True,
+            "cost_policy": {
+                "unknown_costs_block_research_candidates": False,
+                "all_in_cost_qualified": False,
+                "performance_basis": "SPREAD_PROXY_ONLY",
+                "unknown_components_remain_unknown": True,
+                "production_or_live_authority": False,
+            },
             "research_only": True, "execution_enabled": False,
             "orders_submitted": False,
         }
@@ -337,6 +346,9 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
             "minimum_passing_oos_independent_groups": min(
                 (x["independent_group_count"] or 0) for x in passed),
             "status": "PAIR_CELL_QUALIFIED",
+            "cost_status": "UNKNOWN_COSTS_DO_NOT_BLOCK_RESEARCH_CANDIDATE",
+            "performance_basis": "SPREAD_PROXY_ONLY",
+            "all_in_cost_qualified": False,
         })
 
     strategy_rankings = []
@@ -358,6 +370,9 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
                 "mean_validated_cell_expectancy_r": round(
                     sum(c["mean_passing_oos_expectancy_r"] for c in cells) / len(cells), 6),
                 "negative_or_unvalidated_pairs_excluded": True,
+                "cost_status": "UNKNOWN_COSTS_DO_NOT_BLOCK_RESEARCH_CANDIDATE",
+                "performance_basis": "SPREAD_PROXY_ONLY",
+                "all_in_cost_qualified": False,
             })
         else:
             strategy_rankings.append({
@@ -387,6 +402,13 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
         "promotion_scope": "only_listed_symbol_direction_regime_cells",
         "negative_or_unvalidated_pairs_excluded": True,
         "all_other_strategies_retained_in_research": True,
+        "cost_policy": {
+            "unknown_costs_block_research_candidates": False,
+            "all_in_cost_qualified": False,
+            "performance_basis": "SPREAD_PROXY_ONLY",
+            "unknown_components_remain_unknown": True,
+            "production_or_live_authority": False,
+        },
         "research_only": True, "execution_enabled": False,
         "orders_submitted": False,
     }
