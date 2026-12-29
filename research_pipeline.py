@@ -562,13 +562,20 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
             specialist_switching_holdout.append(trade)
 
     partitions = (specialist_training, specialist_validation, specialist_switching_holdout)
-    group_counts = {}
+    # Count a group once per partition, not once per trade. A block naturally
+    # contains many trades; only a block represented in multiple partitions
+    # must be purged.
+    group_partition_counts = {}
     for partition_rows in partitions:
-        for trade in partition_rows:
-            group = trade.get("independence_group")
-            if group:
-                group_counts[group] = group_counts.get(group, 0) + 1
-    shared_groups = {group for group, count in group_counts.items() if count > 1}
+        partition_groups = {
+            trade.get("independence_group") for trade in partition_rows
+            if trade.get("independence_group")
+        }
+        for group in partition_groups:
+            group_partition_counts[group] = group_partition_counts.get(group, 0) + 1
+    shared_groups = {
+        group for group, count in group_partition_counts.items() if count > 1
+    }
     specialist_training = [r for r in specialist_training if r.get("independence_group") not in shared_groups]
     specialist_validation = [r for r in specialist_validation if r.get("independence_group") not in shared_groups]
     specialist_switching_holdout = [r for r in specialist_switching_holdout if r.get("independence_group") not in shared_groups]
