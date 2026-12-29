@@ -40,87 +40,66 @@ def build_strategy_interaction_report(trades, *, strategy_universe=None):
     pairs = sorted({str(r["symbol"]).upper() for r in rows})
     regimes = sorted({str(r["regime"]) for r in rows})
     profiles = sorted({str(r.get("exit_profile", "UNKNOWN")) for r in rows})
-    # Multiple same-strategy rows per event/profile are reduced only by keeping
-    # the first row per strategy/event; this guards duplicate opportunity rows.
-    indexed = {}
-    direction_index = {}
+    # Index once by exact market event, then compare strategy pairs within each
+    # pair/regime/exit cell. This avoids rescanning the full trade history for
+    # every strategy pair.
+    event_cells = {}
     for row in rows:
         if not isinstance(row.get("net_r"), (int, float)):
             continue
         symbol = str(row["symbol"]).upper()
-        base = (symbol, int(row.get("signal_timestamp", row["entry_timestamp"])),
-                str(row["regime"]), str(row.get("exit_profile", "UNKNOWN")))
-        key = (*base, str(row["strategy"]))
-        indexed.setdefault(key, row)
-        direction_index.setdefault((*base, str(row["strategy"])), str(row["direction"]))
+        event = (symbol, int(row.get("signal_timestamp", row["entry_timestamp"])))
+        cell = (symbol, str(row["regime"]), str(row.get("exit_profile", "UNKNOWN")))
+        strategies_at_event = event_cells.setdefault(cell, {}).setdefault(event, {})
+        strategies_at_event.setdefault(str(row["strategy"]), row)
 
     interactions = []
     conflicts = []
-    for symbol in pairs:
-        for regime in regimes:
-            for profile in profiles:
-                for left, right in combinations(strategies, 2):
-                    left_rows = {}
-                    right_rows = {}
-                    left_events = set()
-                    right_events = set()
-                    for key, row in indexed.items():
-                        if key[0] != symbol or key[2] != regime or key[3] != profile:
-                            continue
-                        event = key[:2]
-                        if key[4] == left:
-                            left_rows[event] = row
-                            left_events.add(event)
-                        elif key[4] == right:
-                            right_rows[event] = row
-                            right_events.add(event)
-                    common = sorted(left_events & right_events)
-                    matched_left = [left_rows[e] for e in common]
-                    matched_right = [right_rows[e] for e in common]
-                    left_values = [float(r["net_r"]) for r in matched_left]
-                    right_values = [float(r["net_r"]) for r in matched_right]
-                    both_win = sum(a > 0 and b > 0 for a, b in zip(left_values, right_values))
-                    both_lose = sum(a < 0 and b < 0 for a, b in zip(left_values, right_values))
-                    interactions.append({
+    for (symbol, regime, profile), events in sorted(event_cells.items()):
+        strategy_events = {name: {} for name in strategies}
+        for event, by_strategy in events.items():
+            for name, row in by_strategy.items():
+                strategy_events.setdefault(name, {})[event] = row
+        for left, right in combinations(strategies, 2):
+            left_rows = strategy_events.get(left, {})
+            right_rows = strategy_events.get(right, {})
+            left_events, right_events = set(left_rows), set(right_rows)
+            common = sorted(left_events & right_events)
+            matched_left = [left_rows[e] for e in common]
+            matched_right = [right_rows[e] for e in common]
+            left_values = [float(r["net_r"]) for r in matched_left]
+            right_values = [float(r["net_r"]) for r in matched_right]
+            both_win = sum(a > 0 and b > 0 for a, b in zip(left_values, right_values))
+            both_lose = sum(a < 0 and b < 0 for a, b in zip(left_values, right_values))
+            interactions.append({
+                "symbol": symbol, "regime": regime, "exit_profile": profile,
+                "strategy_a": left, "strategy_b": right,
+                "union_event_count": len(left_events | right_events),
+                "shared_event_count": len(common),
+                "jaccard_overlap": round(len(common) / len(left_events | right_events), 6)
+                    if left_events | right_events else None,
+                "a_only_events": len(left_events - right_events),
+                "b_only_events": len(right_events - left_events),
+                "matched_a_outcomes": _summary(matched_left),
+                "matched_b_outcomes": _summary(matched_right),
+                "matched_outcome_correlation": _corr(left_values, right_values),
+                "both_profitable_events": both_win,
+                "both_losing_events": both_lose,
+                "failure_correlation_status": "INSUFFICIENT_MATCHED_EVENTS"
+                    if len(common) < 3 else "DESCRIPTIVE_ONLY",
+                "interpretation": "OBSERVED_SAME_EVENT_OVERLAP_NOT_A_TESTED_COMBINED_STRATEGY",
+            })
+            for event in sorted(left_events & right_events):
+                a, b = left_rows[event], right_rows[event]
+                if a["direction"] != b["direction"]:
+                    conflicts.append({
                         "symbol": symbol, "regime": regime, "exit_profile": profile,
-                        "strategy_a": left, "strategy_b": right,
-                        "union_event_count": len(left_events | right_events),
-                        "shared_event_count": len(common),
-                        "jaccard_overlap": round(len(common) / len(left_events | right_events), 6)
-                            if left_events | right_events else None,
-                        "a_only_events": len(left_events - right_events),
-                        "b_only_events": len(right_events - left_events),
-                        "matched_a_outcomes": _summary(matched_left),
-                        "matched_b_outcomes": _summary(matched_right),
-                        "matched_outcome_correlation": _corr(left_values, right_values),
-                        "both_profitable_events": both_win,
-                        "both_losing_events": both_lose,
-                        "failure_correlation_status": "INSUFFICIENT_MATCHED_EVENTS"
-                            if len(common) < 3 else "DESCRIPTIVE_ONLY",
-                        "interpretation": "OBSERVED_SAME_EVENT_OVERLAP_NOT_A_TESTED_COMBINED_STRATEGY",
+                        "signal_timestamp": event[1], "strategy_a": left,
+                        "direction_a": a["direction"], "strategy_b": right,
+                        "direction_b": b["direction"],
+                        "outcome_a_net_r": a.get("net_r"), "outcome_b_net_r": b.get("net_r"),
+                        "status": "DIRECTIONAL_CONFLICT_REQUIRES_DECISION_POLICY_REPLAY",
                     })
-                    # Same timestamp/regime/profile, opposing directions.
-                    left_by_signal = {}
-                    right_by_signal = {}
-                    for row in rows:
-                        if (str(row["symbol"]).upper() == symbol and str(row["regime"]) == regime
-                                and str(row.get("exit_profile", "UNKNOWN")) == profile):
-                            signal = (symbol, int(row.get("signal_timestamp", row["entry_timestamp"])))
-                            if row["strategy"] == left:
-                                left_by_signal[signal] = row
-                            elif row["strategy"] == right:
-                                right_by_signal[signal] = row
-                    for signal in sorted(set(left_by_signal) & set(right_by_signal)):
-                        a, b = left_by_signal[signal], right_by_signal[signal]
-                        if a["direction"] != b["direction"]:
-                            conflicts.append({
-                                "symbol": symbol, "regime": regime, "exit_profile": profile,
-                                "signal_timestamp": signal[1], "strategy_a": left,
-                                "direction_a": a["direction"], "strategy_b": right,
-                                "direction_b": b["direction"],
-                                "outcome_a_net_r": a.get("net_r"), "outcome_b_net_r": b.get("net_r"),
-                                "status": "DIRECTIONAL_CONFLICT_REQUIRES_DECISION_POLICY_REPLAY",
-                            })
     return {
         "strategy_universe": list(strategies),
         "pair_count": len(pairs),
