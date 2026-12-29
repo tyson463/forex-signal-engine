@@ -253,7 +253,15 @@ def validate_specialist_assignments(
         status = ("UNVERIFIED" if not enough else
                   "VALIDATED_FOR_THIS_CELL" if lower is not None and lower > 0 else
                   "FAILED_VALIDATION_FOR_THIS_CELL")
-        ordered = sorted(rows, key=lambda row: int(row["entry_timestamp"]))
+        risk_rows = [
+            row for row in rows
+            if isinstance(row.get("entry_timestamp"), (int, float))
+            and not isinstance(row.get("entry_timestamp"), bool)
+            and isinstance(row.get(value_key), (int, float))
+            and not isinstance(row.get(value_key), bool)
+        ]
+        risk_complete = bool(rows) and len(risk_rows) == len(rows)
+        ordered = sorted(risk_rows, key=lambda row: int(row["entry_timestamp"]))
         returns = [float(row[value_key]) for row in ordered]
         gross_profit = sum(value for value in returns if value > 0)
         gross_loss = -sum(value for value in returns if value < 0)
@@ -262,10 +270,6 @@ def validate_specialist_assignments(
             equity += value
             peak = max(peak, equity)
             drawdown = max(drawdown, peak - equity)
-        risk_complete = bool(returns) and all(
-            isinstance(row.get("entry_timestamp"), (int, float))
-            and isinstance(row.get(value_key), (int, float)) for row in ordered
-        )
         results.append({
             "strategy": strategy, "strategy_version": strategy_version,
             **dict(zip(fields, cell)),
