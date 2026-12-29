@@ -43,15 +43,24 @@ def _partition(rows):
 
 
 def _portfolio_metrics(events, *, max_concurrent_positions, risk_budget_r):
-    """One position per accepted event; each receives a fixed equal risk slice."""
+    """One position per accepted event; realize P&L only at chronological exit."""
     ordered = sorted(events, key=lambda r: (r["entry_timestamp"], r["exit_timestamp"], r["event_id"]))
     active = []
-    equity = peak = drawdown = 0.0
-    accepted, blocked_overlap, blocked_opposite = [], 0, 0
     slot_risk = risk_budget_r / max_concurrent_positions
+    accepted, blocked_overlap, blocked_opposite = [], 0, 0
+    same_entry_directions = defaultdict(set)
+    for row in ordered:
+        same_entry_directions[int(row["entry_timestamp"])].add(row["direction"])
+    ambiguous_entry_times = {
+        timestamp for timestamp, directions in same_entry_directions.items()
+        if len(directions) > 1
+    }
     for row in ordered:
         entry, exit_ = int(row["entry_timestamp"]), int(row["exit_timestamp"])
         active = [p for p in active if p["exit_timestamp"] > entry]
+        if entry in ambiguous_entry_times:
+            blocked_opposite += 1
+            continue
         if any(p["direction"] != row["direction"] for p in active):
             blocked_opposite += 1
             continue
@@ -61,10 +70,15 @@ def _portfolio_metrics(events, *, max_concurrent_positions, risk_budget_r):
         weighted = float(row["net_r"]) * slot_risk
         accepted.append({**row, "allocated_risk_r": slot_risk, "portfolio_net_r": weighted})
         active.append({"exit_timestamp": exit_, "direction": row["direction"]})
-        equity += weighted
+    # Realized equity and drawdown follow exits, not entries. This prevents
+    # future trade outcomes from appearing in equity before the position closes.
+    realized = sorted(accepted, key=lambda r: (r["exit_timestamp"], r["event_id"]))
+    values = [r["portfolio_net_r"] for r in realized]
+    equity = peak = drawdown = 0.0
+    for value in values:
+        equity += value
         peak = max(peak, equity)
         drawdown = max(drawdown, peak - equity)
-    values = [r["portfolio_net_r"] for r in accepted]
     gains = sum(v for v in values if v > 0)
     losses = -sum(v for v in values if v < 0)
     days = {int(r["entry_timestamp"]) // 86400 for r in accepted}
