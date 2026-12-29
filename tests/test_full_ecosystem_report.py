@@ -22,7 +22,7 @@ def test_pair_reports_are_isolated_and_include_zero_sample_cells():
     eur = next(x for x in pairs["EURUSD"]["strategy_cells"]
                if x["strategy"] == "atr_extension_snapback" and x["direction"] == "BUY" and x["regime"] == "TREND")
     gbp = next(x for x in pairs["GBPJPY"]["strategy_cells"]
-               if x["strategy"] == "atr_extension_snapback" and x["direction"] == "BUY")
+               if x["strategy"] == "atr_extension_snapback" and x["direction"] == "BUY" and x["regime"] == "TREND")
     assert eur["net_spread_proxy_pips"] == 2.0
     assert gbp["net_spread_proxy_pips"] == -3.0
     assert eur["sample_count"] == gbp["sample_count"] == 1
