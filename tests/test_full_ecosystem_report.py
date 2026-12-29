@@ -20,7 +20,7 @@ def test_pair_reports_are_isolated_and_include_zero_sample_cells():
     )
     pairs = {item["symbol"]: item for item in report["pairs"]}
     eur = next(x for x in pairs["EURUSD"]["strategy_cells"]
-               if x["strategy"] == "atr_extension_snapback" and x["direction"] == "BUY")
+               if x["strategy"] == "atr_extension_snapback" and x["direction"] == "BUY" and x["regime"] == "TREND")
     gbp = next(x for x in pairs["GBPJPY"]["strategy_cells"]
                if x["strategy"] == "atr_extension_snapback" and x["direction"] == "BUY")
     assert eur["net_spread_proxy_pips"] == 2.0
@@ -40,7 +40,7 @@ def test_satan_has_dedicated_pair_cells_and_unknown_costs_stay_unknown():
     assert satan["status"] == "RESULTS_PRESENT"
     cell = next(x for x in satan["per_pair_cells"]
                 if x["symbol"] == "EURUSD" and x["strategy"] == "satan_displacement_retest"
-                and x["direction"] == "SELL")
+                and x["direction"] == "SELL" and x["regime"] == "TREND")
     assert cell["sample_count"] == 1
     assert cell["cost_coverage"]["commission"] == "UNKNOWN"
     assert cell["parent_comparison_status"] == "NOT_DECLARED_IN_CANDIDATE_SCHEMA"
