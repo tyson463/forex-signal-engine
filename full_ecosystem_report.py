@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import defaultdict
 from strategy_interaction_research import build_strategy_interaction_report
 from market_intelligence_research import build_market_intelligence_report
+from cooperation_policy_research import build_cooperation_policy_report
 from datetime import datetime, timezone
 from math import isfinite
 
@@ -218,6 +219,7 @@ def build_full_ecosystem_report(trades, *, rejected_candidates=None,
         "pair_count": len(pairs),
         "pairs": pair_reports,
         "strategy_cooperation_and_relationships": build_strategy_interaction_report(rows, strategy_universe=universe),
+        "cooperation_policy_proxies": build_cooperation_policy_report(rows, strategy_universe=universe),
         "market_intelligence": build_market_intelligence_report(rows),
         "satan": {
             "status": "RESULTS_PRESENT" if any(r["strategy"] in SATAN_STRATEGIES for r in rows) else "NO_SATAN_OUTCOMES",
