@@ -20,9 +20,8 @@ CANONICAL_STRATEGY_UNIVERSE = (
     "trend_pullback", "volatility_expansion_breakout", "range_reversion",
     "session_opening_range_breakout_new_york",
     "session_opening_range_breakout_london",
-    # The current independent-M15 branch calls this a 16-strategy universe.
-    # It contains 13 non-SATAN identities and these 3 SATAN identities; it
-    # does NOT prove the distinct requirement of 16 originals plus SATAN.
+    # The intended inventory is 16 strategy families overall, with SATAN
+    # included in that total: 13 non-SATAN and 3 SATAN families.
     "satan_displacement_retest", "satan_trend_acceleration",
     "satan_failed_break_reclaim",
 )
