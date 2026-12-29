@@ -243,3 +243,32 @@ def test_feature_distribution_shift_flags_unseen_categories_and_large_mean_shift
     assert result["status"] == "SHIFT_FLAGGED"
     assert result["categorical_unseen_rate"]["candidate_strategy"] == 1.0
     assert result["maximum_numeric_mean_shift"] >= 1.0
+
+
+
+def test_platt_calibrator_fits_on_independent_calibration_groups_only():
+    from research_model import _fit_platt_calibrator, _apply_platt_calibrator
+
+    rows = [sample(i, target=1 if i % 2 == 0 else 0) for i in range(24)]
+    raw = [0.8 if row["target"] == 1 else 0.2 for row in rows]
+    calibrator = _fit_platt_calibrator(rows, raw)
+    assert calibrator["status"] == "PLATT_CALIBRATOR_FIT"
+    calibrated = _apply_platt_calibrator(calibrator, [0.8, 0.2])
+    assert calibrated[0] > 0.8
+    assert calibrated[1] < 0.2
+    assert calibrator["calibration_groups"] == 24
+
+
+def test_walk_forward_calibration_uses_a_separate_inner_time_window():
+    rows = [sample(i) for i in range(360)]
+    result = evaluate_supervised_walk_forward(
+        rows, folds=3, min_train_groups=30, min_validation_groups=10,
+        min_class_groups=8, embargo_seconds=30,
+    )
+    scored = [fold for fold in result["folds"] if fold["status"] == "SCORED"]
+    assert scored
+    first = scored[0]
+    assert first["calibration_model"]["status"] == "PLATT_CALIBRATOR_FIT"
+    assert first["calibration_model"]["calibration_start"] < first["validation_start"]
+    assert first["calibrated_model"] is not None
+    assert first["calibrated_model"]["calibration"]["interpretation"] == "HELD_OUT_DIAGNOSTIC_NOT_A_CALIBRATED_EXECUTION_CONFIDENCE"
