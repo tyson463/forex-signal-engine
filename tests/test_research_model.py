@@ -272,3 +272,43 @@ def test_walk_forward_calibration_uses_a_separate_inner_time_window():
     assert first["calibration_model"]["calibration_start"] < first["validation_start"]
     assert first["calibrated_model"] is not None
     assert first["calibrated_model"]["calibration"]["interpretation"] == "HELD_OUT_DIAGNOSTIC_NOT_A_CALIBRATED_EXECUTION_CONFIDENCE"
+
+
+
+def test_robust_multivariate_shift_detects_joint_correlation_change():
+    from multivariate_shift import FEATURES, robust_multivariate_shift
+
+    training = []
+    validation = []
+    for i in range(80):
+        row = sample(i)
+        value = float((i % 17) - 8)
+        for name in FEATURES:
+            row["features"][name] = value
+        training.append(row)
+        future = sample(i + 200)
+        for name in FEATURES:
+            future["features"][name] = value
+        # Same marginal values, but reverse one feature's relationship to the
+        # remaining features: a univariate mean screen cannot see this change.
+        future["features"][FEATURES[-1]] = -value
+        validation.append(future)
+
+    report = robust_multivariate_shift(training, validation)
+    assert report["joint_shift_flagged"] is True
+    assert report["robust_covariance_shape_distance"] >= report["shape_threshold"]
+    assert report["research_only"] is True
+    assert report["orders_submitted"] is False
+
+
+def test_robust_multivariate_shift_uses_training_scale_and_handles_insufficient_data():
+    from multivariate_shift import robust_multivariate_shift
+
+    assert robust_multivariate_shift([], [sample(1)])["status"] == "INSUFFICIENT_DATA"
+    training = [sample(i) for i in range(80)]
+    validation = [sample(i + 300) for i in range(30)]
+    report = robust_multivariate_shift(training, validation)
+    assert report["feature_count"] == len(NUMERIC)
+    assert report["training_rows"] == 80
+    assert report["validation_rows"] == 30
+    assert "Heuristic drift screen" in report["warning"]
