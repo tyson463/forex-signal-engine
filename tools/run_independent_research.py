@@ -85,11 +85,14 @@ def _persist_samples(conn, job_id: str, rows: list[dict]) -> int:
 
 def _heartbeat_connection(database_url: str):
     """Bound heartbeat connection latency so telemetry cannot stall research."""
+    # Neon transaction poolers reject statement_timeout/lock_timeout when
+    # sent through libpq startup options. Keep connection establishment bounded,
+    # but do not send session GUCs in the startup packet; heartbeat UPDATEs are
+    # short and independently retried.
     return psycopg.connect(
         database_url,
         connect_timeout=8,
         autocommit=True,
-        options="-c statement_timeout=5000 -c lock_timeout=3000",
     )
 
 
