@@ -221,19 +221,25 @@ def evaluate_strategy_switch(*, context, candidates, current_assignment=None,
         raise ValueError("context is required")
     cell = _identity(context, CELL_FIELDS)
     now_seconds = _utc_seconds(now, "now")
-    if context.get("data_quality_ok") is not True or context.get("quotes_fresh") is not True:
+    historical_replay = context.get("historical_replay") is True
+    if historical_replay:
+        if context.get("historical_data_quality_ok") is not True:
+            return _decision("NO_QUALIFIED_STRATEGY", None, current_assignment,
+                             "HISTORICAL_DATA_QUALITY_FAILED", [], [], cfg)
+    elif context.get("data_quality_ok") is not True or context.get("quotes_fresh") is not True:
         return _decision("NO_QUALIFIED_STRATEGY", None, current_assignment,
                          "CONTEXT_DATA_QUALITY_OR_FRESHNESS_FAILED", [], [], cfg)
-    confidence = _finite(context.get("regime_confidence"), "regime_confidence")
-    minimum_confidence = _finite(context.get("minimum_regime_confidence"), "minimum_regime_confidence")
     if cell[1] not in {"BUY", "SELL"}:
         raise ValueError("context direction must be BUY or SELL")
     if cell[2] == "UNCERTAIN":
         return _decision("NO_QUALIFIED_STRATEGY", None, current_assignment,
                          "REGIME_CLASSIFICATION_UNCERTAIN", [], [], cfg)
-    if not 0 <= minimum_confidence <= 1 or not 0 <= confidence <= 1 or confidence < minimum_confidence:
-        return _decision("NO_QUALIFIED_STRATEGY", None, current_assignment,
-                         "REGIME_CLASSIFICATION_UNCERTAIN", [], [], cfg)
+    if not historical_replay:
+        confidence = _finite(context.get("regime_confidence"), "regime_confidence")
+        minimum_confidence = _finite(context.get("minimum_regime_confidence"), "minimum_regime_confidence")
+        if not 0 <= minimum_confidence <= 1 or not 0 <= confidence <= 1 or confidence < minimum_confidence:
+            return _decision("NO_QUALIFIED_STRATEGY", None, current_assignment,
+                             "REGIME_CLASSIFICATION_UNCERTAIN", [], [], cfg)
     if not isinstance(candidates, (list, tuple)):
         raise ValueError("candidates must be a list or tuple")
 
