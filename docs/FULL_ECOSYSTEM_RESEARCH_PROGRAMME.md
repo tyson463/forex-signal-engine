@@ -165,3 +165,8 @@ this programme.
 - No original strategy is deleted.
 - At most two candidates may ever be considered for later promotion, and only
   after separate cost-complete, independent pair/direction/regime evidence.
+
+
+### Robust multivariate market-state shift screen
+
+The existing marginal shift screen is retained and now runs alongside a robust multivariate diagnostic. The joint screen scales features using training-only medians/MADs, clips extreme standardized values, uses a ridge-regularized covariance-aware distance for joint location movement, and compares covariance shape between training and validation. Thresholds are conservative engineering heuristics, not calibrated p-values. Validation rows are scored only; they do not fit the reference scaling or covariance. A flag is a review warning, not a regime label, strategy-failure verdict, or execution veto.
