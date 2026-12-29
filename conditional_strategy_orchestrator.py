@@ -331,6 +331,7 @@ def replay_conditional_strategy_switching(events, *, config):
     assignments, states, first_assignments = {}, {}, {}
     switching_outcomes, no_switch_outcomes = [], []
     fixed_outcomes = {}
+    fixed_outcomes_by_cell = {}
     switch_count = initial_count = no_qualified_count = 0
     false_switch_count = 0
     switch_event_deltas = []
@@ -368,9 +369,13 @@ def replay_conditional_strategy_switching(events, *, config):
                 raise ValueError("duplicate strategy outcome for one opportunity")
             outcome_map[key] = _finite(outcome.get("net_r"), "outcome net_r")
             fixed_outcomes.setdefault(key, []).append((timestamp, opportunity_id, outcome_map[key]))
+            fixed_outcomes_by_cell.setdefault((cell, key), []).append(
+                (timestamp, opportunity_id, outcome_map[key])
+            )
 
         incumbent_before = assignments.get(route_key)
         state = states.get(route_key, {})
+        switch_delta = None
         decision = evaluate_strategy_switch(
             context=context, candidates=candidates,
             current_assignment=incumbent_before, switch_state=state,
@@ -398,6 +403,7 @@ def replay_conditional_strategy_switching(events, *, config):
                 new_key = _candidate_identity(selected)
                 if old_key in outcome_map and new_key in outcome_map:
                     delta = outcome_map[new_key] - outcome_map[old_key]
+                    switch_delta = delta
                     switch_event_deltas.append(delta)
                     if delta < 0:
                         false_switch_count += 1
@@ -440,12 +446,72 @@ def replay_conditional_strategy_switching(events, *, config):
         event_audit.append({
             "opportunity_id": opportunity_id,
             "timestamp": timestamp,
+            "context": {field: context.get(field) for field in CELL_FIELDS},
             "decision_status": decision["status"],
             "decision_reason": decision["reason"],
             "incumbent": _candidate_identity(incumbent_before) if incumbent_before else None,
             "selected": selected_key,
             "switching_outcome_net_r": switch_value,
             "no_switch_baseline_net_r": baseline_value,
+            "switch_event_delta_r": switch_delta,
+        })
+
+    # Per-pair and exact pair/direction/regime replay summaries are first-class
+    # outputs; pooled replay metrics must never hide a losing pair.
+    grouped_audit = {}
+    for event in event_audit:
+        context = event["context"]
+        key = (context["symbol"], context["direction"], context["regime"])
+        grouped_audit.setdefault(key, []).append(event)
+    cell_breakdown = []
+    for key, observations in sorted(grouped_audit.items()):
+        switching = [(e["timestamp"], e["opportunity_id"], e["switching_outcome_net_r"])
+                     for e in observations if e["switching_outcome_net_r"] is not None]
+        no_switch = [(e["timestamp"], e["opportunity_id"], e["no_switch_baseline_net_r"])
+                     for e in observations if e["no_switch_baseline_net_r"] is not None]
+        paired = [e["switching_outcome_net_r"] - e["no_switch_baseline_net_r"]
+                  for e in observations
+                  if e["switching_outcome_net_r"] is not None
+                  and e["no_switch_baseline_net_r"] is not None]
+        deltas = [e["switch_event_delta_r"] for e in observations
+                  if e["switch_event_delta_r"] is not None]
+        fixed = []
+        cell_tuple = tuple(key)
+        for (candidate_cell, identity), values in sorted(fixed_outcomes_by_cell.items()):
+            if candidate_cell == cell_tuple:
+                fixed.append({
+                    "strategy": identity[0], "strategy_version": identity[1],
+                    **_replay_metrics(values),
+                })
+        cell_breakdown.append({
+            "symbol": key[0], "direction": key[1], "regime": key[2],
+            "event_count": len(observations),
+            "switch_count": sum(e["decision_status"] == "PROPOSE_SWITCH" for e in observations),
+            "false_switch_count": sum((e["switch_event_delta_r"] is not None
+                                       and e["switch_event_delta_r"] < 0) for e in observations),
+            "switching_policy": _replay_metrics(switching),
+            "no_switch_baseline": _replay_metrics(no_switch),
+            "paired_opportunity_comparison": {
+                "count": len(paired),
+                "mean_switch_minus_no_switch_r": round(sum(paired) / len(paired), 6) if paired else None,
+                "switching_better_count": sum(v > 0 for v in paired),
+                "switching_worse_count": sum(v < 0 for v in paired),
+                "equal_count": sum(v == 0 for v in paired),
+            },
+            "switch_event_mean_delta_r": round(sum(deltas) / len(deltas), 6) if deltas else None,
+            "fixed_strategy_baselines": fixed,
+        })
+    pair_breakdown = []
+    for symbol in sorted({row["symbol"] for row in cell_breakdown}):
+        members = [row for row in cell_breakdown if row["symbol"] == symbol]
+        pair_breakdown.append({
+            "symbol": symbol,
+            "cell_count": len(members),
+            "cells": members,
+            "switch_count": sum(row["switch_count"] for row in members),
+            "false_switch_count": sum(row["false_switch_count"] for row in members),
+            "paired_opportunity_count": sum(row["paired_opportunity_comparison"]["count"] for row in members),
+            "interpretation": "CELL_RESULTS_ARE_AUTHORITATIVE; PAIR_SUMMARY_IS_SECONDARY",
         })
 
     fixed_baselines = []
@@ -473,6 +539,8 @@ def replay_conditional_strategy_switching(events, *, config):
             "equal_count": sum(value == 0 for value in paired_deltas),
         },
         "fixed_strategy_baselines": fixed_baselines,
+        "pair_breakdown": pair_breakdown,
+        "cell_breakdown": cell_breakdown,
         "event_audit": event_audit,
         "selection_policy": "walk_forward_validated_exact_cell_candidates_only",
         "outcome_unit": "net_R_after_supplied_execution_costs",
