@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import datetime, timezone
 
 from candidate_generator import generate_research_candidates
@@ -17,6 +18,17 @@ from specialist_strategy_discovery import (discover_specialists, validate_specia
 from research_promotion_gate import (DEFAULT_STRATEGIES, promotion_gate, rank_strategy_cells, rolling_purged_oos)
 from full_ecosystem_report import build_full_ecosystem_report
 from conditional_strategy_orchestrator import replay_conditional_strategy_switching, normalize_validated_specialist
+
+
+def _canonical_research_value(value):
+    """Normalize non-finite report metrics before deterministic hashing."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return "INF" if value > 0 else "-INF" if value < 0 else "NAN"
+    if isinstance(value, dict):
+        return {str(key): _canonical_research_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_research_value(item) for item in value]
+    return value
 
 
 def _utc_session(timestamp):
@@ -68,7 +80,10 @@ def _build_independent_switching_replay(
         ),
     }
     validation_data_hash = hashlib.sha256(
-        json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        json.dumps(
+            _canonical_research_value(canonical),
+            sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
     ).hexdigest()
 
     cell_fields = ("symbol", "direction", "regime")
