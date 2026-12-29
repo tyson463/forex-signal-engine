@@ -54,3 +54,19 @@ def test_same_event_opposite_direction_abstains_instead_of_netting_votes():
     policy = next(p for p in report["policies"] if p["policy"] == "OR")
     assert policy["signal_conflicts_abstained"] == 1
     assert policy["event_count"] == 0
+
+
+
+def test_exit_profiles_are_separate_strata_not_duplicate_votes():
+    rows = []
+    for i in range(6):
+        t = 80_000 + i * 3_600
+        for profile in ("fixed_1r", "fixed_1_5r", "fixed_2r"):
+            rows.extend((
+                _trade("alpha", t, 1.0, exit_profile=profile),
+                _trade("beta", t, 0.5, exit_profile=profile),
+            ))
+    report = build_portfolio_cooperation_report(rows, strategy_universe=("alpha", "beta"))
+    and_policies = [p for p in report["policies"] if p["policy"] == "AND"]
+    assert {p["exit_profile"] for p in and_policies} == {"fixed_1r", "fixed_1_5r", "fixed_2r"}
+    assert all(p["event_count"] == 6 for p in and_policies)
