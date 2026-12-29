@@ -118,50 +118,83 @@ def _record_loading_heartbeat(
 
 
 def _start_tournament_heartbeat_worker(database_url: str, job_id: str):
-    """Return nonblocking checkpoint and stop callbacks backed by a daemon worker.
+    """Return nonblocking progress and stop callbacks with periodic DB heartbeats.
 
-    Candidate simulation must never wait for a new PostgreSQL/SSL connection.
-    A size-one queue coalesces stages when telemetry is slower than research.
+    Progress callbacks only update an in-memory size-one queue. The worker
+    refreshes the durable heartbeat every three seconds even if the loader or
+    tournament is between checkpoints. Failed connections are retried with
+    bounded backoff instead of silently dropping all later progress.
     """
     pending = queue.Queue(maxsize=1)
     stopping = threading.Event()
+    latest_stage = ["independent_data_loading starting"]
+    last_success = [0.0]
+    last_warning = [0.0]
 
     def publish(stage: str) -> None:
+        value = str(stage)[:80]
+        latest_stage[0] = value
         try:
-            pending.put_nowait(stage[:80])
+            pending.put_nowait(value)
         except queue.Full:
             try:
                 pending.get_nowait()
             except queue.Empty:
                 pass
             try:
-                pending.put_nowait(stage[:80])
+                pending.put_nowait(value)
             except queue.Full:
                 pass
 
     def deliver() -> None:
         connection = None
-        while not stopping.is_set() or not pending.empty():
+        retry_delay = 1.0
+        while not stopping.is_set():
             try:
-                stage = pending.get(timeout=0.25)
+                stage = pending.get(timeout=1.0)
             except queue.Empty:
+                stage = latest_stage[0]
+
+            now = time.monotonic()
+            # Heartbeat periodically, even when no new progress callback arrives.
+            if stage == latest_stage[0] and now - last_success[0] < 3.0:
                 continue
+
             try:
                 if connection is None or connection.closed:
                     connection = _heartbeat_connection(database_url)
-                connection.execute("""
+                cursor = connection.execute("""
                     UPDATE research_tournament_jobs
                     SET heartbeat_at=NOW(),updated_at=NOW(),progress_stage=%s,
                         error_code=NULL
                     WHERE job_id=%s AND status='running'
                 """, (stage, job_id))
-            except psycopg.Error:
+                if cursor.rowcount == 0:
+                    print(
+                        f"WARNING: research heartbeat found no running job: {job_id}",
+                        file=sys.stderr, flush=True,
+                    )
+                    break
+                last_success[0] = time.monotonic()
+                retry_delay = 1.0
+            except psycopg.Error as exc:
                 if connection is not None:
                     try:
                         connection.close()
                     except psycopg.Error:
                         pass
                 connection = None
+                now = time.monotonic()
+                if now - last_warning[0] >= 15.0:
+                    print(
+                        f"WARNING: research heartbeat delivery failed; retrying: "
+                        f"{type(exc).__name__}: {exc}",
+                        file=sys.stderr, flush=True,
+                    )
+                    last_warning[0] = now
+                stopping.wait(retry_delay)
+                retry_delay = min(15.0, retry_delay * 2.0)
+
         if connection is not None:
             try:
                 connection.close()
@@ -175,10 +208,14 @@ def _start_tournament_heartbeat_worker(database_url: str, job_id: str):
 
     def stop() -> None:
         stopping.set()
-        worker.join(timeout=0.1)
+        worker.join(timeout=10.0)
+        if worker.is_alive():
+            print(
+                f"WARNING: research heartbeat worker did not stop cleanly: {job_id}",
+                file=sys.stderr, flush=True,
+            )
 
     return publish, stop
-
 
 def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> dict:
     job_id = uuid4().hex
