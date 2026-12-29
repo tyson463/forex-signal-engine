@@ -189,112 +189,112 @@ def build_portfolio_cooperation_report(trades, *, strategy_universe=None,
             pair_rows = [r for r in symbol_rows if r["strategy"] in (left, right)]
             if not pair_rows:
                 continue
-            for exit_profile in sorted({str(r["exit_profile"]) for r in profile_rows}):
+            for exit_profile in sorted({str(r["exit_profile"]) for r in pair_rows}):
                 profile_rows = [r for r in pair_rows if str(r["exit_profile"]) == exit_profile]
                 for mode in ("AND", "OR"):
-                events, signal_conflicts = _make_events(pair_rows, left, right, mode)
-                if not events and not signal_conflicts:
-                    continue
-                split = _partition(pair_rows)
-                partition_events = {}
-                partitions = {}
-                for name in ("training", "validation", "holdout"):
-                    bounds = split["ranges"][name]
-                    if bounds is None:
-                        partition_events[name] = []
-                    else:
-                        start_time, end_time = bounds
-                        partition_events[name] = [
-                            event for event in events
-                            if start_time <= int(event["signal_timestamp"]) <= end_time
-                            and str(event.get("independence_group") or "UNCLUSTERED")
-                            not in split["purged_group_ids"]
-                        ]
-                    partitions[name] = _portfolio_metrics(
-                        partition_events[name], max_concurrent_positions=max_concurrent_positions,
-                        risk_budget_r=budget,
-                    )
-                # Constituents use identical risk and position constraints.
-                constituent = {}
-                constituent_by_partition = {}
-                for strategy in (left, right):
-                    own = [r for r in pair_rows if r["strategy"] == strategy]
-                    own_events = [{
-                        "event_id": f'{r["signal_timestamp"]}:{r["exit_profile"]}:{strategy}',
-                        "entry_timestamp": int(r["entry_timestamp"]),
-                        "exit_timestamp": int(r["exit_timestamp"]),
-                        "signal_timestamp": int(r["signal_timestamp"]),
-                        "independence_group": r.get("independence_group"),
-                        "direction": r["direction"], "net_r": float(r["net_r"]),
-                    } for r in own]
-                    constituent[strategy] = _portfolio_metrics(
-                        own_events, max_concurrent_positions=max_concurrent_positions,
-                        risk_budget_r=budget,
-                    )
-                    constituent_by_partition[strategy] = {}
-                    for partition_name in ("training", "validation", "holdout"):
-                        own_partition = [{
-                            "event_id": "{}:{}:{}".format(r["signal_timestamp"], r["exit_profile"], strategy),
+                    events, signal_conflicts = _make_events(profile_rows, left, right, mode)
+                    if not events and not signal_conflicts:
+                        continue
+                    # Partition on the full union of both strategies' signals,
+                    # not only the AND intersection; this keeps baselines aligned.
+                    split = _partition(profile_rows)
+                    partition_events = {}
+                    partitions = {}
+                    for name in ("training", "validation", "holdout"):
+                        bounds = split["ranges"][name]
+                        if bounds is None:
+                            partition_events[name] = []
+                        else:
+                            start_time, end_time = bounds
+                            partition_events[name] = [
+                                event for event in events
+                                if start_time <= int(event["signal_timestamp"]) <= end_time
+                                and str(event.get("independence_group") or "UNCLUSTERED")
+                                not in split["purged_group_ids"]
+                            ]
+                        partitions[name] = _portfolio_metrics(
+                            partition_events[name], max_concurrent_positions=max_concurrent_positions,
+                            risk_budget_r=budget,
+                        )
+                    constituent = {}
+                    constituent_by_partition = {}
+                    for strategy in (left, right):
+                        own = [r for r in profile_rows if r["strategy"] == strategy]
+                        own_events = [{
+                            "event_id": "{}:{}:{}".format(r["signal_timestamp"], exit_profile, strategy),
                             "entry_timestamp": int(r["entry_timestamp"]),
                             "exit_timestamp": int(r["exit_timestamp"]),
                             "direction": r["direction"], "net_r": float(r["net_r"]),
-                        } for r in split[partition_name] if r["strategy"] == strategy]
-                        constituent_by_partition[strategy][partition_name] = _portfolio_metrics(
-                            own_partition, max_concurrent_positions=max_concurrent_positions,
+                        } for r in own]
+                        constituent[strategy] = _portfolio_metrics(
+                            own_events, max_concurrent_positions=max_concurrent_positions,
                             risk_budget_r=budget,
                         )
-                no_combination = _portfolio_metrics(
-                    [], max_concurrent_positions=max_concurrent_positions, risk_budget_r=budget
-                )
-                cell_breakdown = []
-                for direction in ("BUY", "SELL"):
-                    for regime in sorted({str(e["regime"]) for e in events}):
-                        cell_events = [e for e in events
-                                       if e["direction"] == direction and e["regime"] == regime]
-                        if cell_events:
-                            cell_breakdown.append({
-                                "direction": direction, "regime": regime,
-                                "metrics": _portfolio_metrics(
-                                    cell_events, max_concurrent_positions=max_concurrent_positions,
-                                    risk_budget_r=budget,
-                                ),
-                                "aggregation_note": "CELL_LOCAL_DIAGNOSTIC_NOT_ADDITIVE_TO_SYMBOL_PORTFOLIO",
-                            })
-                no_combination_by_partition = {
-                    name: _portfolio_metrics(
-                        [], max_concurrent_positions=max_concurrent_positions,
-                        risk_budget_r=budget,
-                    ) for name in ("training", "validation", "holdout")
-                }
-                reports.append({
-                    "symbol": symbol, "strategy_a": left, "strategy_b": right, "exit_profile": exit_profile,
-                    "policy": mode, "event_count": len(events),
-                    "signal_conflicts_abstained": signal_conflicts,
-                    "chronological_partitions": {
-                        "method": "60_20_20_signal_time_with_cross_partition_group_purge",
-                        "purged_shared_independence_groups": split["purged_groups"],
-                        "status": split["status"],
-                        "training": partitions["training"],
-                        "validation": partitions["validation"],
-                        "untouched_later_holdout": partitions["holdout"],
-                    },
-                    "full_period_diagnostic": _portfolio_metrics(
-                        events, max_concurrent_positions=max_concurrent_positions,
-                        risk_budget_r=budget,
-                    ),
-                    "standalone_full_period": constituent,
-                    "standalone_by_partition": constituent_by_partition,
-                    "no_combination_baseline": no_combination,
-                    "no_combination_by_partition": no_combination_by_partition,
-                    "pair_direction_regime_breakdown": cell_breakdown,
-                    "holdout_comparison_status": (
-                        "SCORABLE_HOLDOUT" if partitions["holdout"]["accepted_positions"] else "INSUFFICIENT_HOLDOUT_POSITIONS"
-                    ),
-                    "primary_identity": "PAIR_STRATEGY_PAIR_WITH_DIRECTION_REGIME_CELL_BREAKDOWN",
-                    "cost_status": "SPREAD_PROXY_ONLY_COMMISSION_SLIPPAGE_FINANCING_CONVERSION_UNKNOWN",
-                    "research_only": True, "execution_enabled": False,
-                    "orders_submitted": False, "promotion_authorized": False,
-                })
+                        constituent_by_partition[strategy] = {}
+                        for partition_name in ("training", "validation", "holdout"):
+                            own_partition = [{
+                                "event_id": "{}:{}:{}".format(r["signal_timestamp"], exit_profile, strategy),
+                                "entry_timestamp": int(r["entry_timestamp"]),
+                                "exit_timestamp": int(r["exit_timestamp"]),
+                                "direction": r["direction"], "net_r": float(r["net_r"]),
+                            } for r in split[partition_name] if r["strategy"] == strategy]
+                            constituent_by_partition[strategy][partition_name] = _portfolio_metrics(
+                                own_partition, max_concurrent_positions=max_concurrent_positions,
+                                risk_budget_r=budget,
+                            )
+                    no_combination = _portfolio_metrics(
+                        [], max_concurrent_positions=max_concurrent_positions, risk_budget_r=budget
+                    )
+                    cell_breakdown = []
+                    for direction in ("BUY", "SELL"):
+                        for regime in sorted({str(e["regime"]) for e in events}):
+                            cell_events = [e for e in events
+                                           if e["direction"] == direction and e["regime"] == regime]
+                            if cell_events:
+                                cell_breakdown.append({
+                                    "direction": direction, "regime": regime,
+                                    "metrics": _portfolio_metrics(
+                                        cell_events, max_concurrent_positions=max_concurrent_positions,
+                                        risk_budget_r=budget,
+                                    ),
+                                    "aggregation_note": "CELL_LOCAL_DIAGNOSTIC_NOT_ADDITIVE_TO_SYMBOL_PORTFOLIO",
+                                })
+                    no_combination_by_partition = {
+                        name: _portfolio_metrics(
+                            [], max_concurrent_positions=max_concurrent_positions,
+                            risk_budget_r=budget,
+                        ) for name in ("training", "validation", "holdout")
+                    }
+                    reports.append({
+                        "symbol": symbol, "strategy_a": left, "strategy_b": right,
+                        "exit_profile": exit_profile, "policy": mode, "event_count": len(events),
+                        "signal_conflicts_abstained": signal_conflicts,
+                        "chronological_partitions": {
+                            "method": "60_20_20_signal_time_with_cross_partition_group_purge",
+                            "purged_shared_independence_groups": split["purged_groups"],
+                            "status": split["status"],
+                            "training": partitions["training"],
+                            "validation": partitions["validation"],
+                            "untouched_later_holdout": partitions["holdout"],
+                        },
+                        "full_period_diagnostic": _portfolio_metrics(
+                            events, max_concurrent_positions=max_concurrent_positions,
+                            risk_budget_r=budget,
+                        ),
+                        "standalone_full_period": constituent,
+                        "standalone_by_partition": constituent_by_partition,
+                        "no_combination_baseline": no_combination,
+                        "no_combination_by_partition": no_combination_by_partition,
+                        "pair_direction_regime_breakdown": cell_breakdown,
+                        "holdout_comparison_status": (
+                            "SCORABLE_HOLDOUT" if partitions["holdout"]["accepted_positions"]
+                            else "INSUFFICIENT_HOLDOUT_POSITIONS"
+                        ),
+                        "primary_identity": "PAIR_STRATEGY_PAIR_WITH_DIRECTION_REGIME_CELL_BREAKDOWN",
+                        "cost_status": "SPREAD_PROXY_ONLY_COMMISSION_SLIPPAGE_FINANCING_CONVERSION_UNKNOWN",
+                        "research_only": True, "execution_enabled": False,
+                        "orders_submitted": False, "promotion_authorized": False,
+                    })
     return {
         "status": "PORTFOLIO_REPLAY_AVAILABLE" if reports else "NO_PORTFOLIO_REPLAY_EVENTS",
         "policy_count": len(reports), "policies": reports,
