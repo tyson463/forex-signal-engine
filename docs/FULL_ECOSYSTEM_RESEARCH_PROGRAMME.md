@@ -19,23 +19,21 @@ The report retains zero-trade and underpowered cells. It is descriptive and
 research-only: it cannot enable execution, promote a strategy, or alter broker
 routing or risk controls.
 
-## Strategy inventory reconciliation
+## Strategy inventory
 
-The current candidate generator emits 16 registered families in total:
-13 non-SATAN families (including the London and New York session breakout
-families) and three SATAN families:
+The intended inventory is 16 strategy families overall, with SATAN included
+within that total—not 16 original strategies plus additional SATAN families.
+The current candidate generator's 16 registered families comprise 13
+non-SATAN families and these three SATAN families:
 
 - satan_displacement_retest
 - satan_trend_acceleration
 - satan_failed_break_reclaim
 
-This does not satisfy a distinct inventory of 16 original strategies plus
-additional SATAN families. The repository state inspected for this integration
-does not contain three additional original strategy identities or their
-implementations. The report records the discrepancy rather than inventing
-strategy names or silently counting SATAN as originals. Reconcile those three
-original identities against the historical strategy catalogue before claiming
-the requested 16+SATAN inventory.
+This reconciles the requested total count. All 16 remain in the research
+universe; SATAN also receives a dedicated report so its family/version
+performance is easy to inspect. No strategy is removed or silently excluded.
+
 
 ## Pair and SATAN reports
 
@@ -92,21 +90,19 @@ evidence or an execution adapter.
 
 ## Remaining evidence and integration gates
 
-1. Reconcile the missing three original strategy identities and implement/test
-   them only from verified historical definitions.
-2. Declare and test SATAN parent lineage for all three families.
-3. Run explicit cooperation-policy experiments (AND/OR/context combinations)
+1. Declare and test SATAN parent lineage for all three families.
+2. Run explicit cooperation-policy experiments (AND/OR/context combinations)
    on untouched chronological holdouts; overlap diagnostics alone do not prove
    cooperation.
-4. Build and calibrate a market-state confidence model with uncertainty and
+3. Build and calibrate a market-state confidence model with uncertainty and
    regime-shift handling; current candle features are descriptive only.
-5. Validate the M1 shadow adapter separately. This branch does not connect the
+4. Validate the M1 shadow adapter separately. This branch does not connect the
    controller to M1 or broker execution.
-6. Complete independent cost evidence: broker commission, actual deal slippage,
+5. Complete independent cost evidence: broker commission, actual deal slippage,
    financing/swap, conversion and quote-to-position lifecycle reconciliation.
-7. Verify fresh, complete M15 data and spread provenance for every required pair,
+6. Verify fresh, complete M15 data and spread provenance for every required pair,
    then run the integrated research programme only after the user authorizes it.
-8. Review CI and the resulting per-pair/SATAN reports before any merge. No
+7. Review CI and the resulting per-pair/SATAN reports before any merge. No
    promotion, deployment or live trading is authorized by this work.
 
 ## Safety contract
