@@ -97,21 +97,52 @@ replay uses the deterministic regime label only; it does not claim a calibrated
 regime probability. It is a spread-proxy diagnostic and never promotion
 evidence or an execution adapter.
 
+## Calibrated market-state diagnostics
+
+The independent supervised walk-forward now emits weighted reliability bins,
+expected calibration error (ECE), maximum bin calibration gap, and a
+training-versus-validation feature-shift screen for each scored chronological
+fold. Numeric mean shifts are measured in training standard deviations and
+categorical unseen rates are reported separately. These diagnostics are
+calculated on held-out validation rows; preprocessing remains fit on training
+rows only.
+
+A shift flag is a reason to distrust or abstain from interpreting the fold,
+not a learned correction. The screen is marginal rather than multivariate and
+does not establish regime stability. ECE and reliability bins are diagnostics,
+not a calibration guarantee. No probability threshold, specialist switch, or
+market-state rule is authorized for execution.
+
+## M1 shadow boundary
+
+The repository already contains independent M1 shadow components:
+`m1_shadow_pipeline.py` for pure bid/ask tick-to-M1 shadow evaluation,
+`m1_shadow_scanner.py` for completed-candle scanning and idempotent research
+persistence, and `m1_intrabar_engine.py` for a separate developing-candle
+shadow candidate. Their test suites verify stale/incomplete data handling,
+duplicate protection, and default no-execution behavior. They remain separate
+from this M15 research runner; no M1-to-broker execution handoff is enabled by
+this programme.
+
 ## Remaining evidence and integration gates
 
-1. Declare and test SATAN parent lineage for all three families.
-2. Run explicit cooperation-policy experiments (AND/OR/context combinations)
-   on untouched chronological holdouts; overlap diagnostics alone do not prove
-   cooperation.
-3. Build and calibrate a market-state confidence model with uncertainty and
-   regime-shift handling; current candle features are descriptive only.
-4. Validate the M1 shadow adapter separately. This branch does not connect the
-   controller to M1 or broker execution.
+1. Obtain verified original-parent identities for all three SATAN families and
+   encode explicit lineage metadata/tests. Parent IDs are not present in the
+   candidate schema and must not be inferred from names or logic.
+2. Review the risk/position-aware cooperation replay on its untouched later
+   holdout. Its risk budget is per isolated replay, not global account-wide;
+   context-conditioned combinations need further evidence.
+3. Review held-out ECE/reliability and feature-shift diagnostics across fresh
+   folds. A robust multivariate regime-shift detector and external calibration
+   validation remain outstanding.
+4. Keep the existing M1 shadow pipeline independently validated. It is not
+   connected to the M15 specialist controller or broker execution.
 5. Complete independent cost evidence: broker commission, actual deal slippage,
    financing/swap, conversion and quote-to-position lifecycle reconciliation.
 6. Verify fresh, complete M15 data and spread provenance for every required pair,
-   then run the integrated research programme only after the user authorizes it.
-7. Review CI and the resulting per-pair/SATAN reports before any merge. No
+   then run the integrated research programme only after explicit user
+   authorization.
+7. Review CI and actual per-pair/SATAN/cooperation results before merge. No
    promotion, deployment or live trading is authorized by this work.
 
 ## Safety contract
