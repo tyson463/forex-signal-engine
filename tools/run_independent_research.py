@@ -116,6 +116,16 @@ def _persist_completed_result(
                     WHERE job_id=%s AND status='running'
                 """, (json.dumps(result, allow_nan=False), job_id))
                 if updated.rowcount != 1:
+                    existing = conn.execute("""
+                        SELECT status,(result_json IS NOT NULL)
+                        FROM research_tournament_jobs WHERE job_id=%s
+                    """, (job_id,)).fetchone()
+                    # The server may have committed successfully but the client
+                    # lost the commit acknowledgement. Treat that ambiguous
+                    # outcome as success rather than changing a completed job
+                    # to failed during the retry.
+                    if existing and existing[0] == "completed" and existing[1]:
+                        return satan_count
                     raise RuntimeError(
                         f"research_job_not_running_during_final_persistence:{job_id}"
                     )
