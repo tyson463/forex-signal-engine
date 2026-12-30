@@ -82,3 +82,43 @@ def test_broken_advisory_unlock_does_not_mask_original_error(monkeypatch):
         assert str(exc) == "original research failure"
     else:
         raise AssertionError("the original research failure should propagate")
+
+
+def test_final_persistence_treats_lost_commit_acknowledgement_as_success(monkeypatch):
+    state = {"completed": False}
+
+    class AmbiguousCommitConnection(_CommitFailingConnection):
+        def __exit__(self, exc_type, exc, tb):
+            if self.fail_on_exit and exc_type is None:
+                state["completed"] = True
+                raise psycopg.OperationalError("commit succeeded but acknowledgement was lost")
+            return False
+
+        def execute(self, sql, params=None):
+            self.statements.append((sql, params))
+            if "UPDATE research_tournament_jobs" in sql and state["completed"]:
+                return SimpleNamespace(rowcount=0)
+            if "SELECT status,(result_json IS NOT NULL)" in sql:
+                return SimpleNamespace(fetchone=lambda: ("completed", True))
+            return SimpleNamespace(rowcount=1)
+
+    first = AmbiguousCommitConnection(fail_on_exit=True)
+    second = AmbiguousCommitConnection()
+    connections = iter([first, second])
+    monkeypatch.setattr(
+        runner.psycopg, "connect",
+        lambda *args, **kwargs: next(connections),
+    )
+    monkeypatch.setattr(runner, "ensure_research_satan_outcome_schema", lambda conn: None)
+    monkeypatch.setattr(runner, "persist_research_satan_outcomes", lambda *a, **k: 2)
+    monkeypatch.setattr(runner, "_persist_samples", lambda conn, job_id, rows: len(rows))
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+
+    result = {"trade_count": 5}
+    count = runner._persist_completed_result(
+        "postgresql://test", job_id="job-ambiguous", result=result,
+        trades=[], samples=[], max_attempts=2,
+    )
+
+    assert count == 2
+    assert state["completed"] is True
