@@ -12,7 +12,7 @@ from candidate_generator import generate_research_candidates
 PERIOD_SECONDS = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400}
 from research_tournament import (evaluate_directional_tournament, evaluate_tournament,
                                   evaluate_walk_forward, simulate_candidate)
-from research_dataset import (assign_overlapping_market_groups, assign_time_block_market_groups, build_context_supervised_dataset)
+from research_dataset import (assign_overlapping_market_groups, assign_time_block_market_groups, build_context_supervised_dataset, count_overlapping_market_groups)
 from research_model import evaluate_supervised_walk_forward
 from specialist_strategy_discovery import (discover_specialists, validate_specialist_assignments)
 from research_promotion_gate import (DEFAULT_STRATEGIES, promotion_gate, rank_strategy_cells, rolling_purged_oos)
@@ -425,11 +425,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         }
 
     check("before_global_validation")
-    # Keep overlap components for the legacy per-segment diagnostics only.
-    # Specialist discovery must use the same bounded, cross-symbol UTC market
-    # blocks as the supervised dataset; transitive overlap chains can otherwise
-    # collapse long runs of distinct opportunities into one evidence cluster.
-    overlap_clustered_trades = assign_overlapping_market_groups(all_trades)
+    # Count overlap components without copying every trade dictionary.
     # Preserve a daily audit trail for every simulated outcome. Values are in
     # pips and R; no account-currency conversion is implied by these metrics.
     from collections import defaultdict
@@ -515,9 +511,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     )
     supervised_trades = time_blocked_trades
     supervised_dataset = build_context_supervised_dataset(supervised_trades)
-    overlap_group_count = len({
-        trade["independence_group"] for trade in overlap_clustered_trades
-    })
+    overlap_group_count = count_overlapping_market_groups(all_trades)
     time_block_group_count = len({
         trade["independence_group"] for trade in time_blocked_trades
     })

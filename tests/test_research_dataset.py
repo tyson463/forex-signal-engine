@@ -306,3 +306,41 @@ def test_bounded_time_blocks_validate_width_and_timestamps():
         assign_time_block_market_groups([], block_seconds=0)
     with pytest.raises(ValueError):
         assign_time_block_market_groups([{"entry_timestamp": 0}], block_seconds=60)
+
+
+def test_count_overlapping_market_groups_matches_grouping_without_mutating_trades():
+    from research_dataset import (
+        assign_overlapping_market_groups,
+        count_overlapping_market_groups,
+    )
+
+    trades = [
+        {"entry_timestamp": 100, "exit_timestamp": 150, "symbol": "EURUSD"},
+        {"entry_timestamp": 140, "exit_timestamp": 180, "symbol": "GBPUSD"},
+        {"entry_timestamp": 175, "exit_timestamp": 200, "symbol": "USDJPY"},
+        {"entry_timestamp": 201, "exit_timestamp": 220, "symbol": "AUDUSD"},
+    ]
+    original = [trade.copy() for trade in trades]
+
+    expected = len({
+        item["independence_group"]
+        for item in assign_overlapping_market_groups(trades)
+    })
+
+    assert count_overlapping_market_groups(trades) == expected
+    assert trades == original
+
+
+def test_count_overlapping_market_groups_handles_empty_input():
+    from research_dataset import count_overlapping_market_groups
+
+    assert count_overlapping_market_groups([]) == 0
+
+
+def test_count_overlapping_market_groups_rejects_invalid_intervals():
+    from research_dataset import count_overlapping_market_groups
+
+    with pytest.raises(ValueError):
+        count_overlapping_market_groups([
+            {"entry_timestamp": 10, "exit_timestamp": 10}
+        ])
