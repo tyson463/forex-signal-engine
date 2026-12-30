@@ -83,6 +83,59 @@ def _persist_samples(conn, job_id: str, rows: list[dict]) -> int:
     return len(rows)
 
 
+def _persist_completed_result(
+    database_url: str, *, job_id: str, result: dict,
+    trades: list[dict], samples: list[dict], max_attempts: int = 8,
+) -> int:
+    """Commit all final research outputs, reconnecting after transient DB loss.
+
+    Every write is inside one transaction. SATAN rows are upserted and samples
+    are replaced by job_id, so retrying after an ambiguous connection failure
+    is safe: a committed first attempt is idempotently replayed.
+    """
+    delay = 1.0
+    last_error = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            with psycopg.connect(database_url, connect_timeout=10) as conn:
+                ensure_research_satan_outcome_schema(conn)
+                satan_count = persist_research_satan_outcomes(
+                    conn, job_id=job_id, trades=trades
+                )
+                conn.execute(
+                    "DELETE FROM research_supervised_samples WHERE job_id=%s",
+                    (job_id,),
+                )
+                _persist_samples(conn, job_id, samples)
+                updated = conn.execute("""
+                    UPDATE research_tournament_jobs
+                    SET status='completed',result_json=%s::jsonb,
+                        progress_stage='completed',error_code=NULL,
+                        heartbeat_at=NULL,updated_at=NOW()
+                    WHERE job_id=%s AND status='running'
+                """, (json.dumps(result, allow_nan=False), job_id))
+                if updated.rowcount != 1:
+                    raise RuntimeError(
+                        f"research_job_not_running_during_final_persistence:{job_id}"
+                    )
+            return satan_count
+        except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+            last_error = exc
+            if attempt >= max_attempts:
+                break
+            print(
+                f"WARNING: final result persistence connection failed; "
+                f"reconnecting ({attempt}/{max_attempts - 1}): "
+                f"{type(exc).__name__}: {exc}",
+                file=sys.stderr, flush=True,
+            )
+            time.sleep(delay)
+            delay = min(15.0, delay * 2.0)
+    raise RuntimeError(
+        f"research_result_persistence_failed_after_{max_attempts}_attempts"
+    ) from last_error
+
+
 def _heartbeat_connection(database_url: str):
     """Bound heartbeat connection latency so telemetry cannot stall research."""
     # Neon transaction poolers reject statement_timeout/lock_timeout when
@@ -364,14 +417,12 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
                 publish_heartbeat(stage)
                 last_checkpoint_at[0] = now
 
-        try:
-            tournament = run_research_tournament(
-                history, pip_sizes=pip_sizes, spreads_pips=spreads,
-                spreads_pips_by_utc_hour=hourly,
-                checkpoint=record_tournament_checkpoint,
-            )
-        finally:
-            stop_heartbeat()
+        tournament = run_research_tournament(
+            history, pip_sizes=pip_sizes, spreads_pips=spreads,
+            spreads_pips_by_utc_hour=hourly,
+            checkpoint=record_tournament_checkpoint,
+        )
+        publish_heartbeat("finalizing_result_persistence")
         missing = [key for key in REPORT_KEYS if key not in tournament]
         if missing:
             raise ValueError("incomplete research result: " + ",".join(missing))
@@ -412,21 +463,11 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
             "orders_submitted": False,
         }
         result = _json_safe(result)
-        with psycopg.connect(database_url) as conn:
-            ensure_research_satan_outcome_schema(conn)
-            satan_outcome_persisted_count = persist_research_satan_outcomes(
-                conn, job_id=job_id, trades=tournament.get("trades", [])
-            )
-            result["satan_outcome_persisted_count"] = satan_outcome_persisted_count
-            conn.execute("DELETE FROM research_supervised_samples WHERE job_id=%s", (job_id,))
-            _persist_samples(conn, job_id, samples)
-            conn.execute("""
-                UPDATE research_tournament_jobs
-                SET status='completed',result_json=%s::jsonb,
-                    progress_stage='completed',error_code=NULL,
-                    heartbeat_at=NULL,updated_at=NOW()
-                WHERE job_id=%s
-            """, (json.dumps(result, allow_nan=False), job_id))
+        satan_outcome_persisted_count = _persist_completed_result(
+            database_url, job_id=job_id, result=result,
+            trades=tournament.get("trades", []), samples=samples,
+        )
+        stop_heartbeat()
         return {"job_id": job_id, "status": "completed",
                 "trade_count": tournament["trade_count"],
                 "rejected_candidate_count": tournament["rejected_candidate_count"],
@@ -474,9 +515,18 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
         try:
             return _run_without_one_shot_lock(database_url, one_shot=True)
         finally:
-            lock_conn.execute(
-                "SELECT pg_advisory_unlock(%s)", (ONE_SHOT_ADVISORY_LOCK_KEY,)
-            )
+            # A dropped PostgreSQL session releases its session advisory lock
+            # server-side. Do not mask the original research error if the
+            # connection is already broken while attempting explicit unlock.
+            try:
+                lock_conn.execute(
+                    "SELECT pg_advisory_unlock(%s)", (ONE_SHOT_ADVISORY_LOCK_KEY,)
+                )
+            except (psycopg.OperationalError, psycopg.InterfaceError):
+                try:
+                    lock_conn.close()
+                except psycopg.Error:
+                    pass
 
 
 def main() -> int:
