@@ -439,13 +439,20 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
         # Record an interrupted one-shot instead of leaving a false 'running' job.
         interrupted = isinstance(exc, KeyboardInterrupt)
         stage = "interrupted" if interrupted else "failed"
-        with psycopg.connect(database_url) as conn:
-            conn.execute("""
-                UPDATE research_tournament_jobs
-                SET status='failed',error_code=%s,progress_stage=%s,
-                    heartbeat_at=NULL,updated_at=NOW()
-                WHERE job_id=%s
-            """, (type(exc).__name__[:80], stage, job_id))
+        try:
+            with psycopg.connect(database_url) as conn:
+                conn.execute("""
+                    UPDATE research_tournament_jobs
+                    SET status='failed',error_code=%s,progress_stage=%s,
+                        heartbeat_at=NULL,updated_at=NOW()
+                    WHERE job_id=%s
+                """, (type(exc).__name__[:80], stage, job_id))
+        except Exception as reporting_exc:
+            print(
+                f"WARNING: could not persist research failure status: "
+                f"{type(reporting_exc).__name__}: {reporting_exc}",
+                flush=True,
+            )
         raise
 
 

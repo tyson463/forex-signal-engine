@@ -83,7 +83,8 @@ def persist_research_satan_outcomes(conn, *, job_id, trades):
     rows = [row for trade in trades if (row := _row(job_id, trade)) is not None]
     if not rows:
         return 0
-    conn.executemany("""
+    with conn.cursor() as cursor:
+        cursor.executemany("""
         INSERT INTO research_satan_outcomes (
             job_id,strategy_name,strategy_version,symbol,timeframe,side,regime,
             entry_timestamp,entry_price,exit_timestamp,exit_price,exit_profile,
@@ -98,7 +99,7 @@ def persist_research_satan_outcomes(conn, *, job_id, trades):
             gross_pips=EXCLUDED.gross_pips, spread_cost_pips=EXCLUDED.spread_cost_pips,
             spread_proxy_net_pips=EXCLUDED.spread_proxy_net_pips, net_r=EXCLUDED.net_r,
             independence_group=EXCLUDED.independence_group, entry_context=EXCLUDED.entry_context
-    """, rows)
+        """, rows)
     return len(rows)
 
 
