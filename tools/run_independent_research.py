@@ -102,6 +102,7 @@ def _persist_completed_result(
                 satan_count = persist_research_satan_outcomes(
                     conn, job_id=job_id, trades=trades
                 )
+                result["satan_outcome_persisted_count"] = satan_count
                 conn.execute(
                     "DELETE FROM research_supervised_samples WHERE job_id=%s",
                     (job_id,),
