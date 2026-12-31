@@ -60,7 +60,7 @@ from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
 from research_history import fetch_demo_research_history
 from research_pipeline import run_research_tournament
-from tools.run_independent_research import run as run_independent_research
+from tools.run_render_independent_research import run as run_render_independent_research
 from research_spread_costs import collect_empirical_spread_costs
 
 logger = logging.getLogger(__name__)
@@ -1942,7 +1942,7 @@ def _claim_next_research_job():
 def _run_claimed_research_queue_job(job_id: str, timeframe: str, pages: int):
     """Dispatch a claimed job to its isolated research data source."""
     if timeframe == "M15I":
-        result = run_independent_research(
+        result = run_render_independent_research(
             _required("DATABASE_URL"), one_shot=True,
             claimed_job_id=str(job_id),
         )
