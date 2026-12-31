@@ -175,8 +175,11 @@ def _start_tournament_heartbeat_worker(database_url: str, job_id: str):
     return publish, stop
 
 
-def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> dict:
-    job_id = uuid4().hex
+def _run_without_one_shot_lock(
+    database_url: str, *, one_shot: bool = False,
+    claimed_job_id: str | None = None,
+) -> dict:
+    job_id = claimed_job_id or uuid4().hex
     with psycopg.connect(database_url) as conn:
         control = conn.execute(
             "SELECT enabled FROM research_runtime_control WHERE id=1"
@@ -186,9 +189,9 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
                 raise RuntimeError("one_shot_requires_global_research_runtime_to_remain_disabled")
             active_jobs = conn.execute("""
                 SELECT job_id FROM research_tournament_jobs
-                WHERE status IN ('starting','running')
+                WHERE status IN ('starting','running') AND job_id <> %s
                 ORDER BY created_at
-            """).fetchall()
+            """, (job_id,)).fetchall()
             if active_jobs:
                 active_ids = ",".join(row[0] for row in active_jobs)
                 raise RuntimeError(
@@ -247,11 +250,22 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
                 raise RuntimeError("one_shot_full_inventory_quality_or_provenance_gate_failed")
         elif not control or control[0] is not True:
             raise RuntimeError("research_runtime_switch_is_paused; enable research explicitly before running")
-        conn.execute("""
-            INSERT INTO research_tournament_jobs
-                (job_id,status,timeframe,pages,progress_stage,heartbeat_at)
-            VALUES (%s,'running','M15',0,'independent_data_loading',NOW())
-        """, (job_id,))
+        if claimed_job_id:
+            claimed = conn.execute("""
+                UPDATE research_tournament_jobs
+                SET status='running', progress_stage='independent_data_loading',
+                    error_code=NULL, heartbeat_at=NOW(), updated_at=NOW()
+                WHERE job_id=%s AND status='starting' AND timeframe='M15I'
+                RETURNING job_id
+            """, (job_id,)).fetchone()
+            if not claimed:
+                raise RuntimeError("render_independent_job_not_claimed:" + job_id)
+        else:
+            conn.execute("""
+                INSERT INTO research_tournament_jobs
+                    (job_id,status,timeframe,pages,progress_stage,heartbeat_at)
+                VALUES (%s,'running','M15',0,'independent_data_loading',NOW())
+            """, (job_id,))
 
     try:
         with psycopg.connect(database_url) as conn:
@@ -386,7 +400,12 @@ def _run_without_one_shot_lock(database_url: str, *, one_shot: bool = False) -> 
 ONE_SHOT_ADVISORY_LOCK_KEY = 5065786268250031171
 
 
-def run(database_url: str, *, one_shot: bool = False) -> dict:
+def run(
+    database_url: str, *, one_shot: bool = False,
+    claimed_job_id: str | None = None,
+) -> dict:
+    if claimed_job_id and not one_shot:
+        raise ValueError("claimed_independent_job_requires_one_shot_mode")
     if not one_shot:
         return _run_without_one_shot_lock(database_url, one_shot=False)
 
@@ -397,7 +416,9 @@ def run(database_url: str, *, one_shot: bool = False) -> dict:
         if not acquired:
             raise RuntimeError("one_shot_research_runner_already_active")
         try:
-            return _run_without_one_shot_lock(database_url, one_shot=True)
+            return _run_without_one_shot_lock(
+                database_url, one_shot=True, claimed_job_id=claimed_job_id
+            )
         finally:
             lock_conn.execute(
                 "SELECT pg_advisory_unlock(%s)", (ONE_SHOT_ADVISORY_LOCK_KEY,)
