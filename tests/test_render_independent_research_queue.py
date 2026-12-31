@@ -87,16 +87,16 @@ def test_render_queue_dispatches_to_render_specific_runner(monkeypatch):
         app_module, "run_render_independent_research",
         lambda url, **kwargs: calls.append((url, kwargs)) or {"status": "completed"},
     )
-    monkeypatch.setattr(
-        app_module, "_run_research_tournament_job",
-        lambda *args: (_ for _ in ()).throw(AssertionError("broker research path must not run")),
-    )
 
-    result = app_module._run_claimed_research_queue_job("job-1", "M15I", 0)
+    result = app_module._run_claimed_render_independent_job("job-1")
 
     assert result == {"status": "completed"}
     assert calls == [("database-url", {"one_shot": True, "claimed_job_id": "job-1"})]
 
+
+def test_legacy_queue_refuses_independent_mode():
+    with pytest.raises(RuntimeError, match="M15I_jobs_must_use_render_independent_queue"):
+        app_module._run_claimed_research_queue_job("job-1", "M15I", 0)
 
 def test_render_queue_claims_only_render_namespace():
     import inspect
