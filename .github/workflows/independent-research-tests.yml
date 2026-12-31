@@ -1,0 +1,42 @@
+name: Independent research data tests
+
+on:
+  pull_request:
+    paths:
+      - "research_independent_history.py"
+      - "tools/research_market_calendar.py"
+      - "research_pipeline.py"
+      - "candidate_generator.py"
+      - "app.py"
+      - "tools/run_independent_research.py"
+      - "tools/aggregate_dukascopy_ticks_to_m15.py"
+      - "tools/aggregate_dukascopy_m1_bid_ask_to_m15.py"
+      - "tests/test_dukascopy_tick_aggregation.py"
+      - "tests/test_dukascopy_m1_bid_ask_aggregation.py"
+      - "tests/test_candidate_generator.py"
+      - "tools/import_research_m15_csv.py"
+      - "tests/test_independent_research_market_data.py"
+      - "tests/test_research_independent_history.py"
+      - ".github/workflows/independent-research-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  independent-research-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated test dependency
+        run: python -m pip install "psycopg[binary]>=3.1,<4" pytest
+      - name: Run independent market-data tests
+        run: |
+          python -m unittest discover -s tests -p "test_independent_research_market_data.py" -v
+          python -m unittest discover -s tests -p "test_research_independent_history.py" -v
+          PYTHONPATH=. pytest -q tests/test_candidate_generator.py tests/test_dukascopy_tick_aggregation.py tests/test_dukascopy_m1_bid_ask_aggregation.py
+          python -m compileall -q research_independent_history.py research_pipeline.py candidate_generator.py tools/import_research_m15_csv.py tools/run_independent_research.py tools/aggregate_dukascopy_ticks_to_m15.py tools/aggregate_dukascopy_m1_bid_ask_to_m15.py tools/research_market_calendar.py app.py
