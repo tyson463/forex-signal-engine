@@ -89,6 +89,15 @@ def test_promotion_gate_never_selects_more_than_two_and_never_enables_execution(
     assert result["promotion_candidates"][0]["strategy"] == "atr_extension_snapback"
     assert len(result["promotion_candidates"][0]["validated_cells"]) == 4
     assert result["all_other_strategies_retained_in_research"] is True
+    # Missing commission/slippage/swap/conversion must not erase a research
+    # candidate; this gate uses spread-proxy evidence only.
+    assert result["promotion_candidates"][0]["cost_status"] == (
+        "UNKNOWN_COSTS_DO_NOT_BLOCK_RESEARCH_CANDIDATE"
+    )
+    assert result["promotion_candidates"][0]["all_in_cost_qualified"] is False
+    assert result["cost_policy"]["unknown_costs_block_research_candidates"] is False
+    assert result["cost_policy"]["performance_basis"] == "SPREAD_PROXY_ONLY"
+    assert result["cost_policy"]["production_or_live_authority"] is False
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
 
@@ -194,3 +203,30 @@ def test_infinite_profit_factor_is_valid_when_oos_lower_bound_is_positive():
     assert result["promotion_candidates"][0]["validated_cells"][0][
         "profit_factor_passed_all_folds"
     ] is True
+
+
+def test_confirmatory_family_excludes_empty_and_underpowered_cells_but_keeps_matrix():
+    rows = [
+        row("atr_extension_snapback", "EURUSD", "BUY", "TREND",
+            1000 + i * 20, 1010 + i * 20, f"eligible-{i}", 0.2)
+        for i in range(50)
+    ]
+    rows.extend(
+        row("three_bar_momentum", "EURUSD", "BUY", "TREND",
+            5000 + i * 20, 5010 + i * 20, f"underpowered-{i}", 0.1)
+        for i in range(12)
+    )
+    report = rank_strategy_cells(rows)
+    assert report["cell_count"] == 2 * 16
+    assert report["inference_family"]["eligible_hypothesis_count"] == 1
+    eligible = next(
+        item for item in report["rankings"]
+        if item["strategy"] == "atr_extension_snapback" and item["direction"] == "BUY"
+    )
+    underpowered = next(
+        item for item in report["rankings"]
+        if item["strategy"] == "three_bar_momentum" and item["direction"] == "BUY"
+    )
+    assert eligible["uncertainty"]["comparison_count"] == 1
+    assert underpowered["status"] == "INSUFFICIENT_EVIDENCE"
+    assert underpowered["uncertainty"]["comparison_count"] == 1

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from math import exp, isfinite, log, sqrt
 
+from multivariate_shift import robust_multivariate_shift
+
 
 _NUMERIC = (
     "atr_price", "atr_fast_to_slow_ratio", "ema_separation_atr",
@@ -71,7 +73,7 @@ def _vector(features, means, scales, categories):
     return values
 
 
-def fit_weighted_logistic(rows, *, learning_rate=0.08, epochs=900, l2=0.02):
+def fit_weighted_logistic(rows, *, learning_rate=0.08, epochs=900, l2=0.02, progress_callback=None):
     """Fit deterministic weighted logistic regression; expects training rows only."""
     if not isinstance(rows, (list, tuple)) or not rows:
         raise ValueError("training rows must be a non-empty list")
@@ -98,7 +100,7 @@ def fit_weighted_logistic(rows, *, learning_rate=0.08, epochs=900, l2=0.02):
     prevalence = sum(w * target for w, target in zip(weights, y)) / total_weight
     beta = [0.0] * len(columns)
     beta[0] = _logit(prevalence)
-    for _ in range(epochs):
+    for epoch in range(epochs):
         gradient = [0.0] * len(beta)
         for vector, target, weight in zip(x, y, weights):
             error = (_sigmoid(sum(a * b for a, b in zip(beta, vector))) - target)
@@ -107,6 +109,10 @@ def fit_weighted_logistic(rows, *, learning_rate=0.08, epochs=900, l2=0.02):
         for j in range(1, len(beta)):
             gradient[j] += l2 * beta[j]
         beta = [b - learning_rate * g for b, g in zip(beta, gradient)]
+        if progress_callback is not None and (
+            (epoch + 1) % 25 == 0 or epoch + 1 == epochs
+        ):
+            progress_callback(f"supervised_training_epoch_{epoch + 1}_of_{epochs}")
     return {
         "coefficients": beta, "columns": columns, "means": means,
         "scales": scales, "categories": categories,
@@ -122,9 +128,166 @@ def predict_probability(model, features):
     return _sigmoid(sum(a * b for a, b in zip(model["coefficients"], vector)))
 
 
+def _calibration_diagnostics(rows, probabilities, *, bins=10):
+    """Weighted reliability bins and expected calibration error on held-out rows."""
+    if len(rows) != len(probabilities):
+        raise ValueError("rows and probabilities must have equal length")
+    if isinstance(bins, bool) or not isinstance(bins, int) or bins < 2:
+        raise ValueError("bins must be an integer >= 2")
+    buckets = [[] for _ in range(bins)]
+    for row, probability in zip(rows, probabilities):
+        p = float(probability)
+        if not isfinite(p) or not 0.0 <= p <= 1.0:
+            raise ValueError("probabilities must be finite values between zero and one")
+        weight = float(row.get("cluster_sample_weight", 1.0))
+        if not isfinite(weight) or weight <= 0:
+            raise ValueError("calibration weights must be finite and positive")
+        index = min(bins - 1, int(p * bins))
+        buckets[index].append((p, int(row["target"]), weight))
+    total_weight = sum(item[2] for bucket in buckets for item in bucket)
+    reliability = []
+    ece = 0.0
+    max_gap = 0.0
+    for index, bucket in enumerate(buckets):
+        weight = sum(item[2] for item in bucket)
+        if not weight:
+            reliability.append({
+                "bin": index, "lower": index / bins, "upper": (index + 1) / bins,
+                "weight": 0.0, "mean_probability": None, "observed_rate": None,
+            })
+            continue
+        mean_probability = sum(p * w for p, _, w in bucket) / weight
+        observed_rate = sum(y * w for _, y, w in bucket) / weight
+        gap = abs(mean_probability - observed_rate)
+        ece += weight / total_weight * gap
+        max_gap = max(max_gap, gap)
+        reliability.append({
+            "bin": index, "lower": index / bins, "upper": (index + 1) / bins,
+            "weight": round(weight, 8),
+            "mean_probability": round(mean_probability, 8),
+            "observed_rate": round(observed_rate, 8),
+            "absolute_calibration_gap": round(gap, 8),
+        })
+    return {
+        "bin_count": bins, "expected_calibration_error": round(ece, 8),
+        "maximum_bin_calibration_gap": round(max_gap, 8),
+        "reliability_bins": reliability,
+        "interpretation": "HELD_OUT_DIAGNOSTIC_NOT_A_CALIBRATED_EXECUTION_CONFIDENCE",
+    }
+
+
+def _distribution_shift_report(training_rows, validation_rows):
+    """Detect large feature-distribution changes without using validation to fit."""
+    if not training_rows or not validation_rows:
+        return {"status": "INSUFFICIENT_DATA", "shift_detected": None}
+    numeric = {}
+    for name in _NUMERIC:
+        train = [float(row["features"][name]) for row in training_rows]
+        valid = [float(row["features"][name]) for row in validation_rows]
+        mean = sum(train) / len(train)
+        variance = sum((value - mean) ** 2 for value in train) / len(train)
+        scale = sqrt(variance) or 1.0
+        valid_mean = sum(valid) / len(valid)
+        z_shift = abs(valid_mean - mean) / scale
+        numeric[name] = round(z_shift, 8)
+    categorical = {}
+    for name in _CATEGORICAL:
+        known = {str(row["features"][name]) for row in training_rows}
+        unknown = sum(str(row["features"][name]) not in known for row in validation_rows)
+        categorical[name] = round(unknown / len(validation_rows), 8)
+    maximum_shift = max(numeric.values(), default=0.0)
+    maximum_unknown = max(categorical.values(), default=0.0)
+    return {
+        "status": "SHIFT_FLAGGED" if maximum_shift >= 1.0 or maximum_unknown > 0.10 else "NO_SIMPLE_SHIFT_FLAG",
+        "shift_detected": bool(maximum_shift >= 1.0 or maximum_unknown > 0.10),
+        "numeric_mean_shift_in_training_standard_deviations": numeric,
+        "categorical_unseen_rate": categorical,
+        "maximum_numeric_mean_shift": round(maximum_shift, 8),
+        "maximum_categorical_unseen_rate": round(maximum_unknown, 8),
+        "warning": "Marginal drift screen only; joint movement is assessed separately.",
+        "multivariate": robust_multivariate_shift(training_rows, validation_rows),
+    }
+
+
+def _fit_platt_calibrator(rows, probabilities, *, epochs=600, learning_rate=0.05, l2=0.01):
+    """Fit a one-dimensional Platt scaler on a separate chronological calibration set."""
+    if len(rows) != len(probabilities) or not rows:
+        raise ValueError("calibration rows and probabilities must be non-empty and aligned")
+    if any(int(row["target"]) not in (0, 1) for row in rows):
+        raise ValueError("calibration targets must be binary")
+    groups = {row["independence_group"] for row in rows}
+    class_groups = {
+        label: len({row["independence_group"] for row in rows if int(row["target"]) == label})
+        for label in (0, 1)
+    }
+    if len(groups) < 8 or min(class_groups.values()) < 3:
+        return {
+            "status": "INSUFFICIENT_INDEPENDENT_CALIBRATION_GROUPS",
+            "calibration_rows": len(rows), "calibration_groups": len(groups),
+            "calibration_class_groups": class_groups,
+            "parameters": None,
+        }
+    x = []
+    weights = []
+    labels = []
+    for row, probability in zip(rows, probabilities):
+        p = float(probability)
+        if not isfinite(p) or not 0.0 <= p <= 1.0:
+            raise ValueError("calibration probabilities must be finite and within [0,1]")
+        p = min(max(p, 1e-6), 1.0 - 1e-6)
+        x.append(log(p / (1.0 - p)))
+        labels.append(float(row["target"]))
+        weight = float(row.get("cluster_sample_weight", 1.0))
+        if not isfinite(weight) or weight <= 0:
+            raise ValueError("calibration weights must be finite and positive")
+        weights.append(weight)
+    total = sum(weights)
+    prevalence = sum(w * y for w, y in zip(weights, labels)) / total
+    intercept = _logit(prevalence)
+    slope = 1.0
+    for _ in range(epochs):
+        grad_intercept = 0.0
+        grad_slope = l2 * slope
+        for value, target, weight in zip(x, labels, weights):
+            error = _sigmoid(intercept + slope * value) - target
+            grad_intercept += weight * error / total
+            grad_slope += weight * error * value / total
+        intercept -= learning_rate * grad_intercept
+        slope -= learning_rate * grad_slope
+    if not isfinite(intercept) or not isfinite(slope):
+        return {
+            "status": "CALIBRATOR_NUMERIC_FAILURE",
+            "calibration_rows": len(rows), "calibration_groups": len(groups),
+            "calibration_class_groups": class_groups, "parameters": None,
+        }
+    return {
+        "status": "PLATT_CALIBRATOR_FIT",
+        "calibration_rows": len(rows), "calibration_groups": len(groups),
+        "calibration_class_groups": class_groups,
+        "parameters": {"intercept": round(intercept, 10), "slope": round(slope, 10)},
+        "fit_method": "WEIGHTED_LOGISTIC_ON_LOGIT_BASE_MODEL_PROBABILITY",
+    }
+
+
+def _apply_platt_calibrator(calibrator, probabilities):
+    if calibrator.get("status") != "PLATT_CALIBRATOR_FIT":
+        return None
+    intercept = float(calibrator["parameters"]["intercept"])
+    slope = float(calibrator["parameters"]["slope"])
+    return [
+        _sigmoid(intercept + slope * log(
+            min(max(float(p), 1e-6), 1.0 - 1e-6) /
+            (1.0 - min(max(float(p), 1e-6), 1.0 - 1e-6))
+        ))
+        for p in probabilities
+    ]
+
+
 def _metrics(rows, probabilities):
     if not rows:
-        return {"sample_count": 0}
+        return {"sample_count": 0, "calibration": _calibration_diagnostics([], [])}
+    if len(rows) != len(probabilities):
+        raise ValueError("rows and probabilities must have equal length")
     weights = [float(row.get("cluster_sample_weight", 1.0)) for row in rows]
     total = sum(weights)
     labels = [int(row["target"]) for row in rows]
@@ -159,8 +322,8 @@ def _metrics(rows, probabilities):
             if sensitivity is not None and specificity is not None else None
         ),
         "observed_sample_mean_net_r": mean_net_r,
+        "calibration": _calibration_diagnostics(rows, probabilities),
     }
-
 
 
 def _selection_metrics(rows, probabilities, *, threshold, return_field="net_r"):
@@ -277,7 +440,7 @@ def _probability_selection_report(rows, probabilities):
 
 def evaluate_supervised_walk_forward(
     samples, *, folds=3, min_train_groups=48, min_validation_groups=12,
-    min_class_groups=8, embargo_seconds=0,
+    min_class_groups=8, embargo_seconds=0, progress_callback=None,
 ):
     """Expanding timestamp folds; purge any training label reaching validation."""
     if not isinstance(samples, (list, tuple)):
@@ -359,9 +522,69 @@ def evaluate_supervised_walk_forward(
                 "train_class_group_counts": train_class_groups,
             })
             continue
-        model = fit_weighted_logistic(train)
+        # Inner chronological calibration split: the base model never sees
+        # calibration outcomes, and neither partition touches the later fold.
+        train_times = sorted({int(row["entry_timestamp"]) for row in train})
+        calibration_model = {
+            "status": "INSUFFICIENT_INNER_CALIBRATION_WINDOW",
+            "calibration_rows": 0, "calibration_groups": 0, "parameters": None,
+        }
+        calibrated_predictions = None
+        if len(train_times) >= 5:
+            calibration_start_index = max(1, int(len(train_times) * 0.80))
+            calibration_start = train_times[calibration_start_index]
+            calibration_rows = [
+                row for row in train
+                if int(row["entry_timestamp"]) >= calibration_start
+            ]
+            calibration_groups = {row["independence_group"] for row in calibration_rows}
+            base_candidates = [
+                row for row in train
+                if int(row["entry_timestamp"]) < calibration_start
+                and int(row["label_end_timestamp"]) < calibration_start - embargo_seconds
+                and row["independence_group"] not in calibration_groups
+            ]
+            base_groups = {row["independence_group"] for row in base_candidates}
+            base_class_groups = {
+                label: len({row["independence_group"] for row in base_candidates
+                            if int(row["target"]) == label})
+                for label in (0, 1)
+            }
+            if (len(base_groups) >= 24 and min(base_class_groups.values()) >= 4
+                    and len(calibration_groups) >= 8):
+                calibration_base_model = fit_weighted_logistic(base_candidates)
+                calibration_raw = [
+                    predict_probability(calibration_base_model, row["features"])
+                    for row in calibration_rows
+                ]
+                calibration_model = _fit_platt_calibrator(calibration_rows, calibration_raw)
+                if calibration_model["status"] == "PLATT_CALIBRATOR_FIT":
+                    calibrated_base = _apply_platt_calibrator(calibration_model, calibration_raw)
+                    calibration_model["held_out_calibration_metrics"] = _metrics(
+                        calibration_rows, calibrated_base
+                    )
+                    calibration_model["base_model_training_groups"] = len(base_groups)
+                    calibration_model["base_model_training_rows"] = len(base_candidates)
+                    calibration_model["calibration_start"] = calibration_start
+
+        if progress_callback is not None:
+            progress_callback(f"supervised_fold_{fold_index + 1}_training_start")
+        model = fit_weighted_logistic(
+            train,
+            progress_callback=(
+                (lambda stage, fold=fold_index + 1: progress_callback(
+                    f"supervised_fold_{fold}_{stage}"
+                )) if progress_callback is not None else None
+            ),
+        )
+        if progress_callback is not None:
+            progress_callback(f"supervised_fold_{fold_index + 1}_scoring")
         predictions = [predict_probability(model, row["features"]) for row in validation]
         metrics = _metrics(validation, predictions)
+        calibrated_model_metrics = None
+        if calibration_model.get("status") == "PLATT_CALIBRATOR_FIT":
+            calibrated_predictions = _apply_platt_calibrator(calibration_model, predictions)
+            calibrated_model_metrics = _metrics(validation, calibrated_predictions)
         directional_metrics = {}
         for direction in ("BUY", "SELL"):
             selected = [
@@ -419,7 +642,14 @@ def evaluate_supervised_walk_forward(
             "validation_start": validation_start, "validation_end": validation_end,
             "model": metrics,
             "model_by_direction": directional_metrics,
+            "calibrated_model": calibrated_model_metrics,
+            "calibration_model": calibration_model,
+            "feature_distribution_shift": _distribution_shift_report(train, validation),
             "probability_selection": _probability_selection_report(validation, predictions),
+            "calibrated_probability_selection": (
+                _probability_selection_report(validation, calibrated_predictions)
+                if calibrated_predictions is not None else None
+            ),
             "majority_baseline": _metrics(validation, global_baseline),
             "direction_only_baseline": _metrics(validation, direction_baseline),
             "strategy_regime_direction_baseline": _metrics(validation, context_bucket_baseline),

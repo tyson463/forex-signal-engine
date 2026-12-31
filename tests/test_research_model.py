@@ -212,3 +212,103 @@ def test_probability_selection_marks_missing_stress_data_unavailable():
              "features": {"candidate_direction": "BUY"}}]
     report = _probability_selection_report(rows, [0.9])
     assert report["cost_sensitivity"]["spread_1_5x"]["overall"][0]["return_data_available"] is False
+
+
+
+def test_held_out_metrics_include_weighted_reliability_and_calibration_error():
+    from research_model import _metrics
+
+    rows = [
+        {**sample(0), "target": 1, "cluster_sample_weight": 0.5},
+        {**sample(1), "target": 0, "cluster_sample_weight": 0.5},
+    ]
+    result = _metrics(rows, [0.8, 0.2])
+    calibration = result["calibration"]
+    assert calibration["expected_calibration_error"] == pytest.approx(0.2)
+    assert calibration["maximum_bin_calibration_gap"] == pytest.approx(0.2)
+    assert sum(item["weight"] for item in calibration["reliability_bins"]) == pytest.approx(1.0)
+    assert calibration["interpretation"] == "HELD_OUT_DIAGNOSTIC_NOT_A_CALIBRATED_EXECUTION_CONFIDENCE"
+
+
+def test_feature_distribution_shift_flags_unseen_categories_and_large_mean_shift():
+    from research_model import _distribution_shift_report
+
+    train = [sample(i) for i in range(40)]
+    validation = [sample(i + 100) for i in range(20)]
+    for row in validation:
+        row["features"]["atr_price"] = 100.0
+        row["features"]["candidate_strategy"] = "unseen_strategy"
+    result = _distribution_shift_report(train, validation)
+    assert result["shift_detected"] is True
+    assert result["status"] == "SHIFT_FLAGGED"
+    assert result["categorical_unseen_rate"]["candidate_strategy"] == 1.0
+    assert result["maximum_numeric_mean_shift"] >= 1.0
+
+
+
+def test_platt_calibrator_fits_on_independent_calibration_groups_only():
+    from research_model import _fit_platt_calibrator, _apply_platt_calibrator
+
+    rows = [sample(i, target=1 if i % 2 == 0 else 0) for i in range(24)]
+    raw = [0.8 if row["target"] == 1 else 0.2 for row in rows]
+    calibrator = _fit_platt_calibrator(rows, raw)
+    assert calibrator["status"] == "PLATT_CALIBRATOR_FIT"
+    calibrated = _apply_platt_calibrator(calibrator, [0.8, 0.2])
+    assert calibrated[0] > 0.8
+    assert calibrated[1] < 0.2
+    assert calibrator["calibration_groups"] == 24
+
+
+def test_walk_forward_calibration_uses_a_separate_inner_time_window():
+    rows = [sample(i) for i in range(360)]
+    result = evaluate_supervised_walk_forward(
+        rows, folds=3, min_train_groups=30, min_validation_groups=10,
+        min_class_groups=8, embargo_seconds=30,
+    )
+    scored = [fold for fold in result["folds"] if fold["status"] == "SCORED"]
+    assert scored
+    first = scored[0]
+    assert first["calibration_model"]["status"] == "PLATT_CALIBRATOR_FIT"
+    assert first["calibration_model"]["calibration_start"] < first["validation_start"]
+    assert first["calibrated_model"] is not None
+    assert first["calibrated_model"]["calibration"]["interpretation"] == "HELD_OUT_DIAGNOSTIC_NOT_A_CALIBRATED_EXECUTION_CONFIDENCE"
+
+
+
+def test_robust_multivariate_shift_detects_joint_correlation_change():
+    from multivariate_shift import FEATURES, robust_multivariate_shift
+
+    training = []
+    validation = []
+    for i in range(80):
+        row = sample(i)
+        value = float((i % 17) - 8)
+        for name in FEATURES:
+            row["features"][name] = value
+        training.append(row)
+        future = sample(i + 200)
+        for name in FEATURES:
+            future["features"][name] = value
+        # Same marginal values, but reverse one feature's relationship to the
+        # remaining features: a univariate mean screen cannot see this change.
+        future["features"][FEATURES[-1]] = -value
+        validation.append(future)
+
+    report = robust_multivariate_shift(training, validation)
+    assert report["joint_shift_flagged"] is True
+    assert report["robust_covariance_shape_distance"] >= report["shape_threshold"]
+    assert report["research_only"] is True
+    assert report["orders_submitted"] is False
+
+
+def test_robust_multivariate_shift_uses_training_scale_and_handles_insufficient_data():
+    from multivariate_shift import robust_multivariate_shift
+
+    assert robust_multivariate_shift([], [sample(1)])["status"] == "INSUFFICIENT_DATA"
+    training = [sample(i) for i in range(80)]
+    validation = [sample(i + 300) for i in range(30)]
+    report = robust_multivariate_shift(training, validation)
+    assert report["feature_count"] == len(NUMERIC)
+    assert report["training_rows"] == 80
+    assert report["validation_rows"] == 30
+    assert "Heuristic drift screen" in report["warning"]
