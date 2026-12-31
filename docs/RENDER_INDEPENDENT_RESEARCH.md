@@ -34,3 +34,16 @@ This path is code-only until the transfer PR is reviewed and merged. It does
 not trigger a research job, alter Render service configuration, or deploy.
 After deployment and billing restoration, inspect health and the runtime
 switch first. Queue a run only after the operator explicitly authorizes it.
+
+## Image delivery to the current Render v2 service
+
+The current `forex-signal-engine-v2` Render service is image-backed and uses
+`ghcr.io/tyson463/forex-signal-engine:latest`. The
+`.github/workflows/publish-forex-image.yml` workflow builds and pushes that
+image only after a commit reaches `main`; the v2 service has image auto-deploy
+enabled. No image is built or pushed by this draft branch, and no Render service
+settings are changed here.
+
+The separate legacy `forex-signal-engine` service is Git-backed and remains
+untouched. Confirm which service should be resumed before changing any service
+settings or allowing a production deployment.
