@@ -8,8 +8,11 @@ on:
       - improve/demo-risk-and-strategy-guardrails
       - fix/container-startup-smoke
       - "research/**"
+      - "fix/**"
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - "research/**"
 
 permissions:
   contents: read
