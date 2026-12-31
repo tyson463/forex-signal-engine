@@ -117,11 +117,21 @@ def rank_strategy_cells(rows, *, strategies=DEFAULT_STRATEGIES, symbols=None, re
     regimes = sorted(set(regimes) if regimes is not None else {r["regime"] for r in clean})
     directions = ("BUY", "SELL")
     cells = list(product(symbols, directions, regimes, strategy_names))
-    comparisons = max(1, len(cells))
     indexed = {}
     for row in clean:
         key = (row["symbol"], row["direction"], row["regime"], row["strategy"])
         indexed.setdefault(key, []).append(row)
+
+    # The confirmatory family contains only hypotheses that meet the
+    # predeclared, outcome-blind minimum evidence requirements. Empty and
+    # underpowered cells remain visible in the matrix, but are not treated as
+    # statistical tests and therefore cannot inflate the multiplicity penalty.
+    eligible_family = [
+        key for key, members in indexed.items()
+        if len(members) >= min_samples
+        and len({member["independence_group"] for member in members}) >= min_independent_groups
+    ]
+    comparisons = max(1, len(eligible_family))
     report = []
     for symbol, direction, regime, strategy in cells:
         members = indexed.get((symbol, direction, regime, strategy), [])
@@ -148,6 +158,12 @@ def rank_strategy_cells(rows, *, strategies=DEFAULT_STRATEGIES, symbols=None, re
         "strategy_universe": list(strategy_names),
         "symbols": symbols, "directions": list(directions), "regimes": regimes,
         "cell_count": len(report), "rankings": report,
+        "inference_family": {
+            "definition": "cells meeting predeclared sample and independent-group minima before inspecting outcome values",
+            "eligible_hypothesis_count": len(eligible_family),
+            "multiplicity_method": "bonferroni_familywise_99_percent",
+            "underpowered_cells_retained_in_matrix_but_excluded_from_test_family": True,
+        },
         "status_counts": {status: sum(r["status"] == status for r in report)
                           for status in ("EVIDENCE_QUALIFIED", "NOT_QUALIFIED", "INSUFFICIENT_EVIDENCE")},
         "research_only": True, "orders_submitted": False,
@@ -228,7 +244,9 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
     A cell is eligible only when training and OOS both qualify in the same
     chronological fold, and the OOS familywise lower bound is positive with
     profit factor > 1. Negative or unproven pairs/directions/regimes are never
-    included in a strategy's promotion allowlist. This remains research-only.
+    included in a strategy's research allowlist. Missing broker cost components
+    never remove a candidate from research; all rankings here remain explicitly
+    spread-proxy evidence and cannot authorize production or live execution.
     """
     if max_promotions < 0 or max_promotions > 2:
         raise ValueError("max_promotions must be between 0 and 2")
@@ -253,6 +271,13 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
             ],
             "reason": reason,
             "all_other_strategies_retained_in_research": True,
+            "cost_policy": {
+                "unknown_costs_block_research_candidates": False,
+                "all_in_cost_qualified": False,
+                "performance_basis": "SPREAD_PROXY_ONLY",
+                "unknown_components_remain_unknown": True,
+                "production_or_live_authority": False,
+            },
             "research_only": True, "execution_enabled": False,
             "orders_submitted": False,
         }
@@ -321,6 +346,9 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
             "minimum_passing_oos_independent_groups": min(
                 (x["independent_group_count"] or 0) for x in passed),
             "status": "PAIR_CELL_QUALIFIED",
+            "cost_status": "UNKNOWN_COSTS_DO_NOT_BLOCK_RESEARCH_CANDIDATE",
+            "performance_basis": "SPREAD_PROXY_ONLY",
+            "all_in_cost_qualified": False,
         })
 
     strategy_rankings = []
@@ -342,6 +370,9 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
                 "mean_validated_cell_expectancy_r": round(
                     sum(c["mean_passing_oos_expectancy_r"] for c in cells) / len(cells), 6),
                 "negative_or_unvalidated_pairs_excluded": True,
+                "cost_status": "UNKNOWN_COSTS_DO_NOT_BLOCK_RESEARCH_CANDIDATE",
+                "performance_basis": "SPREAD_PROXY_ONLY",
+                "all_in_cost_qualified": False,
             })
         else:
             strategy_rankings.append({
@@ -371,6 +402,13 @@ def promotion_gate(rolling_report, *, max_promotions=2, min_passing_folds=3):
         "promotion_scope": "only_listed_symbol_direction_regime_cells",
         "negative_or_unvalidated_pairs_excluded": True,
         "all_other_strategies_retained_in_research": True,
+        "cost_policy": {
+            "unknown_costs_block_research_candidates": False,
+            "all_in_cost_qualified": False,
+            "performance_basis": "SPREAD_PROXY_ONLY",
+            "unknown_components_remain_unknown": True,
+            "production_or_live_authority": False,
+        },
         "research_only": True, "execution_enabled": False,
         "orders_submitted": False,
     }
