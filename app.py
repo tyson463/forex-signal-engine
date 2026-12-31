@@ -399,6 +399,51 @@ def _init_schema() -> None:
                 attempts INTEGER NOT NULL DEFAULT 0
             )
         """)
+        # Render independent research uses a separate queue and output namespace.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS render_independent_research_jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL CHECK (status IN ('queued','starting','running','completed','failed')),
+                timeframe TEXT NOT NULL CHECK (timeframe='M15I'),
+                pages INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                progress_stage TEXT,
+                heartbeat_at TIMESTAMPTZ,
+                result_json JSONB,
+                error_code TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                interruptions INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS render_independent_research_queue_idx
+            ON render_independent_research_jobs(status, created_at)
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS render_independent_research_samples (
+                job_id TEXT NOT NULL REFERENCES render_independent_research_jobs(job_id) ON DELETE CASCADE,
+                sample_index INTEGER NOT NULL CHECK (sample_index >= 0),
+                symbol TEXT NOT NULL,
+                strategy TEXT NOT NULL,
+                regime TEXT NOT NULL,
+                direction TEXT NOT NULL CHECK (direction IN ('BUY','SELL')),
+                entry_timestamp BIGINT NOT NULL,
+                label_end_timestamp BIGINT NOT NULL CHECK (label_end_timestamp > entry_timestamp),
+                independence_group TEXT NOT NULL,
+                features_json JSONB NOT NULL,
+                target SMALLINT NOT NULL CHECK (target IN (0,1)),
+                net_pips DOUBLE PRECISION NOT NULL,
+                net_r DOUBLE PRECISION NOT NULL,
+                cluster_sample_weight DOUBLE PRECISION NOT NULL CHECK (cluster_sample_weight > 0),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (job_id, sample_index)
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS render_independent_research_samples_group_idx
+            ON render_independent_research_samples(job_id, independence_group)
+        """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS research_runtime_control (
                 id SMALLINT PRIMARY KEY CHECK (id = 1),
@@ -1827,16 +1872,14 @@ def _recover_research_queue_jobs() -> None:
     interruptions are bounded independently so a crashing worker cannot loop forever.
     """
     with _connect() as conn:
-        # Independent M15 tournaments are expensive CPU jobs without a
-        # resumable simulation checkpoint. Never auto-run them again after a
-        # Render restart or lost heartbeat; require a fresh explicit request.
+        # Render independent M15 jobs are isolated and never auto-requeued.
         conn.execute("""
-            UPDATE research_tournament_jobs
+            UPDATE render_independent_research_jobs
             SET status='failed', interruptions=interruptions+1,
-                error_code='independent_worker_interrupted_no_auto_retry',
+                error_code='render_independent_worker_interrupted_no_auto_retry',
                 progress_stage='interrupted_no_auto_retry',
                 heartbeat_at=NULL, updated_at=NOW()
-            WHERE timeframe='M15I' AND status IN ('starting','running')
+            WHERE status IN ('starting','running')
               AND COALESCE(heartbeat_at, updated_at) < NOW() - INTERVAL '5 minutes'
         """)
         conn.execute("""
