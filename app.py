@@ -1976,21 +1976,15 @@ def _claim_next_research_job():
             WITH next_job AS (
                 SELECT job.job_id FROM research_tournament_jobs AS job
                 WHERE job.status='queued'
-                  AND (
-                      (job.timeframe='M15I' AND EXISTS (
-                          SELECT 1 FROM research_runtime_control AS control
-                          WHERE control.id=1 AND control.enabled=FALSE
-                      ))
-                      OR
-                      (job.timeframe<>'M15I' AND EXISTS (
-                          SELECT 1 FROM research_runtime_control AS control
-                          WHERE control.id=1 AND control.enabled=TRUE
-                      ))
+                  AND job.timeframe<>'M15I'
+                  AND EXISTS (
+                      SELECT 1 FROM research_runtime_control AS control
+                      WHERE control.id=1 AND control.enabled=TRUE
                   )
                   -- One research tournament at a time across all app instances.
                   AND NOT EXISTS (
                       SELECT 1 FROM research_tournament_jobs AS active
-                      WHERE active.status IN ('starting','running')
+                      WHERE active.status IN ('starting','running') AND active.timeframe<>'M15I'
                   )
                 ORDER BY job.created_at DESC, job.job_id
                 LIMIT 1
@@ -2005,19 +1999,23 @@ def _claim_next_research_job():
         """).fetchone()
 
 
+def _run_claimed_render_independent_job(job_id: str):
+    """Run a claimed Render-only M15 job using its isolated runner and tables."""
+    result = run_render_independent_research(
+        _required("DATABASE_URL"), one_shot=True,
+        claimed_job_id=str(job_id),
+    )
+    logger.info(
+        "RENDER_INDEPENDENT_QUEUE stage=job_completed job_id=%s trades=%s samples=%s",
+        job_id, result.get("trade_count"), result.get("supervised_sample_count"),
+    )
+    return result
+
+
 def _run_claimed_research_queue_job(job_id: str, timeframe: str, pages: int):
-    """Dispatch a claimed job to its isolated research data source."""
+    """Dispatch only legacy broker-history research jobs."""
     if timeframe == "M15I":
-        result = run_render_independent_research(
-            _required("DATABASE_URL"), one_shot=True,
-            claimed_job_id=str(job_id),
-        )
-        logger.info(
-            "RESEARCH_QUEUE stage=independent_job_completed job_id=%s trades=%s samples=%s",
-            job_id, result.get("trade_count"),
-            result.get("supervised_sample_count"),
-        )
-        return result
+        raise RuntimeError("M15I_jobs_must_use_render_independent_queue")
     return _run_research_tournament_job(str(job_id), str(timeframe), int(pages))
 
 
@@ -2031,7 +2029,7 @@ def _research_queue_worker_loop() -> None:
             if job:
                 job_id, timeframe, pages, attempts = job
                 logger.info("RENDER_INDEPENDENT_QUEUE stage=job_claimed job_id=%s attempt=%s", job_id, attempts)
-                _run_claimed_research_queue_job(str(job_id), "M15I", 0)
+                _run_claimed_render_independent_job(str(job_id))
                 continue
             job = _claim_next_research_job()
             if job:
