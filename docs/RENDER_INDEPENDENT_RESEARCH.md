@@ -1,0 +1,36 @@
+# Render independent M15 research path
+
+The Render Forex API can queue the independent research runner without using the
+broker-history research path.
+
+## Entry points
+
+- `POST /research/independent` queues one independent M15 tournament.
+- `GET /research/independent/{job_id}` reads its durable status and final report.
+- Both endpoints require the existing `X-Start-Key` authorization header.
+
+## Safety and cost controls
+
+- The existing database runtime switch must already be disabled
+  (`research_runtime_control.enabled = false`). The endpoint never changes it.
+- The queue reuses the existing single-job claim mechanism and PostgreSQL
+  one-shot advisory lock.
+- The runner reads only previously imported `research_market_candles` M15
+  rows. It does not download market data or call cTrader.
+- The runner keeps the 11-pair, spread, source, provenance, and history gates.
+- The existing research pipeline is reused, including strategy/specialist
+  evaluation, chronological holdouts, conditional switching replay, supervised
+  evaluation, and SATAN research outcome persistence.
+- The result is explicitly research-only; no broker order route is called.
+- If Render restarts during an independent tournament, the stale job is marked
+  failed and is **not automatically requeued**. A new expensive calculation
+  requires a new explicit request.
+- Normal broker-history research jobs retain their existing runtime-switch
+  semantics and recovery behavior.
+
+## Deployment and operation
+
+This path is code-only until the transfer PR is reviewed and merged. It does
+not trigger a research job, alter Render service configuration, or deploy.
+After deployment and billing restoration, inspect health and the runtime
+switch first. Queue a run only after the operator explicitly authorizes it.
