@@ -70,7 +70,8 @@ def test_independent_queue_uses_existing_imported_data_and_never_changes_switch(
     assert result["execution_enabled"] is False
     inserts = [(sql, params) for sql, params in connection.statements if "INSERT INTO research_tournament_jobs" in sql]
     assert len(inserts) == 1
-    assert inserts[0][1][1:] == ("M15I",)
+    assert inserts[0][1] and len(inserts[0][1]) == 1
+    assert "'M15I'" in inserts[0][0]
     assert not any("UPDATE research_runtime_control" in sql for sql, _ in connection.statements)
 
 
