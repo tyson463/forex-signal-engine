@@ -522,9 +522,9 @@ def _run_without_one_shot_lock(
         raise
 
 
-# A session-level lock serializes one-shot invocations across Termux processes.
+# A Render-specific session lock serializes only Render independent one-shot invocations.
 # The active-job guard below separately prevents overlap with any other runner.
-ONE_SHOT_ADVISORY_LOCK_KEY = 5065786268250031171
+ONE_SHOT_ADVISORY_LOCK_KEY = 5065786268250031172
 
 
 def run(
