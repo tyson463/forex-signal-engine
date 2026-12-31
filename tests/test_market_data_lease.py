@@ -157,10 +157,14 @@ def test_research_queue_recovers_deploy_interrupted_jobs_separately_from_attempt
 
     app._recover_research_queue_jobs()
 
-    assert len(connection.calls) == 3
-    first_sql, _ = connection.calls[0]
-    superseded_sql, _ = connection.calls[1]
-    retry_sql, _ = connection.calls[2]
+    assert len(connection.calls) == 4
+    independent_stale_sql, _ = connection.calls[0]
+    first_sql, _ = connection.calls[1]
+    superseded_sql, _ = connection.calls[2]
+    retry_sql, _ = connection.calls[3]
+    assert "timeframe='M15I'" in independent_stale_sql
+    assert "independent_worker_interrupted_no_auto_retry" in independent_stale_sql
+    assert "timeframe <> 'M15I'" in first_sql
     assert "status IN ('starting','running')" in first_sql
     assert "interruptions < 3" in first_sql
     assert "attempts < 3" not in first_sql
