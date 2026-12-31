@@ -1895,7 +1895,7 @@ def _research_runs_paused() -> bool:
 
 
 def _claim_next_research_job():
-    """Atomically claim one queued job only while the runtime switch is OFF."""
+    """Claim one job; broker research requires runtime enabled, independent one-shot requires it disabled."""
     with _connect() as conn:
         return conn.execute("""
             WITH next_job AS (
@@ -1930,6 +1930,22 @@ def _claim_next_research_job():
         """).fetchone()
 
 
+def _run_claimed_research_queue_job(job_id: str, timeframe: str, pages: int):
+    """Dispatch a claimed durable job to its isolated research data source."""
+    if timeframe == "M15I":
+        result = run_independent_research(
+            _required("DATABASE_URL"), one_shot=True,
+            claimed_job_id=str(job_id),
+        )
+        logger.info(
+            "RESEARCH_QUEUE stage=independent_job_completed job_id=%s trades=%s samples=%s",
+            job_id, result.get("trade_count"),
+            result.get("supervised_sample_count"),
+        )
+        return result
+    return _run_research_tournament_job(str(job_id), str(timeframe), int(pages))
+
+
 def _research_queue_worker_loop() -> None:
     """Durable DB-backed queue consumer; any healthy app instance can resume work."""
     logger.info("RESEARCH_QUEUE stage=worker_started")
@@ -1940,19 +1956,7 @@ def _research_queue_worker_loop() -> None:
             if job:
                 job_id, timeframe, pages, attempts = job
                 logger.info("RESEARCH_QUEUE stage=job_claimed job_id=%s attempt=%s mode=%s", job_id, attempts, timeframe)
-                if str(timeframe) == "M15I":
-                    result = run_independent_research(
-                        _required("DATABASE_URL"), one_shot=True,
-                        claimed_job_id=str(job_id),
-                    )
-                    logger.info(
-                        "RESEARCH_QUEUE stage=independent_job_completed job_id=%s "
-                        "trades=%s samples=%s",
-                        job_id, result.get("trade_count"),
-                        result.get("supervised_sample_count"),
-                    )
-                else:
-                    _run_research_tournament_job(str(job_id), str(timeframe), int(pages))
+                _run_claimed_research_queue_job(str(job_id), str(timeframe), int(pages))
         except Exception:
             logger.exception("RESEARCH_QUEUE stage=worker_iteration_failed")
             _RESEARCH_QUEUE_STOP.wait(5)
