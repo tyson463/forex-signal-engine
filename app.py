@@ -1946,8 +1946,31 @@ def _research_runs_paused() -> bool:
     return not _research_runs_enabled()
 
 
+def _claim_next_render_independent_job():
+    """Claim a Render-only M15 job; never touch Termux one-shot rows."""
+    with _connect() as conn:
+        return conn.execute("""
+            WITH next_job AS (
+                SELECT job_id FROM render_independent_research_jobs
+                WHERE status='queued'
+                  AND EXISTS (
+                      SELECT 1 FROM research_runtime_control
+                      WHERE id=1 AND enabled=FALSE
+                  )
+                ORDER BY created_at,job_id
+                LIMIT 1 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE render_independent_research_jobs AS job
+            SET status='starting',attempts=attempts+1,
+                progress_stage='claimed',heartbeat_at=NOW(),updated_at=NOW()
+            FROM next_job
+            WHERE job.job_id=next_job.job_id
+            RETURNING job.job_id,job.timeframe,job.pages,job.attempts
+        """).fetchone()
+
+
 def _claim_next_research_job():
-    """Atomically claim one queued job only while the runtime switch is OFF."""
+    """Atomically claim a legacy broker-history job only while enabled."""
     with _connect() as conn:
         return conn.execute("""
             WITH next_job AS (
@@ -2004,6 +2027,12 @@ def _research_queue_worker_loop() -> None:
     while not _RESEARCH_QUEUE_STOP.wait(5):
         try:
             _recover_research_queue_jobs()
+            job = _claim_next_render_independent_job()
+            if job:
+                job_id, timeframe, pages, attempts = job
+                logger.info("RENDER_INDEPENDENT_QUEUE stage=job_claimed job_id=%s attempt=%s", job_id, attempts)
+                _run_claimed_research_queue_job(str(job_id), "M15I", 0)
+                continue
             job = _claim_next_research_job()
             if job:
                 job_id, timeframe, pages, attempts = job
@@ -2588,8 +2617,8 @@ def start_independent_research(
                 detail="Independent one-shot research requires the global research runtime switch to remain disabled.",
             )
         active = conn.execute("""
-            SELECT job_id,status,timeframe FROM research_tournament_jobs
-            WHERE status IN ('queued','starting','running','paused')
+            SELECT job_id,status,timeframe FROM render_independent_research_jobs
+            WHERE status IN ('queued','starting','running')
             ORDER BY created_at DESC LIMIT 1
         """).fetchone()
         if active:
@@ -2598,7 +2627,7 @@ def start_independent_research(
                 detail="Another research job is active; inspect it before queueing independent research.",
             )
         conn.execute("""
-            INSERT INTO research_tournament_jobs
+            INSERT INTO render_independent_research_jobs
                 (job_id,status,timeframe,pages,progress_stage,heartbeat_at)
             VALUES (%s,'queued','M15I',0,'queued_independent_m15',NOW())
         """, (job_id,))
@@ -2623,8 +2652,8 @@ def get_independent_research_job(
         row = conn.execute("""
             SELECT status,created_at,updated_at,progress_stage,heartbeat_at,
                    error_code,result_json
-            FROM research_tournament_jobs
-            WHERE job_id=%s AND timeframe='M15I'
+            FROM render_independent_research_jobs
+            WHERE job_id=%s
         """, (job_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Independent research job was not found.")
