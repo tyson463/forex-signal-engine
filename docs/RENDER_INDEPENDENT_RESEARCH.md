@@ -13,8 +13,19 @@ broker-history research path.
 
 - The existing database runtime switch must already be disabled
   (`research_runtime_control.enabled = false`). The endpoint never changes it.
-- The queue reuses the existing single-job claim mechanism and PostgreSQL
-  one-shot advisory lock.
+- Render has its own queue, claim/recovery path, and PostgreSQL one-shot
+  advisory lock. It does not claim Termux jobs or legacy broker-history jobs.
+- Render persists to `render_independent_research_jobs`,
+  `render_independent_research_samples`, and
+  `render_independent_satan_outcomes`. Termux retains its separate
+  `research_tournament_jobs`, `research_supervised_samples`, and
+  `research_satan_outcomes` tables.
+- Both engines share only the imported M15 input tables as read-only research
+  inputs. Job state, samples, SATAN outcomes, and final reports are not shared.
+- The Render runner is a separate entry point with the same source-level
+  orchestration, report keys, SATAN persistence logic, and shared
+  `research_pipeline.run_research_tournament` as the Termux runner. Parity
+  tests guard those contracts; the execution locks are distinct.
 - The runner reads only previously imported `research_market_candles` M15
   rows. It does not download market data or call cTrader.
 - The runner keeps the 11-pair, spread, source, provenance, and history gates.
