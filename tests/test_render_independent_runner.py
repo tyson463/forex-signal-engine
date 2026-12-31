@@ -2,10 +2,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import run_independent_research as runner
+from tools import run_render_independent_research as runner
 
 
-def test_claimed_render_job_uses_the_one_shot_lock_and_existing_job_id(monkeypatch):
+def test_render_runner_uses_its_own_one_shot_lock_and_job_namespace(monkeypatch):
     calls = []
 
     class LockConnection:
@@ -28,17 +28,22 @@ def test_claimed_render_job_uses_the_one_shot_lock_and_existing_job_id(monkeypat
         lambda database_url, **kwargs: calls.append((database_url, kwargs)) or {"status": "completed"},
     )
 
-    result = runner.run(
-        "database-url", one_shot=True, claimed_job_id="render-job-1",
-    )
+    result = runner.run("database-url", one_shot=True, claimed_job_id="render-job-1")
 
     assert result == {"status": "completed"}
-    assert calls == [(
-        "database-url",
-        {"one_shot": True, "claimed_job_id": "render-job-1"},
-    )]
+    assert calls == [("database-url", {"one_shot": True, "claimed_job_id": "render-job-1"})]
 
 
-def test_claimed_render_job_cannot_bypass_one_shot_safety_mode():
+def test_render_runner_rejects_claimed_job_without_one_shot_mode():
     with pytest.raises(ValueError, match="claimed_independent_job_requires_one_shot_mode"):
         runner.run("database-url", claimed_job_id="render-job-1")
+
+
+def test_render_runner_uses_dedicated_persistence_namespaces():
+    import inspect
+    source = inspect.getsource(runner)
+    assert "render_independent_research_jobs" in source
+    assert "render_independent_research_samples" in source
+    assert "render_independent_satan_outcomes" in source
+    assert "research_tournament_jobs" not in source
+    assert "research_supervised_samples" not in source
