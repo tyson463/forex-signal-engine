@@ -60,6 +60,7 @@ from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
 from research_history import fetch_demo_research_history
 from research_pipeline import run_research_tournament
+from tools.run_independent_research import run as run_independent_research
 from research_spread_costs import collect_empirical_spread_costs
 
 logger = logging.getLogger(__name__)
@@ -1826,12 +1827,25 @@ def _recover_research_queue_jobs() -> None:
     interruptions are bounded independently so a crashing worker cannot loop forever.
     """
     with _connect() as conn:
+        # Independent M15 tournaments are expensive CPU jobs without a
+        # resumable simulation checkpoint. Never auto-run them again after a
+        # Render restart or lost heartbeat; require a fresh explicit request.
+        conn.execute("""
+            UPDATE research_tournament_jobs
+            SET status='failed', interruptions=interruptions+1,
+                error_code='independent_worker_interrupted_no_auto_retry',
+                progress_stage='interrupted_no_auto_retry',
+                heartbeat_at=NULL, updated_at=NOW()
+            WHERE timeframe='M15I' AND status IN ('starting','running')
+              AND COALESCE(heartbeat_at, updated_at) < NOW() - INTERVAL '5 minutes'
+        """)
         conn.execute("""
             UPDATE research_tournament_jobs
             SET status = CASE WHEN interruptions < 3 THEN 'queued' ELSE 'failed' END,
                 interruptions = interruptions + 1,
                 error_code = 'worker_interrupted', updated_at = NOW()
-            WHERE status IN ('starting','running')
+            WHERE timeframe <> 'M15I'
+              AND status IN ('starting','running')
               AND COALESCE(heartbeat_at, updated_at) < NOW() - INTERVAL '5 minutes'
         """)
         # Supersede older queued jobs when a newer run has already taken priority.
@@ -1896,8 +1910,17 @@ def _claim_next_research_job():
             WITH next_job AS (
                 SELECT job.job_id FROM research_tournament_jobs AS job
                 WHERE job.status='queued'
-                  AND EXISTS (SELECT 1 FROM research_runtime_control AS control
-                              WHERE control.id=1 AND control.enabled=TRUE)
+                  AND (
+                      (job.timeframe='M15I' AND EXISTS (
+                          SELECT 1 FROM research_runtime_control AS control
+                          WHERE control.id=1 AND control.enabled=FALSE
+                      ))
+                      OR
+                      (job.timeframe<>'M15I' AND EXISTS (
+                          SELECT 1 FROM research_runtime_control AS control
+                          WHERE control.id=1 AND control.enabled=TRUE
+                      ))
+                  )
                   -- One research tournament at a time across all app instances.
                   AND NOT EXISTS (
                       SELECT 1 FROM research_tournament_jobs AS active
@@ -1916,6 +1939,22 @@ def _claim_next_research_job():
         """).fetchone()
 
 
+def _run_claimed_research_queue_job(job_id: str, timeframe: str, pages: int):
+    """Dispatch a claimed job to its isolated research data source."""
+    if timeframe == "M15I":
+        result = run_independent_research(
+            _required("DATABASE_URL"), one_shot=True,
+            claimed_job_id=str(job_id),
+        )
+        logger.info(
+            "RESEARCH_QUEUE stage=independent_job_completed job_id=%s trades=%s samples=%s",
+            job_id, result.get("trade_count"),
+            result.get("supervised_sample_count"),
+        )
+        return result
+    return _run_research_tournament_job(str(job_id), str(timeframe), int(pages))
+
+
 def _research_queue_worker_loop() -> None:
     """Durable DB-backed queue consumer; any healthy app instance can resume work."""
     logger.info("RESEARCH_QUEUE stage=worker_started")
@@ -1925,8 +1964,8 @@ def _research_queue_worker_loop() -> None:
             job = _claim_next_research_job()
             if job:
                 job_id, timeframe, pages, attempts = job
-                logger.info("RESEARCH_QUEUE stage=job_claimed job_id=%s attempt=%s", job_id, attempts)
-                _run_research_tournament_job(str(job_id), str(timeframe), int(pages))
+                logger.info("RESEARCH_QUEUE stage=job_claimed job_id=%s attempt=%s mode=%s", job_id, attempts, timeframe)
+                _run_claimed_research_queue_job(str(job_id), str(timeframe), int(pages))
         except Exception:
             logger.exception("RESEARCH_QUEUE stage=worker_iteration_failed")
             _RESEARCH_QUEUE_STOP.wait(5)
@@ -2476,6 +2515,84 @@ def start_research_tournament(
     return {
         "job_id": job_id, "status": "queued", "timeframe": timeframe,
         "pages": pages, "symbols": list(MAJOR_PAIRS),
+        "research_only": True, "execution_enabled": False,
+        "orders_submitted": False,
+    }
+
+
+@app.post("/research/independent", status_code=202)
+def start_independent_research(
+    x_start_key: str | None = Header(default=None),
+):
+    """Queue the independent M15 tournament from imported market data only.
+
+    The global research switch must remain disabled. This route never fetches
+    broker history, downloads market data, or submits orders.
+    """
+    _require_start_key(x_start_key)
+    if (os.getenv("MODE", "DEMO").strip().upper() != "DEMO"
+            or os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() == "true"):
+        raise HTTPException(status_code=403, detail="Independent research requires DEMO-only safeguards.")
+    job_id = uuid4().hex
+    with _connect() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (2026122201,))
+        control = conn.execute(
+            "SELECT enabled FROM research_runtime_control WHERE id=1"
+        ).fetchone()
+        if not control or control[0] is not False:
+            raise HTTPException(
+                status_code=423,
+                detail="Independent one-shot research requires the global research runtime switch to remain disabled.",
+            )
+        active = conn.execute("""
+            SELECT job_id,status,timeframe FROM research_tournament_jobs
+            WHERE status IN ('queued','starting','running','paused')
+            ORDER BY created_at DESC LIMIT 1
+        """).fetchone()
+        if active:
+            raise HTTPException(
+                status_code=409,
+                detail="Another research job is active; inspect it before queueing independent research.",
+            )
+        conn.execute("""
+            INSERT INTO research_tournament_jobs
+                (job_id,status,timeframe,pages,progress_stage,heartbeat_at)
+            VALUES (%s,'queued','M15I',0,'queued_independent_m15',NOW())
+        """, (job_id,))
+    logger.info("RESEARCH_QUEUE stage=independent_job_queued job_id=%s", job_id)
+    return {
+        "job_id": job_id, "status": "queued",
+        "research_mode": "independent_m15_one_shot",
+        "symbols": ["EURUSD","GBPUSD","USDJPY","USDCHF","AUDUSD","USDCAD",
+                    "NZDUSD","EURJPY","GBPJPY","EURGBP","AUDJPY"],
+        "research_only": True, "execution_enabled": False,
+        "orders_submitted": False, "market_data_downloads": False,
+    }
+
+
+@app.get("/research/independent/{job_id}")
+def get_independent_research_job(
+    job_id: str, x_start_key: str | None = Header(default=None),
+):
+    """Read independent M15 job status and its persisted report."""
+    _require_start_key(x_start_key)
+    with _connect() as conn:
+        row = conn.execute("""
+            SELECT status,created_at,updated_at,progress_stage,heartbeat_at,
+                   error_code,result_json
+            FROM research_tournament_jobs
+            WHERE job_id=%s AND timeframe='M15I'
+        """, (job_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Independent research job was not found.")
+    status,created,updated,stage,heartbeat,error,result = row
+    return {
+        "job_id": job_id, "status": status, "progress_stage": stage,
+        "created_at": created.isoformat() if created else None,
+        "updated_at": updated.isoformat() if updated else None,
+        "heartbeat_at": heartbeat.isoformat() if heartbeat else None,
+        "error_code": error,
+        "result": result if status == "completed" else None,
         "research_only": True, "execution_enabled": False,
         "orders_submitted": False,
     }
