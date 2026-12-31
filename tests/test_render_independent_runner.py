@@ -47,3 +47,10 @@ def test_render_runner_uses_dedicated_persistence_namespaces():
     assert "render_independent_satan_outcomes" in source
     assert "research_tournament_jobs" not in source
     assert "research_supervised_samples" not in source
+
+def test_termux_and_render_engines_share_identical_analysis_pipeline_and_report_contract():
+    from tools import run_independent_research as termux_runner
+
+    assert runner.run_research_tournament is termux_runner.run_research_tournament
+    assert runner.REPORT_KEYS == termux_runner.REPORT_KEYS
+    assert runner.ONE_SHOT_ADVISORY_LOCK_KEY != termux_runner.ONE_SHOT_ADVISORY_LOCK_KEY
