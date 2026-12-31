@@ -8,7 +8,7 @@ from __future__ import annotations
 from math import isfinite
 
 
-VERSION = "candidate-generator-0.4-expanded-lab"
+VERSION = "candidate-generator-0.5-opportunity-attribution"
 MIN_HISTORY = 60
 MAX_SPREAD_TO_ATR = 0.20
 STOP_ATR = 1.5
@@ -126,6 +126,29 @@ def _context_features(history, *, atr, atr_slow, ema20, ema50, rsi):
     }
 
 
+def _session_opening_ranges(rows, timeframe_seconds):
+    """Pre-index completed UTC session ranges once; lookup is constant-time."""
+    ranges = {}
+    for row in rows:
+        timestamp = int(row["timestamp"])
+        day_start = timestamp - timestamp % 86400
+        seconds_of_day = timestamp - day_start
+        for session_name, start_hour, end_hour in (("LONDON", 7, 10), ("NEW_YORK", 13, 16)):
+            start = start_hour * 3600
+            end = end_hour * 3600
+            if start <= seconds_of_day < end:
+                key = (day_start, session_name)
+                current = ranges.get(key)
+                if current is None:
+                    ranges[key] = [1, row["high"], row["low"], timestamp]
+                else:
+                    current[0] += 1
+                    current[1] = max(current[1], row["high"])
+                    current[2] = min(current[2], row["low"])
+                    current[3] = timestamp
+    return ranges
+
+
 def generate_research_candidates(candles, *, symbol, timeframe_seconds,
                                  pip_size, spread_pips, max_holding_bars=16,
                                  spread_pips_by_utc_hour=None):
@@ -163,9 +186,13 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         raise ValueError("max_holding_bars must be a positive integer")
 
     rows = _validate(candles, timeframe_seconds)
+    session_ranges = _session_opening_ranges(rows, timeframe_seconds)
     candidates = []
+    rejections = []
     for signal_index in range(MIN_HISTORY, len(rows) - 1):
-        history = rows[:signal_index + 1]
+        # Every indicator and hypothesis below needs at most the latest 100 bars.
+        # Keeping a rolling causal window avoids copying the entire prefix per bar.
+        history = rows[max(0, signal_index - 99):signal_index + 1]
         signal_bar = history[-1]
         entry_bar = rows[signal_index + 1]
         from datetime import datetime, timezone
@@ -176,9 +203,6 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         atr_slow = _atr(history, 40)
         if atr <= 0 or atr_slow <= 0:
             continue
-        if spread * pip / atr > MAX_SPREAD_TO_ATR:
-            continue
-
         ema20 = _ema(closes[-80:], 20)
         ema50 = _ema(closes[-100:], 50)
         rsi = _rsi(closes)
@@ -325,21 +349,19 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
 
         # Session opening-range breakout: full completed London/NY range required;
         # only the first close through a boundary in the next four hours qualifies.
-        from datetime import datetime, timezone
-        signal_dt = datetime.fromtimestamp(int(signal_bar["timestamp"]), tz=timezone.utc)
-        day_start = int(signal_dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        signal_timestamp = int(signal_bar["timestamp"])
+        day_start = signal_timestamp - signal_timestamp % 86400
         previous_close = history[-2]["close"]
         for session_name, start_hour, end_hour in (("LONDON", 7, 10), ("NEW_YORK", 13, 16)):
-            range_start = day_start + start_hour * 3600
             range_end = day_start + end_hour * 3600
             expected_bars = (end_hour - start_hour) * 3600 // timeframe_seconds
-            session_bars = [row for row in history if range_start <= int(row["timestamp"]) < range_end]
-            if (len(session_bars) != expected_bars
-                    or int(session_bars[-1]["timestamp"]) + timeframe_seconds != range_end
-                    or not (range_end <= int(signal_bar["timestamp"]) < range_end + 4 * 3600)):
+            session_range = session_ranges.get((day_start, session_name))
+            if (session_range is None or session_range[0] != expected_bars
+                    or session_range[3] + timeframe_seconds != range_end
+                    or not (range_end <= signal_timestamp < range_end + 4 * 3600)):
                 continue
-            opening_high = max(row["high"] for row in session_bars)
-            opening_low = min(row["low"] for row in session_bars)
+            opening_high = session_range[1]
+            opening_low = session_range[2]
             if (close > opening_high + 0.05 * atr and previous_close <= opening_high
                     and close > signal_bar["open"] and close_location >= 0.70):
                 hypotheses.append((f"session_opening_range_breakout_{session_name.lower()}", "BUY"))
@@ -405,9 +427,39 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
                 hypotheses.append(("satan_failed_break_reclaim", "BUY"))
 
         entry = entry_bar["open"]
+        candidate_regime = (
+            "VOLATILITY_COMPRESSION" if compression else
+            "TREND" if abs(ema20 - ema50) / atr >= 0.5 else "RANGE_OR_MIXED"
+        )
+        utc_session = (
+            "ASIA" if utc_hour < 7 else
+            "LONDON" if utc_hour < 13 else
+            "NEW_YORK" if utc_hour < 21 else "ROLLOVER"
+        )
+        spread_to_atr = spread * pip / atr
         for strategy, direction in hypotheses:
+            # Evaluate the suppressor against each already-identified desired
+            # strategy opportunity. This preserves the same cost threshold while
+            # making rejected opportunities attributable to strategy/direction.
+            if spread_to_atr > MAX_SPREAD_TO_ATR:
+                rejections.append({
+                    "reason": "spread_to_atr_exceeded", "symbol": symbol.upper(),
+                    "strategy": strategy, "direction": direction,
+                    "regime": candidate_regime, "utc_session": utc_session,
+                    "utc_hour": utc_hour, "entry_timestamp": int(entry_bar["timestamp"]),
+                    "spread_pips": spread, "atr_price": atr,
+                    "spread_to_atr": round(spread_to_atr, 8),
+                    "threshold": MAX_SPREAD_TO_ATR,
+                })
+                continue
             adverse_gap = entry - close if direction == "BUY" else close - entry
             if adverse_gap > MAX_ENTRY_GAP_ATR * atr:
+                rejections.append({"reason": "adverse_entry_gap_exceeded", "symbol": symbol.upper(),
+                                   "strategy": strategy, "direction": direction,
+                                   "regime": candidate_regime, "utc_session": utc_session,
+                                   "utc_hour": utc_hour,
+                                   "entry_timestamp": int(entry_bar["timestamp"]),
+                                   "adverse_gap_atr": adverse_gap / atr})
                 continue
             risk = STOP_ATR * atr
             stop = entry - risk if direction == "BUY" else entry + risk
@@ -417,10 +469,8 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
                 "strategy": strategy,
                 "strategy_version": (f"{VERSION}:{strategy}:0.1" if strategy.startswith("satan_") else VERSION),
                 "symbol": symbol.upper(),
-                "regime": (
-                    "VOLATILITY_COMPRESSION" if compression else
-                    "TREND" if abs(ema20 - ema50) / atr >= 0.5 else "RANGE_OR_MIXED"
-                ),
+                "regime": candidate_regime,
+                "utc_session": utc_session,
                 "direction": direction,
                 "signal_index": signal_index,
                 "signal_timestamp": int(signal_bar["timestamp"]),
@@ -448,6 +498,8 @@ def generate_research_candidates(candles, *, symbol, timeframe_seconds,
         "generator_version": VERSION,
         "candidate_count": len(candidates),
         "candidates": candidates,
+        "rejected_candidate_count": len(rejections),
+        "rejections": rejections,
         "research_only": True,
         "execution_enabled": False,
         "orders_submitted": False,
