@@ -370,15 +370,20 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         trade for trade in specialist_validation
         if trade.get("independence_group") not in training_cluster_ids
     ]
+    # Primary specialist identity is pair × direction × regime. Session and
+    # exit profile remain available for secondary conditional analysis.
+    specialist_cell_fields = ("symbol", "direction", "regime")
     specialist_discovery = discover_specialists(
         specialist_training, min_trades=48, min_independent_clusters=30,
         min_edge_r=0.0, value_key="net_r", alpha=0.01,
+        cell_fields=specialist_cell_fields,
     )
     specialist_validation_report = validate_specialist_assignments(
         specialist_training, specialist_validation,
         min_trades=48, min_independent_clusters=30,
         validation_min_trades=24, validation_min_independent_clusters=15,
         min_edge_r=0.0, value_key="net_r", alpha=0.01,
+        cell_fields=specialist_cell_fields,
     )
     supervised_rows = supervised_dataset["rows"]
     check("before_supervised_model_evaluation")
