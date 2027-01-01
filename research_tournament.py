@@ -123,6 +123,8 @@ def simulate_candidate(candidate, candles, *, pip_size=0.0001, costs_pips=0.0):
         "signal_index": candidate.get("signal_index", entry_index),
         "exit_index": exit_index,
         "exit_reason": exit_reason,
+        "entry_price": round(entry, 10),
+        "exit_price": round(exit_price, 10),
         "gross_pips": round(gross, 6),
         "costs_pips": round(costs_pips, 6),
         "net_pips": round(net, 6),
