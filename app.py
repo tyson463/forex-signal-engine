@@ -2446,26 +2446,34 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 WHERE job_id=%s
             """, (json.dumps(summary, allow_nan=False), job_id))
     except ResearchPaused as exc:
-        # Pausing is not a failed attempt: retain the same durable job for resume.
-        # The exact pause reason distinguishes an operator pause from the one-hour work-slice limit.
+        # Both operator pauses and one-hour work-slice boundaries preserve the
+        # same durable job and its checkpoints. A budget boundary is a yield,
+        # not a terminal pause: leave it queued so the DB worker automatically
+        # starts the next bounded slice without another manual trigger.
+        budget_yield = str(exc) == "research_run_budget_reached"
         try:
             with _connect() as conn:
                 conn.execute("""
                     UPDATE research_tournament_jobs
-                    SET status=CASE WHEN %s THEN 'paused' ELSE 'queued' END,
+                    SET status=CASE WHEN %s THEN 'queued' ELSE 'paused' END,
                         attempts=GREATEST(attempts-1, 0),
                         market_data_released_at=NULL, error_code=%s,
-                        progress_stage=CASE WHEN %s THEN 'budget_paused' ELSE 'paused' END,
+                        progress_stage=CASE WHEN %s THEN 'budget_yielded' ELSE 'paused' END,
                         heartbeat_at=NULL, updated_at=NOW()
                     WHERE job_id=%s AND status IN ('starting','running')
                 """, (
-                    str(exc) == "research_run_budget_reached",
+                    budget_yield,
                     str(exc)[:80],
-                    str(exc) == "research_run_budget_reached",
+                    budget_yield,
                     job_id,
                 ))
+            if budget_yield:
+                logger.info(
+                    "RESEARCH_JOB stage=budget_slice_yielded_auto_resume_queued job_id=%s",
+                    job_id,
+                )
         except Exception:
-            logger.exception("Could not requeue paused research job; job_id=%s", job_id)
+            logger.exception("Could not persist research checkpoint handoff; job_id=%s", job_id)
     except Exception as exc:
         logger.exception("Research tournament job failed; job_id=%s", job_id)
         error_code = type(exc).__name__[:80]
