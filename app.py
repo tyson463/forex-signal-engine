@@ -45,7 +45,7 @@ from order_ledger import (
 from ctrader_session import build_demo_market_order_request
 from ctrader_expected_margin import candidate_margin_volumes, select_margin_compatible_volume, fetch_demo_expected_margin
 from ctrader_auth import select_demo_account
-from config import EXECUTION_SYMBOLS, MAJOR_PAIRS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
+from config import EXECUTION_SYMBOLS, MAJOR_PAIRS, RESEARCH_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
 from mtf_fallback_policy import select_mtf_fallback_symbol, should_run_mtf_fallback
 from m1_shadow_scanner import run_m1_shadow_scan
 from shadow_scan_schedule import due_research_timeframes
@@ -2320,7 +2320,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         history = fetch_demo_research_history(
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
-            symbols=list(MAJOR_PAIRS), period=timeframe,
+            symbols=list(RESEARCH_SYMBOLS), period=timeframe,
             count=500, pages=pages, timeout=25,
             authorized_accounts=accounts,
             resume_state=history_resume_state,
@@ -2334,7 +2334,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         progress("historical_candle_collection_complete")
         pip_sizes = {
             symbol: (0.01 if symbol.endswith("JPY") else 0.0001)
-            for symbol in MAJOR_PAIRS
+            for symbol in RESEARCH_SYMBOLS
         }
         progress("historical_spread_collection_start")
         with _connect() as checkpoint_conn:
@@ -2573,7 +2573,7 @@ def start_research_tournament(
             return {
                 "job_id": str(active_job_id), "status": str(active_status),
                 "timeframe": str(active_timeframe), "pages": int(active_pages),
-                "symbols": list(MAJOR_PAIRS), "reused_existing_job": True,
+                "symbols": list(RESEARCH_SYMBOLS), "reused_existing_job": True,
                 "research_only": True, "execution_enabled": False,
                 "orders_submitted": False,
             }
@@ -2584,7 +2584,7 @@ def start_research_tournament(
     logger.info("RESEARCH_QUEUE stage=job_queued job_id=%s timeframe=%s pages=%s", job_id, timeframe, pages)
     return {
         "job_id": job_id, "status": "queued", "timeframe": timeframe,
-        "pages": pages, "symbols": list(MAJOR_PAIRS),
+        "pages": pages, "symbols": list(RESEARCH_SYMBOLS),
         "research_only": True, "execution_enabled": False,
         "orders_submitted": False,
     }
@@ -2750,9 +2750,9 @@ def get_research_tournament_job(
     progress = {
         "stage": progress_stage or status,
         "history_symbols_completed": sum(1 for item in history_by_symbol.values() if item["complete"]),
-        "history_symbols_total": len(MAJOR_PAIRS),
+        "history_symbols_total": len(RESEARCH_SYMBOLS),
         "history_pages_fetched": sum(item["pages_fetched"] for item in history_by_symbol.values()),
-        "history_page_limit": int(pages) * len(MAJOR_PAIRS),
+        "history_page_limit": int(pages) * len(RESEARCH_SYMBOLS),
         "history_candles_saved": sum(item["candles_saved"] for item in history_by_symbol.values()),
         "history_by_symbol": history_by_symbol,
         "spread_symbols_completed": sum(1 for item in spread_by_symbol.values() if item["complete"]),
