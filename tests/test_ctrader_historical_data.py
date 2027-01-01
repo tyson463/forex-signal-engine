@@ -359,3 +359,6 @@ def test_resumable_quote_history_sanitizes_legacy_checkpoint_before_pairing(monk
     )
     assert result["paired_quote_count"] == 1
     assert result["price_out_of_range_tick_count"] == 2
+    assert result["tick_count_seen"] == 4
+    assert result["tick_count_accepted"] == 2
+    assert result["tick_count_rejected_price_guard"] == 2
