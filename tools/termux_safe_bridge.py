@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlparse
 
 API = "https://api.github.com"
 COMMANDS = {
@@ -46,6 +47,23 @@ def api(token: str, method: str, path: str, payload=None):
     with urllib.request.urlopen(req, timeout=30) as response:
         raw = response.read()
         return json.loads(raw) if raw else None
+
+
+def load_independent_recovery_database_url() -> tuple[str | None, str]:
+    """Load only the local Neon Recovery database; never inherit a service URL."""
+    credential = Path.home() / ".config" / "forex-signal-engine" / "research_database_url"
+    if not credential.is_file():
+        return None, "Recovery database credential file is missing; no database operation attempted."
+    import stat
+    if stat.S_IMODE(credential.stat().st_mode) & 0o077:
+        return None, "Recovery credential permissions are too open; run chmod 600 on research_database_url."
+    value = credential.read_text().strip()
+    parsed = urlparse(value)
+    if parsed.scheme not in {"postgres", "postgresql"} or not parsed.hostname:
+        return None, "Invalid local Recovery PostgreSQL URL; no database operation attempted."
+    if not parsed.hostname.endswith(".neon.tech") or parsed.path.strip("/") != "forex_engine":
+        return None, "Refusing database target: Termux research may connect only to the independent Neon forex_engine Recovery database, never Render."
+    return value, ""
 
 
 def run_research_download(repo: Path) -> tuple[int, str]:
@@ -131,16 +149,11 @@ def run_research_import(repo: Path) -> tuple[int, str]:
         return reset.returncode, output
 
     env = os.environ.copy()
-    if not env.get("DATABASE_URL"):
-        credential = Path.home() / ".config" / "forex-signal-engine" / "research_database_url"
-        if not credential.is_file():
-            return 2, output + "\\nDATABASE_URL unavailable. Store the Recovery research URL locally in ~/.config/forex-signal-engine/research_database_url (permissions 600); never paste it into GitHub or chat."
-        import stat
-        if stat.S_IMODE(credential.stat().st_mode) & 0o077:
-            return 2, output + "\\nCredential file permissions are too open; run chmod 600 on research_database_url."
-        env["DATABASE_URL"] = credential.read_text().strip()
-    if not env["DATABASE_URL"].startswith(("postgres://", "postgresql://")):
-        return 2, output + "\\nInvalid local Recovery DATABASE_URL format; no import attempted."
+    env.pop("DATABASE_URL", None)
+    database_url, error = load_independent_recovery_database_url()
+    if error:
+        return 2, output + "\\n" + error
+    env["DATABASE_URL"] = database_url
     env["REPO_DIR"] = str(worktree)
     command = ["bash", "tools/import_research_fx_universe.sh", str(Path.home() / "forex-research-universe")]
     result = subprocess.run(
@@ -174,16 +187,11 @@ def run_research_once(repo: Path) -> tuple[int, str]:
     if reset.returncode:
         return reset.returncode, output
     env = os.environ.copy()
-    if not env.get("DATABASE_URL"):
-        credential = Path.home() / ".config" / "forex-signal-engine" / "research_database_url"
-        if not credential.is_file():
-            return 2, output + "\\nRecovery DATABASE_URL credential file is missing; no research run attempted."
-        import stat
-        if stat.S_IMODE(credential.stat().st_mode) & 0o077:
-            return 2, output + "\\nCredential file permissions are too open; run chmod 600 on research_database_url."
-        env["DATABASE_URL"] = credential.read_text().strip()
-    if not env["DATABASE_URL"].startswith(("postgres://", "postgresql://")):
-        return 2, output + "\\nInvalid local Recovery DATABASE_URL format; no research run attempted."
+    env.pop("DATABASE_URL", None)
+    database_url, error = load_independent_recovery_database_url()
+    if error:
+        return 2, output + "\\n" + error
+    env["DATABASE_URL"] = database_url
     env["GIT_COMMIT_SHA"] = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=worktree, text=True,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
