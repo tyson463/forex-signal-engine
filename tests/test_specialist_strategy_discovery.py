@@ -138,3 +138,24 @@ def test_candidate_without_holdout_data_is_unverified_not_selected():
     assert result["unseen_candidate_cells"] == 1
     assert len(result["unverified_candidate_cells"]) == 1
     assert result["validated_specialist_cells"] == []
+
+
+def test_validation_exposes_spread_proxy_risk_metrics_for_shadow_replay():
+    training = []
+    validation = []
+    for i in range(40):
+        a = sample("trend", "EURUSD", "BUY", "TREND", "LONDON", "FIXED", 0.8, f"train-{i}")
+        a.update({"entry_timestamp": 1000 + i * 100, "exit_timestamp": 1050 + i * 100})
+        training.append(a)
+        b = sample("trend", "EURUSD", "BUY", "TREND", "LONDON", "FIXED", 0.6, f"validation-{i}")
+        b.update({"entry_timestamp": 100000 + i * 100, "exit_timestamp": 100050 + i * 100})
+        validation.append(b)
+    result = validate_specialist_assignments(
+        training, validation, min_trades=30, min_independent_clusters=30,
+        cell_fields=("symbol", "direction", "regime"),
+    )
+    row = result["validation_results"][0]
+    assert row["risk_metrics_status"] == "COMPLETE_SPREAD_PROXY_ONLY"
+    assert row["profit_factor"] == "INF"
+    assert row["max_drawdown_r"] == 0.0
+    assert row["risk_metrics_cost_coverage"].startswith("SPREAD_ONLY")

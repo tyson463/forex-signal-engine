@@ -41,7 +41,7 @@ def test_specialist_discovery_uses_bounded_time_blocks_not_transitive_overlap_ch
     # Every full specialist cell now sees multiple bounded independent blocks,
     # rather than the single transitive overlap component.
     cells = result["specialist_discovery"]["strategy_cell_results"]
-    assert cells
+    assert cells, result["specialist_partition_counts"]
     assert max(cell["independent_cluster_count"] for cell in cells) > 30
     assert result["orders_submitted"] is False
     assert result["execution_enabled"] is False

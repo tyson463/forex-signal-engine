@@ -3,14 +3,33 @@
 # Validation trigger: exercise production quote paging and market-data lease safeguards.
 from __future__ import annotations
 
+import hashlib
+import json
+import math
+from datetime import datetime, timezone
+
 from candidate_generator import generate_research_candidates
 PERIOD_SECONDS = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400}
 from research_tournament import (evaluate_directional_tournament, evaluate_tournament,
                                   evaluate_walk_forward, simulate_candidate)
-from research_dataset import (assign_overlapping_market_groups, assign_time_block_market_groups, build_context_supervised_dataset)
+from research_dataset import (assign_overlapping_market_groups, assign_time_block_market_groups, build_context_supervised_dataset, count_overlapping_market_groups)
 from research_model import evaluate_supervised_walk_forward
 from specialist_strategy_discovery import (discover_specialists, validate_specialist_assignments)
 from research_promotion_gate import (DEFAULT_STRATEGIES, promotion_gate, rank_strategy_cells, rolling_purged_oos)
+from full_ecosystem_report import build_full_ecosystem_report
+from global_portfolio_risk import build_global_portfolio_risk_report
+from conditional_strategy_orchestrator import replay_conditional_strategy_switching, normalize_validated_specialist
+
+
+def _canonical_research_value(value):
+    """Normalize non-finite report metrics before deterministic hashing."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return "INF" if value > 0 else "-INF" if value < 0 else "NAN"
+    if isinstance(value, dict):
+        return {str(key): _canonical_research_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_research_value(item) for item in value]
+    return value
 
 
 def _utc_session(timestamp):
@@ -26,6 +45,179 @@ def _utc_session(timestamp):
     if hour < 21:
         return "NEW_YORK_UTC"
     return "ROLLOVER_UTC"
+
+
+def _build_independent_switching_replay(
+    validation_report, validation_trades, replay_trades, *,
+    switch_margin_r=0.05, minimum_dwell_seconds=900,
+    maximum_evidence_age_seconds=30 * 86400, maximum_drawdown_r=2.0,
+    confirmation_cycles=2, minimum_trades=24, minimum_independent_clusters=15,
+):
+    """Build a strictly later replay set using candidates validated on a prior holdout."""
+    if not isinstance(validation_report, dict):
+        raise ValueError("specialist validation report is required")
+    validation_rows = validation_report.get("validation_results")
+    if not isinstance(validation_rows, list):
+        raise ValueError("specialist validation results are missing")
+
+    hash_rows = []
+    for row in validation_trades:
+        hash_rows.append({
+            field: row.get(field) for field in (
+                "strategy", "strategy_version", "symbol", "direction", "regime",
+                "session", "exit_profile", "entry_timestamp", "exit_timestamp",
+                "independence_group", "net_r",
+            )
+        })
+    canonical = {
+        "specialist_validation": validation_report,
+        "validation_observations": sorted(
+            hash_rows,
+            key=lambda row: (
+                str(row.get("symbol")), str(row.get("direction")),
+                str(row.get("strategy")), str(row.get("strategy_version")),
+                int(row.get("entry_timestamp") or 0),
+            ),
+        ),
+    }
+    validation_data_hash = hashlib.sha256(
+        json.dumps(
+            _canonical_research_value(canonical),
+            sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+
+    cell_fields = ("symbol", "direction", "regime")
+    candidates_by_cell = {}
+    for row in validation_rows:
+        if (not isinstance(row, dict) or row.get("status") != "VALIDATED_FOR_THIS_CELL"
+                or row.get("risk_metrics_status") != "COMPLETE_SPREAD_PROXY_ONLY"
+                or row.get("max_drawdown_r") is None):
+            continue
+        identity = tuple(row.get(field) for field in cell_fields)
+        matching = [
+            trade for trade in validation_trades
+            if tuple(trade.get(field) for field in cell_fields) == identity
+            and trade.get("strategy") == row.get("strategy")
+            and trade.get("strategy_version") == row.get("strategy_version")
+        ]
+        if not matching:
+            continue
+        validated_at_seconds = max(float(trade["exit_timestamp"]) for trade in matching)
+        validated_at = datetime.fromtimestamp(
+            validated_at_seconds, tz=timezone.utc
+        ).isoformat()
+        risk_metrics = {**row, "validation_data_hash": validation_data_hash}
+        candidate = normalize_validated_specialist(
+            row, risk_metrics, validation_data_hash=validation_data_hash,
+            validated_at=validated_at,
+        )
+        candidates_by_cell.setdefault(identity, []).append(candidate)
+
+    grouped = {}
+    for trade in replay_trades:
+        cell = tuple(trade.get(field) for field in cell_fields)
+        # Session and exit profile remain secondary replay strata.
+        key = cell + (
+            str(trade.get("session", "UNKNOWN")),
+            str(trade.get("exit_profile", "UNKNOWN")),
+            int(trade["entry_timestamp"]),
+        )
+        grouped.setdefault(key, []).append(trade)
+
+    config = {
+        "walk_forward_verified": True,
+        "calibration_id": f"independent-switch-replay-v1:{validation_data_hash[:16]}",
+        "validation_data_hash": validation_data_hash,
+        "switch_margin_r": switch_margin_r,
+        "minimum_dwell_seconds": minimum_dwell_seconds,
+        "maximum_evidence_age_seconds": maximum_evidence_age_seconds,
+        "maximum_drawdown_r": maximum_drawdown_r,
+        "confirmation_cycles": confirmation_cycles,
+        "minimum_independent_clusters": minimum_independent_clusters,
+        "minimum_trades": minimum_trades,
+    }
+    events = []
+    for key, trades in sorted(grouped.items(), key=lambda item: (item[0][-1], item[0][0])):
+        cell = key[:len(cell_fields)]
+        if cell not in candidates_by_cell:
+            continue
+        timestamp = key[-1]
+        context = dict(zip(cell_fields, cell))
+        context["session"] = key[-3]
+        context["exit_profile"] = key[-2]
+        context["historical_replay"] = True
+        context["historical_data_quality_ok"] = True
+        context["regime_confidence_mode"] = "RULE_BASED_LABEL_ONLY_NOT_A_PROBABILITY"
+        outcome_groups = {}
+        for trade in trades:
+            outcome_key = (trade["strategy"], trade["strategy_version"])
+            outcome_groups.setdefault(outcome_key, []).append(float(trade["net_r"]))
+        outcomes = [{
+            **dict(zip(("strategy", "strategy_version"), identity)),
+            **context,
+            "net_r": round(sum(values) / len(values), 8),
+        } for identity, values in sorted(outcome_groups.items())]
+        opportunity_id = hashlib.sha256(
+            json.dumps(key, separators=(",", ":"), default=str).encode("utf-8")
+        ).hexdigest()
+        events.append({
+            "opportunity_id": opportunity_id,
+            "timestamp": timestamp,
+            "context": context,
+            "candidates": candidates_by_cell.get(cell, []),
+            "outcomes": outcomes,
+        })
+
+    if not events:
+        return {
+            "status": "NO_INDEPENDENT_REPLAY_OPPORTUNITIES",
+            "validation_data_hash": validation_data_hash,
+            "event_count": 0,
+            "candidate_cell_count": len(candidates_by_cell),
+            "research_only": True, "execution_enabled": False,
+            "orders_submitted": False, "live_trading_enabled": False,
+        }
+    report = replay_conditional_strategy_switching(events, config=config)
+    independent_clusters = len({
+        trade.get("independence_group") for trade in replay_trades
+        if isinstance(trade.get("independence_group"), str)
+        and trade.get("independence_group").strip()
+    })
+    paired_count = report["paired_opportunity_comparison"]["count"]
+    if independent_clusters < 30:
+        evidence_status = "INSUFFICIENT_INDEPENDENT_REPLAY_CLUSTERS"
+    elif paired_count < 30:
+        evidence_status = "INSUFFICIENT_PAIRED_OPPORTUNITIES"
+    elif report["switch_count"] < 5:
+        evidence_status = "INSUFFICIENT_SWITCH_EVENTS"
+    else:
+        evidence_status = "ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY"
+    return {
+        **report,
+        "status": "REPLAY_COMPLETED",
+        "evidence_status": evidence_status,
+        "research_review_eligible": evidence_status == "ELIGIBLE_FOR_RESEARCH_REVIEW_ONLY",
+        "promotion_eligible": False,
+        "live_trading_enabled": False,
+        "validation_data_hash": validation_data_hash,
+        "candidate_cell_count": len(candidates_by_cell),
+        "validation_observation_count": len(validation_trades),
+        "independent_holdout_observation_count": len(replay_trades),
+        "independent_replay_cluster_count": independent_clusters,
+        "minimum_evidence_requirements": {
+            "independent_replay_clusters": 30,
+            "paired_opportunities": 30,
+            "switch_events": 5,
+        },
+        "policy_config": config,
+        "holdout_partition": "chronologically_later_20_percent_after_separate_20_percent_specialist_validation",
+        "cost_model": "per_trade_spread_only_proxy_commission_slippage_swap_excluded",
+        "regime_confidence_mode": "RULE_BASED_LABEL_ONLY_NOT_A_PROBABILITY",
+        "historical_replay_only": True,
+    }
+
+
 
 
 def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
@@ -151,6 +343,8 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
                         "symbol": symbol, "timeframe": period,
                         "strategy": candidate["strategy"],
                         "regime": candidate["regime"],
+                        "entry_price": float(candidate["entry_price"]),
+                        "timeframe": period,
                         "direction": candidate["direction"],
                         "market_context": candidate.get("market_context"),
                         "strategy_version": candidate["strategy_version"],
@@ -231,11 +425,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         }
 
     check("before_global_validation")
-    # Keep overlap components for the legacy per-segment diagnostics only.
-    # Specialist discovery must use the same bounded, cross-symbol UTC market
-    # blocks as the supervised dataset; transitive overlap chains can otherwise
-    # collapse long runs of distinct opportunities into one evidence cluster.
-    overlap_clustered_trades = assign_overlapping_market_groups(all_trades)
+    # Count overlap components without copying every trade dictionary.
     # Preserve a daily audit trail for every simulated outcome. Values are in
     # pips and R; no account-currency conversion is implied by these metrics.
     from collections import defaultdict
@@ -321,9 +511,7 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
     )
     supervised_trades = time_blocked_trades
     supervised_dataset = build_context_supervised_dataset(supervised_trades)
-    overlap_group_count = len({
-        trade["independence_group"] for trade in overlap_clustered_trades
-    })
+    overlap_group_count = count_overlapping_market_groups(all_trades)
     time_block_group_count = len({
         trade["independence_group"] for trade in time_blocked_trades
     })
@@ -346,39 +534,62 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         specialist_rolling_oos, max_promotions=2, min_passing_folds=3,
     )
 
-    # Fit on the first 70% of each contiguous segment; score only the untouched
-    # final 30%. Training labels must finish before the split; holdout labels
-    # must start and finish within the holdout. Gaps never join segments.
+    # Three strictly chronological partitions: 70% specialist training,
+    # 15% specialist validation, and later 15% independent switching replay.
+    # A market-event group may appear in only one partition.
     specialist_training = []
     specialist_validation = []
+    specialist_switching_holdout = []
     for trade in time_blocked_trades:
         segment_key = (trade["symbol"], trade["segment_number"])
         segment_length = segment_lengths.get(segment_key)
         if not segment_length:
             continue
-        split = int(segment_length * 0.70)
-        if trade["label_end_index"] < split:
+        training_split = int(segment_length * 0.70)
+        validation_split = int(segment_length * 0.85)
+        if trade["label_end_index"] < training_split:
             specialist_training.append(trade)
-        elif trade["entry_index"] >= split and trade["label_end_index"] < segment_length:
+        elif (trade["entry_index"] >= training_split
+              and trade["label_end_index"] < validation_split):
             specialist_validation.append(trade)
-    # Purge any holdout observation sharing a market-event cluster with training.
-    training_cluster_ids = {
-        trade.get("independence_group") for trade in specialist_training
-        if trade.get("independence_group")
+        elif (trade["entry_index"] >= validation_split
+              and trade["label_end_index"] < segment_length):
+            specialist_switching_holdout.append(trade)
+
+    partitions = (specialist_training, specialist_validation, specialist_switching_holdout)
+    # Count a group once per partition, not once per trade. A block naturally
+    # contains many trades; only a block represented in multiple partitions
+    # must be purged.
+    group_partition_counts = {}
+    for partition_rows in partitions:
+        partition_groups = {
+            trade.get("independence_group") for trade in partition_rows
+            if trade.get("independence_group")
+        }
+        for group in partition_groups:
+            group_partition_counts[group] = group_partition_counts.get(group, 0) + 1
+    shared_groups = {
+        group for group, count in group_partition_counts.items() if count > 1
     }
-    specialist_validation = [
-        trade for trade in specialist_validation
-        if trade.get("independence_group") not in training_cluster_ids
-    ]
+    specialist_training = [r for r in specialist_training if r.get("independence_group") not in shared_groups]
+    specialist_validation = [r for r in specialist_validation if r.get("independence_group") not in shared_groups]
+    specialist_switching_holdout = [r for r in specialist_switching_holdout if r.get("independence_group") not in shared_groups]
+
+    specialist_cell_fields = ("symbol", "direction", "regime")
     specialist_discovery = discover_specialists(
         specialist_training, min_trades=48, min_independent_clusters=30,
         min_edge_r=0.0, value_key="net_r", alpha=0.01,
+        cell_fields=specialist_cell_fields,
     )
     specialist_validation_report = validate_specialist_assignments(
         specialist_training, specialist_validation,
         min_trades=48, min_independent_clusters=30,
         validation_min_trades=24, validation_min_independent_clusters=15,
         min_edge_r=0.0, value_key="net_r", alpha=0.01,
+        cell_fields=specialist_cell_fields,
+    )
+    conditional_strategy_switching_replay = _build_independent_switching_replay(
+        specialist_validation_report, specialist_validation, specialist_switching_holdout,
     )
     supervised_rows = supervised_dataset["rows"]
     check("before_supervised_model_evaluation")
@@ -424,7 +635,17 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "orders_submitted": False,
     }
 
+    global_portfolio_risk_report = build_global_portfolio_risk_report(time_blocked_trades)
+
+    full_ecosystem_report = build_full_ecosystem_report(
+        time_blocked_trades, rejected_candidates=rejected_candidates,
+        strategy_universe=strategy_universe, rolling_oos=specialist_rolling_oos,
+        symbols=tuple(history_result["history"].keys()),
+    )
+
     return {
+        "full_ecosystem_report": full_ecosystem_report,
+        "global_portfolio_risk_report": global_portfolio_risk_report,
         "symbols": symbol_reports, "trade_count": len(all_trades),
         "trades": all_trades, "tournament": evaluate_tournament(all_trades),
         "directional_tournament": evaluate_directional_tournament(all_trades),
@@ -433,6 +654,13 @@ def run_research_tournament(history_result, *, pip_sizes, spreads_pips,
         "specialist_rolling_oos": specialist_rolling_oos,
         "specialist_promotion_gate": specialist_promotion_gate,
         "specialist_validation": specialist_validation_report,
+        "conditional_strategy_switching_replay": conditional_strategy_switching_replay,
+        "specialist_partition_counts": {
+            "training_observations": len(specialist_training),
+            "specialist_validation_observations": len(specialist_validation),
+            "independent_switching_holdout_observations": len(specialist_switching_holdout),
+            "shared_market_event_clusters_purged": len(shared_groups),
+        },
         "cost_sensitivity": {
             "baseline": evaluate_tournament(all_trades),
             "spread_1_5x": evaluate_tournament(all_trades, value_key="stress_net_pips_1_5x_spread"),

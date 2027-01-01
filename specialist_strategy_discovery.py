@@ -21,6 +21,22 @@ def _number(value, name):
     return float(value)
 
 
+def _normalize_cell_fields(fields):
+    """Validate the specialist scope; defaults preserve the legacy full context."""
+    if fields is None:
+        return CELL_FIELDS
+    if not isinstance(fields, (list, tuple)) or not fields:
+        raise ValueError("cell_fields must be a non-empty list or tuple")
+    normalized = tuple(fields)
+    if len(set(normalized)) != len(normalized) or any(
+        field not in CELL_FIELDS for field in normalized
+    ):
+        raise ValueError("cell_fields must contain unique supported fields")
+    if not {"symbol", "direction", "regime"} <= set(normalized):
+        raise ValueError("cell_fields must include symbol, direction and regime")
+    return normalized
+
+
 def _identity(row, fields):
     values = []
     for field in fields:
@@ -72,7 +88,8 @@ def _stats(values, *, comparisons, alpha=0.01):
 
 
 def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
-                         min_edge_r=0.0, value_key="net_r", alpha=0.01):
+                         min_edge_r=0.0, value_key="net_r", alpha=0.01,
+                         cell_fields=None):
     """Discover eligible specialists from TRAINING outcomes only.
 
     The output is a research shortlist, never an execution allowlist. Each
@@ -90,6 +107,7 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
     if not 0 < alpha < 0.5:
         raise ValueError("alpha must be between 0 and 0.5")
 
+    fields = _normalize_cell_fields(cell_fields)
     grouped = {}
     for row in trades:
         if not isinstance(row, dict):
@@ -100,7 +118,7 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
         version = row.get(VERSION_FIELD)
         if not isinstance(version, str) or not version.strip():
             raise ValueError("strategy_version is required and must be a non-empty string")
-        cell = _identity(row, CELL_FIELDS)
+        cell = _identity(row, fields)
         _number(row.get(value_key), value_key)
         grouped.setdefault((strategy.strip(), version.strip()) + cell, []).append(row)
 
@@ -129,7 +147,7 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
         reports.append({
             "strategy": strategy,
             "strategy_version": strategy_version,
-            **dict(zip(CELL_FIELDS, cell)),
+            **dict(zip(fields, cell)),
             "trade_count": trade_count,
             **stats,
             "status": status,
@@ -140,7 +158,7 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
     # One specialist per exact cell; retain every losing candidate in reports.
     by_cell = {}
     for report in reports:
-        key = tuple(report[field] for field in CELL_FIELDS)
+        key = tuple(report[field] for field in fields)
         if report["status"] == "RESEARCH_CANDIDATE":
             by_cell.setdefault(key, []).append(report)
     assignments = []
@@ -150,7 +168,7 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
             item["strategy"], item["strategy_version"],
         ))
         assignments.append({
-            **dict(zip(CELL_FIELDS, key)),
+            **dict(zip(fields, key)),
             "strategy": winner["strategy"],
             "strategy_version": winner["strategy_version"],
             "training_lower_bound_r": winner["adjusted_lower_bound_r"],
@@ -160,16 +178,16 @@ def discover_specialists(trades, *, min_trades=48, min_independent_clusters=30,
         })
 
     return {
-        "version": "specialist-discovery-0.1",
-        "cell_fields": list(CELL_FIELDS),
+        "version": "specialist-discovery-0.2",
+        "cell_fields": list(fields),
         "candidate_cells": assignments,
         "strategy_cell_results": reports,
         "excluded_strategy_cells": [
-            {field: row[field] for field in ("strategy", "strategy_version") + CELL_FIELDS}
+            {field: row[field] for field in ("strategy", "strategy_version") + fields}
             for row in reports if row["status"] == "EXCLUDE_THIS_CELL"
         ],
         "insufficient_evidence_cells": [
-            {field: row[field] for field in ("strategy",) + CELL_FIELDS}
+            {field: row[field] for field in ("strategy",) + fields}
             for row in reports if row["status"] == "INSUFFICIENT_EVIDENCE"
         ],
         "inference_family": {
@@ -199,13 +217,14 @@ def validate_specialist_assignments(
     bound is FAILED_VALIDATION for that cell only.
     """
     shortlist = discover_specialists(training_trades, **discovery_options)
-    selected = {(tuple(row[field] for field in CELL_FIELDS), row["strategy"], row["strategy_version"]): row
+    fields = tuple(shortlist["cell_fields"])
+    selected = {(tuple(row[field] for field in fields), row["strategy"], row["strategy_version"]): row
                 for row in shortlist["candidate_cells"]}
     grouped = {}
     for row in validation_trades:
         if not isinstance(row, dict):
             raise ValueError("each validation trade must be a mapping")
-        cell = _identity(row, CELL_FIELDS)
+        cell = _identity(row, fields)
         strategy = row.get("strategy")
         if not isinstance(strategy, str) or not strategy.strip():
             raise ValueError("validation strategy is required")
@@ -234,26 +253,49 @@ def validate_specialist_assignments(
         status = ("UNVERIFIED" if not enough else
                   "VALIDATED_FOR_THIS_CELL" if lower is not None and lower > 0 else
                   "FAILED_VALIDATION_FOR_THIS_CELL")
+        risk_rows = [
+            row for row in rows
+            if isinstance(row.get("entry_timestamp"), (int, float))
+            and not isinstance(row.get("entry_timestamp"), bool)
+            and isinstance(row.get(value_key), (int, float))
+            and not isinstance(row.get(value_key), bool)
+        ]
+        risk_complete = bool(rows) and len(risk_rows) == len(rows)
+        ordered = sorted(risk_rows, key=lambda row: int(row["entry_timestamp"]))
+        returns = [float(row[value_key]) for row in ordered]
+        gross_profit = sum(value for value in returns if value > 0)
+        gross_loss = -sum(value for value in returns if value < 0)
+        equity = peak = drawdown = 0.0
+        for value in returns:
+            equity += value
+            peak = max(peak, equity)
+            drawdown = max(drawdown, peak - equity)
         results.append({
             "strategy": strategy, "strategy_version": strategy_version,
-            **dict(zip(CELL_FIELDS, cell)),
+            **dict(zip(fields, cell)),
             "trade_count": trade_count, **stats, "status": status,
+            "profit_factor": (round(gross_profit / gross_loss, 6)
+                              if gross_loss else ("INF" if gross_profit else None)),
+            "max_drawdown_r": round(drawdown, 6) if risk_complete else None,
+            "risk_metrics_status": "COMPLETE_SPREAD_PROXY_ONLY" if risk_complete else "INCOMPLETE",
+            "risk_metrics_cost_coverage": "SPREAD_ONLY; COMMISSION_SLIPPAGE_FINANCING_UNKNOWN",
             "research_only": True, "execution_enabled": False,
         })
     validated = [
-        {field: row[field] for field in ("strategy", "strategy_version") + CELL_FIELDS}
+        {field: row[field] for field in ("strategy", "strategy_version") + fields}
         for row in results if row["status"] == "VALIDATED_FOR_THIS_CELL"
     ]
     failed = [
-        {field: row[field] for field in ("strategy", "strategy_version") + CELL_FIELDS}
+        {field: row[field] for field in ("strategy", "strategy_version") + fields}
         for row in results if row["status"] == "FAILED_VALIDATION_FOR_THIS_CELL"
     ]
     unverified = [
-        {field: row[field] for field in ("strategy", "strategy_version") + CELL_FIELDS}
+        {field: row[field] for field in ("strategy", "strategy_version") + fields}
         for row in results if row["status"] == "UNVERIFIED"
     ]
     return {
-        "version": "specialist-validation-0.2",
+        "version": "specialist-validation-0.3",
+        "cell_fields": list(fields),
         "training_candidate_count": len(selected),
         "validation_results": results,
         "validated_specialist_cells": validated,

@@ -89,6 +89,15 @@ def test_promotion_gate_never_selects_more_than_two_and_never_enables_execution(
     assert result["promotion_candidates"][0]["strategy"] == "atr_extension_snapback"
     assert len(result["promotion_candidates"][0]["validated_cells"]) == 4
     assert result["all_other_strategies_retained_in_research"] is True
+    # Missing commission/slippage/swap/conversion must not erase a research
+    # candidate; this gate uses spread-proxy evidence only.
+    assert result["promotion_candidates"][0]["cost_status"] == (
+        "UNKNOWN_COSTS_DO_NOT_BLOCK_RESEARCH_CANDIDATE"
+    )
+    assert result["promotion_candidates"][0]["all_in_cost_qualified"] is False
+    assert result["cost_policy"]["unknown_costs_block_research_candidates"] is False
+    assert result["cost_policy"]["performance_basis"] == "SPREAD_PROXY_ONLY"
+    assert result["cost_policy"]["production_or_live_authority"] is False
     assert result["execution_enabled"] is False
     assert result["orders_submitted"] is False
 
