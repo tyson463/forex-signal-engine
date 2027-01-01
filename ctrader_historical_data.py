@@ -917,10 +917,16 @@ def fetch_demo_historical_quote_history_resumable(
         if not isinstance(resume_state, dict) or any(resume_state.get(k) != v for k, v in identity.items()):
             raise CTraderAuthError("Saved historical quote checkpoint does not match this request.")
         state.update(resume_state)
-        # Older durable checkpoints predate these diagnostic counters.
-        state.setdefault("tick_count_seen", 0)
-        state.setdefault("tick_count_accepted", 0)
-        state.setdefault("tick_count_rejected_price_guard", 0)
+        # Older durable checkpoints predate these diagnostic counters. Seed
+        # counts from their already-retained ticks and cumulative rejects so
+        # the first post-upgrade checkpoint remains an honest total.
+        legacy_accepted = sum(
+            len(state.get(key, [])) for key in ("bid_ticks", "ask_ticks")
+        )
+        legacy_rejected = int(state.get("price_out_of_range_tick_count", 0))
+        state.setdefault("tick_count_seen", legacy_accepted + legacy_rejected)
+        state.setdefault("tick_count_accepted", legacy_accepted)
+        state.setdefault("tick_count_rejected_price_guard", legacy_rejected)
         state.setdefault("price_guard_rejected_min", None)
         state.setdefault("price_guard_rejected_max", None)
         state.setdefault("price_guard_rejected_samples", [])
@@ -956,7 +962,9 @@ def fetch_demo_historical_quote_history_resumable(
                     if price < price_guard_low or price > price_guard_high:
                         state["price_out_of_range_tick_count"] += 1
                         state["tick_count_rejected_price_guard"] += 1
-                        state["tick_count_seen"] += 1
+                        state["tick_count_accepted"] = max(
+                            0, state["tick_count_accepted"] - 1
+                        )
                         state["price_guard_rejected_min"] = (
                             price if state["price_guard_rejected_min"] is None
                             else min(state["price_guard_rejected_min"], price)
