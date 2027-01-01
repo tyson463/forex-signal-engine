@@ -1,41 +1,50 @@
-# Safe Termux development bridge
+# Termux independent-research bridge
 
-This helper lets ChatGPT queue a **small, fixed set of development checks** through GitHub issue #186. A Termux process polls the issue, synchronizes the configured research branch with `git pull --ff-only`, runs one allowlisted check, and posts its output back to the issue.
+This helper lets the authorized GitHub actor queue a small, fixed set of tasks through issue #186. A Termux process polls that issue, synchronizes only the configured independent-research branch, runs an allowlisted task, and posts its output back to the issue.
 
-It is deliberately not remote shell access:
-- No arbitrary shell text, file editing, package installation, or command arguments from comments.
-- No cTrader/broker credentials, trading, order placement, Neon/database access, research-run toggles, or deployment.
+## Strict separation from Render
+
+- This bridge is for the standalone independent-research workflow only.
+- It does not call Render APIs, Render URLs, deploy hooks, Render services, or Render databases.
+- Research import and one-shot execution may connect only to the local credential file `~/.config/forex-signal-engine/research_database_url`, and the bridge verifies that its endpoint is a Neon host and its database name is `forex_engine`.
+- An inherited `DATABASE_URL` environment variable is discarded. A Render database URL is rejected.
+- The independent runner uses its own job records, outcome store, and lock. It does not merge with Render research jobs or results.
+- No cTrader credentials, broker access, order placement, trading, or live-trading switch is exposed by this bridge.
+
+## Security model
+
+- No arbitrary shell text, command arguments, file editing, or user-selected branch refs are accepted from issue comments.
 - Only the exact configured GitHub actor can trigger tasks.
-- Commands are limited to status, the market-data unit tests, the full pytest suite, and Python compile-check.
-- The GitHub token is read from `GH_TOKEN` in the process environment and is never written to the repository.
+- Commands are fixed in the script: `status`, `market-data-tests`, `all-tests`, `compile-check`, `install-test-deps`, `research-data-download`, `research-data-import`, `research-run-once`, `research-data-audit`, `research-data-gap-diagnosis`, and `research-data-recovery-plan`.
+- Data download writes local files only. Import and one-shot research use the verified local Neon Recovery database. Audit, gap diagnosis, and recovery-plan tasks are read-only.
+- The GitHub token is read from `GH_TOKEN` in the process environment and is never written to the repository. Give it only Issues read/write permission for this repository; do not grant Contents, Actions, Administration, or workflow permissions.
 
 ## One-time setup on Termux
 
-Create a fine-grained GitHub token for `tyson463/forex-signal-engine` with **Issues: read and write** only. The repository is public, so branch synchronization does not need repository write access. Do not grant Contents write, Actions, Administration, or workflow permissions. Keep it private.
+Create a fine-grained GitHub token for `tyson463/forex-signal-engine` with **Issues: read and write** only. Store the Recovery database URL locally at `~/.config/forex-signal-engine/research_database_url` with file permissions `600`. The URL must point to the independent Neon `forex_engine` Recovery database. Never paste credentials into issue comments, GitHub files, or chat.
 
 From the repository directory:
 
 ```bash
 python -m pip install --upgrade pip
-export GH_TOKEN='PASTE_TOKEN_HERE'
+export GH_TOKEN='[set securely in this Termux session]'
 python tools/termux_safe_bridge.py --repo "$HOME/forex-signal-engine" --branch research/independent-market-data-pipeline --issue 186 --actor tyson463
 ```
 
-Keep that process running. For a more persistent session, run it inside `tmux` if installed. Do not put the token in shell history: instead enter it with a hidden prompt and export it in the current session.
+Keep the process running while you want the queue active. It does not run when Termux is stopped. Do not put the token in shell history; enter it using a hidden prompt and export it only in the current session.
 
 ## Queue a task
 
-Add a comment to https://github.com/tyson463/forex-signal-engine/issues/186 containing exactly one of:
+Add a comment to https://github.com/tyson463/forex-signal-engine/issues/186 containing exactly one supported command, for example:
 
 - `!termux run status`
-- `!termux run market-data-tests`
-- `!termux run all-tests`
-- `!termux run compile-check`
+- `!termux run research-data-audit`
+- `!termux run research-data-download`
+- `!termux run research-data-import`
+- `!termux run research-run-once`
 
-The runner posts the result as a new comment on that issue. It processes each comment once using a cursor stored in `~/.forex-termux-bridge-state.json`.
+The download task uses a fixed start date and ends on the latest completed UTC day. The one-shot task runs only the standalone independent research runner. It does not enable the global runtime switch or submit orders. The runner posts task status and output as a new issue comment and records the last processed comment ID in `~/.forex-termux-bridge-state.json`.
 
-## Stop
+## Stop and revoke
 
-Press Ctrl+C in Termux. Revoke the GitHub token in GitHub settings if the phone is lost or the token is exposed.
-
-This bridge is for development verification only. It does not give ChatGPT direct access to the Android filesystem and it cannot operate while the Termux process is stopped.
+Press Ctrl+C in Termux. Revoke the GitHub token in GitHub settings if the phone is lost or the token is exposed. This bridge is not direct ChatGPT access to the Android filesystem.
