@@ -1,0 +1,147 @@
+name: Verified Neon Recovery Transfer
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_transfer:
+        description: "Confirm SOURCE_DATABASE_URL is the original and RECOVERY_DATABASE_URL is the separate Recovery database"
+        required: true
+        type: boolean
+        default: false
+      confirm_target_replacement:
+        description: "Confirm the workflow may replace all objects in the Recovery database public schema"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forex-neon-recovery-transfer
+  cancel-in-progress: false
+
+jobs:
+  transfer:
+    if: ${{ inputs.confirm_transfer == true && inputs.confirm_target_replacement == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Install PostgreSQL client and verification dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          python -m pip install --disable-pip-version-check "psycopg[binary]==3.2.9"
+
+      - name: Validate endpoints without printing credentials
+        env:
+          SOURCE_DATABASE_URL: ${{ secrets.SOURCE_DATABASE_URL }}
+          RECOVERY_DATABASE_URL: ${{ secrets.RECOVERY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          from urllib.parse import urlparse
+
+          source = os.environ.get("SOURCE_DATABASE_URL", "")
+          target = os.environ.get("RECOVERY_DATABASE_URL", "")
+          if not source.startswith("postgresql://") and not source.startswith("postgres://"):
+              raise SystemExit("SOURCE_DATABASE_URL is missing or is not PostgreSQL.")
+          if not target.startswith("postgresql://") and not target.startswith("postgres://"):
+              raise SystemExit("RECOVERY_DATABASE_URL is missing or is not PostgreSQL.")
+          source_host = urlparse(source).hostname
+          target_host = urlparse(target).hostname
+          if not source_host or not target_host or source_host == target_host:
+              raise SystemExit("Source and recovery must be distinct Neon endpoints.")
+          print("Endpoint separation check passed; credentials were not printed.")
+          PY
+
+      - name: Dump original database and restore into Recovery
+        env:
+          SOURCE_DATABASE_URL: ${{ secrets.SOURCE_DATABASE_URL }}
+          RECOVERY_DATABASE_URL: ${{ secrets.RECOVERY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          dump_file="$RUNNER_TEMP/forex-engine-recovery.dump"
+          pg_dump --format=custom --no-owner --no-acl --verbose \
+            --dbname="$SOURCE_DATABASE_URL" --file="$dump_file"
+          test -s "$dump_file"
+          # The Recovery database contains a temporary schema baseline. Replace
+          # only its public schema, never the original source database.
+          psql "$RECOVERY_DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+          pg_restore --no-owner --no-acl --exit-on-error \
+            --dbname="$RECOVERY_DATABASE_URL" "$dump_file"
+          rm -f "$dump_file"
+
+      - name: Verify schema and exact table row counts; keep research paused
+        env:
+          SOURCE_DATABASE_URL: ${{ secrets.SOURCE_DATABASE_URL }}
+          RECOVERY_DATABASE_URL: ${{ secrets.RECOVERY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import psycopg
+          from psycopg import sql
+
+          def inventory(conn):
+              rows = conn.execute("""
+                  SELECT table_schema, table_name
+                  FROM information_schema.tables
+                  WHERE table_type = 'BASE TABLE'
+                    AND table_schema NOT IN ('pg_catalog', 'information_schema')
+                  ORDER BY table_schema, table_name
+              """).fetchall()
+              counts = {}
+              for schema, table in rows:
+                  query = sql.SQL("SELECT count(*) FROM {}.{}").format(
+                      sql.Identifier(schema), sql.Identifier(table)
+                  )
+                  counts[f"{schema}.{table}"] = conn.execute(query).fetchone()[0]
+              return counts
+
+          with psycopg.connect(os.environ["SOURCE_DATABASE_URL"], connect_timeout=20) as source, \
+               psycopg.connect(os.environ["RECOVERY_DATABASE_URL"], connect_timeout=20) as target:
+              source_counts = inventory(source)
+              target_counts = inventory(target)
+              if source_counts != target_counts:
+                  missing = sorted(set(source_counts) - set(target_counts))
+                  extra = sorted(set(target_counts) - set(source_counts))
+                  mismatched = sorted(
+                      name for name in set(source_counts) & set(target_counts)
+                      if source_counts[name] != target_counts[name]
+                  )
+                  raise SystemExit(
+                      f"Verification failed. Missing={missing}; extra={extra}; "
+                      f"row_count_mismatches={mismatched}"
+                  )
+
+              required = {
+                  "public.ctrader_credentials",
+                  "public.demo_order_intents",
+                  "public.research_tournament_jobs",
+                  "public.research_runtime_control",
+              }
+              absent = sorted(required - set(target_counts))
+              if absent:
+                  raise SystemExit(f"Required Forex tables are missing: {absent}")
+
+              target.execute("""
+                  UPDATE research_runtime_control
+                  SET enabled = FALSE,
+                      updated_by = 'verified_recovery_transfer',
+                      updated_at = NOW()
+                  WHERE id = 1
+              """)
+              target.commit()
+              enabled = target.execute(
+                  "SELECT enabled FROM research_runtime_control WHERE id = 1"
+              ).fetchone()
+              if enabled != (False,):
+                  raise SystemExit("Research pause could not be verified.")
+
+              print(f"Verified {len(source_counts)} tables with exact row-count parity.")
+              print("Required credentials, order-ledger and research tables are present.")
+              print("Research runtime remains PAUSED in the Recovery database.")
+          PY
