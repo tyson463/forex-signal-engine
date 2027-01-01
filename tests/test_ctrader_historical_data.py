@@ -325,6 +325,12 @@ def test_resumable_quote_history_filters_impossible_prices_and_cleans_saved_chec
     assert result["bid_count"] == 1
     assert result["ask_count"] == 1
     assert result["price_out_of_range_tick_count"] == 2
+    assert result["tick_count_seen"] == 4
+    assert result["tick_count_accepted"] == 2
+    assert result["tick_count_rejected_price_guard"] == 2
+    assert result["price_guard_rejected_min"] == 0.00001
+    assert result["price_guard_rejected_max"] == 0.00001
+    assert result["price_guard_rejected_samples"] == [0.00001, 0.00001]
 
 
 def test_resumable_quote_history_sanitizes_legacy_checkpoint_before_pairing(monkeypatch):
