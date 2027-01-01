@@ -138,3 +138,65 @@ def test_candidate_without_holdout_data_is_unverified_not_selected():
     assert result["unseen_candidate_cells"] == 1
     assert len(result["unverified_candidate_cells"]) == 1
     assert result["validated_specialist_cells"] == []
+
+
+
+def test_pair_direction_regime_scope_pools_sessions_and_exit_profiles():
+    rows = []
+    for i in range(40):
+        rows.append(sample(
+            "specialist-a", "EURUSD", "BUY", "TREND",
+            "LONDON" if i % 2 else "NEW_YORK",
+            "TRAIL" if i % 4 else "FIXED",
+            0.6, f"group-{i}",
+        ))
+
+    # The default remains the stricter full-context partition.
+    legacy = discover_specialists(
+        rows, min_trades=30, min_independent_clusters=30
+    )
+    assert legacy["candidate_cells"] == []
+    assert legacy["cell_fields"] == [
+        "symbol", "direction", "regime", "session", "exit_profile"
+    ]
+
+    scoped = discover_specialists(
+        rows, min_trades=30, min_independent_clusters=30,
+        cell_fields=("symbol", "direction", "regime"),
+    )
+    assert len(scoped["candidate_cells"]) == 1
+    assert scoped["cell_fields"] == ["symbol", "direction", "regime"]
+    assert scoped["candidate_cells"][0]["strategy"] == "specialist-a"
+    assert "session" not in scoped["candidate_cells"][0]
+    assert "exit_profile" not in scoped["candidate_cells"][0]
+
+
+def test_pair_direction_regime_scope_is_used_consistently_in_holdout():
+    training = [
+        sample(
+            "specialist-a", "EURUSD", "BUY", "TREND",
+            "LONDON" if i % 2 else "NEW_YORK",
+            "TRAIL" if i % 4 else "FIXED",
+            0.6, f"train-{i}",
+        )
+        for i in range(40)
+    ]
+    validation = [
+        sample(
+            "specialist-a", "EURUSD", "BUY", "TREND",
+            "LONDON" if i % 2 else "NEW_YORK",
+            "TRAIL" if i % 4 else "FIXED",
+            0.5, f"holdout-{i}",
+        )
+        for i in range(25)
+    ]
+    result = validate_specialist_assignments(
+        training, validation,
+        min_trades=30, min_independent_clusters=30,
+        validation_min_trades=20, validation_min_independent_clusters=15,
+        cell_fields=("symbol", "direction", "regime"),
+    )
+    assert result["training_candidate_count"] == 1
+    assert result["cell_fields"] == ["symbol", "direction", "regime"]
+    assert result["validation_results"][0]["status"] == "VALIDATED_FOR_THIS_CELL"
+    assert result["validated_specialist_cells"][0]["symbol"] == "EURUSD"
