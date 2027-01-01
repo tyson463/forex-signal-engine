@@ -101,7 +101,6 @@ def main() -> int:
         writer.writeheader()
         for pair in PAIRS:
             for month in MONTHS:
-                quality_rows += 1
                 folder = ROOT / pair / month
                 bids = sorted((folder / "bid").glob("*.csv"))
                 asks = sorted((folder / "ask").glob("*.csv"))
@@ -111,6 +110,7 @@ def main() -> int:
                     errors += 1
                     continue
 
+                quality_rows += 1
                 bid, bid_stats = read_stamps(bids[0])
                 ask, ask_stats = read_stamps(asks[0])
                 pair_quality.update({f"bid_{k}": v for k, v in bid_stats.items()})
