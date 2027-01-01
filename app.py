@@ -45,7 +45,7 @@ from order_ledger import (
 from ctrader_session import build_demo_market_order_request
 from ctrader_expected_margin import candidate_margin_volumes, select_margin_compatible_volume, fetch_demo_expected_margin
 from ctrader_auth import select_demo_account
-from config import EXECUTION_SYMBOLS, MAJOR_PAIRS, RESEARCH_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
+from config import EXECUTION_SYMBOLS, RESEARCH_SYMBOLS, USER_CONFIRMED_DEMO_DEPOSIT_CURRENCY, execution_symbol_for_tick
 from mtf_fallback_policy import select_mtf_fallback_symbol, should_run_mtf_fallback
 from m1_shadow_scanner import run_m1_shadow_scan
 from shadow_scan_schedule import due_research_timeframes
