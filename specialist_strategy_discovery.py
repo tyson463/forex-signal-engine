@@ -254,7 +254,7 @@ def validate_specialist_assignments(
                   "FAILED_VALIDATION_FOR_THIS_CELL")
         results.append({
             "strategy": strategy, "strategy_version": strategy_version,
-            **dict(zip(CELL_FIELDS, cell)),
+            **dict(zip(fields, cell)),
             "trade_count": trade_count, **stats, "status": status,
             "research_only": True, "execution_enabled": False,
         })
@@ -263,7 +263,7 @@ def validate_specialist_assignments(
         for row in results if row["status"] == "VALIDATED_FOR_THIS_CELL"
     ]
     failed = [
-        {field: row[field] for field in ("strategy", "strategy_version") + CELL_FIELDS}
+        {field: row[field] for field in ("strategy", "strategy_version") + fields}
         for row in results if row["status"] == "FAILED_VALIDATION_FOR_THIS_CELL"
     ]
     unverified = [
