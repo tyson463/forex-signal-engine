@@ -39,8 +39,13 @@ jobs:
             cat "${health_file}"
             exit 1
           fi
-          jq -e '.status == "ok" and .mode == "DEMO" and .live_trading_enabled == false' \
-            "${health_file}" >/dev/null
+          echo "Render health: $(jq -c '{status,mode,live_trading_enabled}' "${health_file}")"
+          if ! jq -e '.status == "ok" and .mode == "DEMO" and .live_trading_enabled == false' \
+            "${health_file}" >/dev/null; then
+            echo "::error::Render health did not prove DEMO-only mode."
+            cat "${health_file}"
+            exit 1
+          fi
 
           control_file="$(mktemp)"
           control_code="$(curl --silent --show-error --max-time 20 \
@@ -51,7 +56,11 @@ jobs:
             cat "${control_file}"
             exit 1
           fi
-          jq -e '.enabled == false' "${control_file}" >/dev/null
+          echo "Render research control: $(jq -c '{enabled,switch,updated_at,updated_by}' "${control_file}")"
+          if ! jq -e '.enabled == false' "${control_file}" >/dev/null; then
+            echo "::error::Independent research requires the Render global runtime to be disabled (enabled=false). No switch change was made."
+            exit 1
+          fi
 
           response="$(mktemp)"
           code="$(curl --silent --show-error --max-time 30 \
