@@ -1,13 +1,8 @@
 name: DEMO Research Tournament (read-only)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/research-tournament.yml"
-  schedule:
-    # Resume the durable Render research queue every hour, all seven days.
-    - cron: '0 * * * *'
+  # Research starts only when manually dispatched. The durable Render job
+  # continues independently after the monitor workflow exits.
   workflow_dispatch:
 
 permissions:
@@ -82,7 +77,7 @@ jobs:
           job_id="$(jq -er '.job_id' "${response}")"
           jq '{job_id,status,timeframe,pages,symbols,research_only,execution_enabled,orders_submitted}' "${response}"
           echo "Monitoring persisted research job ${job_id} for at most 10 minutes."
-          echo "Hourly schedule: 24 sessions per day, including weekends. The API enforces a one-hour maximum work slice; checkpoints persist between sessions."
+          echo "Manual-trigger only: no recurring schedule or push-triggered research. The durable Render job continues under its own worker and checkpoint controls."
 
           # Status is diagnostic, not the research work itself. Poll every
           # two minutes to avoid repeatedly waking Postgres between checkpoints.
@@ -132,7 +127,7 @@ jobs:
             fi
           done
 
-          echo "Monitor window complete: research remains persisted and will resume in the next scheduled daily session."
+          echo "Monitor window complete: research remains persisted on Render; no automatic re-trigger is scheduled."
           jq '{job_id,status,progress,updated_at,error_code,research_only,execution_enabled,orders_submitted}' "${status_file}"
           # This is a successful monitoring handoff, not a claim that research completed.
           exit 0
