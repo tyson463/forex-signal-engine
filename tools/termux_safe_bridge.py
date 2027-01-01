@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
+from datetime import datetime, timedelta, timezone
 
 API = "https://api.github.com"
 COMMANDS = {
@@ -106,9 +107,10 @@ def run_research_download(repo: Path) -> tuple[int, str]:
     env = os.environ.copy()
     env.pop("DATABASE_URL", None)  # download/aggregate only; no database writes
     env["REPO_DIR"] = str(worktree)
+    end_date = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
     command = [
         "bash", "tools/download_research_fx_universe.sh",
-        "2026-03-26", "2026-12-26",
+        "2026-03-26", end_date,
         str(Path.home() / "forex-research-universe"),
     ]
     result = subprocess.run(
