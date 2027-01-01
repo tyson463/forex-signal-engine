@@ -924,12 +924,18 @@ def fetch_demo_historical_quote_history_resumable(
             len(state.get(key, [])) for key in ("bid_ticks", "ask_ticks")
         )
         legacy_rejected = int(state.get("price_out_of_range_tick_count", 0))
-        state.setdefault("tick_count_seen", legacy_accepted + legacy_rejected)
-        state.setdefault("tick_count_accepted", legacy_accepted)
-        state.setdefault("tick_count_rejected_price_guard", legacy_rejected)
-        state.setdefault("price_guard_rejected_min", None)
-        state.setdefault("price_guard_rejected_max", None)
-        state.setdefault("price_guard_rejected_samples", [])
+        if "tick_count_seen" not in resume_state:
+            state["tick_count_seen"] = legacy_accepted + legacy_rejected
+        if "tick_count_accepted" not in resume_state:
+            state["tick_count_accepted"] = legacy_accepted
+        if "tick_count_rejected_price_guard" not in resume_state:
+            state["tick_count_rejected_price_guard"] = legacy_rejected
+        if "price_guard_rejected_min" not in resume_state:
+            state["price_guard_rejected_min"] = None
+        if "price_guard_rejected_max" not in resume_state:
+            state["price_guard_rejected_max"] = None
+        if "price_guard_rejected_samples" not in resume_state:
+            state["price_guard_rejected_samples"] = []
         for key in ("window_index", "side_index", "page_count", "total_pages", "price_out_of_range_tick_count", "tick_count_seen", "tick_count_accepted", "tick_count_rejected_price_guard"):
             value = state.get(key)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
