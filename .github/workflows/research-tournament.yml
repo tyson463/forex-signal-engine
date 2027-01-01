@@ -1,19 +1,13 @@
 name: DEMO Research Tournament (read-only)
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/research-tournament.yml"
   schedule:
-    # Ten one-hour research sessions across a 14-hour operating window.
-    # GitHub cron uses UTC; these start at 05:00–19:00 East Africa Time (UTC+3).
-    - cron: '0 2 * * *'
-    - cron: '33 3 * * *'
-    - cron: '7 5 * * *'
-    - cron: '40 6 * * *'
-    - cron: '13 8 * * *'
-    - cron: '47 9 * * *'
-    - cron: '20 11 * * *'
-    - cron: '53 12 * * *'
-    - cron: '27 14 * * *'
-    - cron: '0 16 * * *'
+    # Resume the durable Render research queue every hour, all seven days.
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -71,7 +65,7 @@ jobs:
             --output "${response}" --write-out "%{http_code}" \
             --request POST \
             --header "X-Start-Key: ${OAUTH_START_KEY}" \
-            "${base}/research/tournament?timeframe=M15&pages=12")"
+            "${base}/research/tournament?timeframe=M15&pages=8")"
           if [ "${code}" != "202" ]; then
             echo "::error::Research job was not accepted or resumed (HTTP ${code})."
             cat "${response}"
@@ -88,7 +82,7 @@ jobs:
           job_id="$(jq -er '.job_id' "${response}")"
           jq '{job_id,status,timeframe,pages,symbols,research_only,execution_enabled,orders_submitted}' "${response}"
           echo "Monitoring persisted research job ${job_id} for at most 10 minutes."
-          echo "Session quota: 10 per day. The API enforces a one-hour maximum work slice; checkpoints persist between sessions."
+          echo "Hourly schedule: 24 sessions per day, including weekends. The API enforces a one-hour maximum work slice; checkpoints persist between sessions."
 
           # Status is diagnostic, not the research work itself. Poll every
           # two minutes to avoid repeatedly waking Postgres between checkpoints.
@@ -105,7 +99,7 @@ jobs:
             fi
 
             state="$(jq -r '.status // "unknown"' "${status_file}")"
-            echo "Research job state: ${state} (poll ${attempt}/20)"
+            echo "Research job state: ${state} (poll ${attempt}/5)"
             if [ "${state}" = "completed" ]; then
               jq -e '
                 .research_only == true
