@@ -337,7 +337,7 @@ def refresh_cached_demo_history(
             raise ValueError(f"duplicate shared candle timestamps for {symbol}")
         last_timestamp = max(timestamps)
         next_from_ms = (last_timestamp + PERIOD_SECONDS[period]) * 1000
-        saved["pages_fetched"] = max(int(saved.get("pages_fetched", 0)), pages)
+        saved["pages_fetched"] = int(saved.get("pages_fetched", 0))
         saved["cursor"] = min(timestamps) * 1000 - 1
         saved["complete"] = True
         if next_from_ms < end_timestamp_ms:
