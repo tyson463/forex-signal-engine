@@ -1,0 +1,41 @@
+name: Keep Forex research worker awake
+
+on:
+  schedule:
+    # Render Free web services spin down after inactivity. A light health
+    # request keeps the API process available so its durable DB queue consumer
+    # can recover stale research jobs and continue from saved checkpoints.
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forex-research-worker-keepalive
+  cancel-in-progress: true
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Wake service and verify DEMO-only health
+        shell: bash
+        run: |
+          set -euo pipefail
+          response="$(mktemp)"
+          code="$(curl --silent --show-error --retry 2 --retry-delay 5 \
+            --max-time 25 --output "${response}" --write-out "%{http_code}" \
+            "https://forex-signal-engine-v2.onrender.com/health")"
+          if [ "${code}" != "200" ]; then
+            echo "::error::Forex service health returned HTTP ${code}."
+            cat "${response}"
+            exit 1
+          fi
+          jq -e '
+            .status == "ok"
+            and .mode == "DEMO"
+            and .live_trading_enabled == false
+          ' "${response}" >/dev/null
+          echo "Forex service is awake and confirms DEMO mode with live trading disabled."
