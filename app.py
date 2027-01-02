@@ -2481,19 +2481,27 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         except Exception:
             logger.exception("Could not persist research checkpoint handoff; job_id=%s", job_id)
     except Exception as exc:
-        if "CANT_ROUTE_REQUEST" in str(exc):
-            # cTrader documents this as a routing/connection failure. Keep the
-            # same job and durable candle/quote checkpoints; the queue claim
-            # query applies a ten-minute retry cooldown to this error code.
+        error_text = str(exc)
+        temporary_ctrader_route_failure = (
+            "CANT_ROUTE_REQUEST" in error_text
+            or "timed out" in error_text.lower()
+        )
+        if temporary_ctrader_route_failure:
+            # cTrader can fail either with an explicit routing error or by
+            # leaving an authenticated historical request unanswered until
+            # its deadline. Both are transient transport failures: preserve
+            # the same job/checkpoints and do not consume a research attempt.
             logger.warning(
-                "Research job yielded for temporary cTrader route outage; job_id=%s",
-                job_id,
+                "Research job yielded for temporary cTrader route/timeout failure; "
+                "job_id=%s exception_type=%s",
+                job_id, type(exc).__name__,
             )
             try:
                 with _connect() as conn:
                     conn.execute("""
                         UPDATE research_tournament_jobs
-                        SET status='queued', error_code='ctrader_route_unavailable',
+                        SET status='queued', attempts=GREATEST(attempts-1, 0),
+                            error_code='ctrader_route_unavailable',
                             progress_stage='waiting_for_ctrader_route',
                             heartbeat_at=NULL, market_data_released_at=NULL,
                             updated_at=NOW()
