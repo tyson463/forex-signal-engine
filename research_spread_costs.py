@@ -12,7 +12,7 @@ MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
 MAX_PAGES_PER_QUOTE_WINDOW = 256
 MAX_TOTAL_QUOTE_PAGES = 4096
 QUOTE_WINDOW_MS = 24 * 60 * 60 * 1000
-DUKASCOPY_SAMPLE_WINDOW_DAYS = 3
+DUKASCOPY_SAMPLE_WINDOW_DAYS = 1
 
 
 def _normalise_quote_count(value):
@@ -158,15 +158,28 @@ def collect_empirical_spread_costs(
                 # volumes of 0.001/0.002 placeholder prices for this account.
                 # Use an independent paired tick provider instead of weakening
                 # the quote-alignment or price guards to force the 500 gate.
-                result = dukascopy_fetcher(
-                    symbol=symbol, pip_size=float(pip_size),
-                    from_timestamp_ms=start_ms, to_timestamp_ms=end_ms,
-                    minimum_paired_quotes=minimum_paired_quotes,
-                    sample_window_days=sample_window_days,
-                    reference_price_min=reference_price_min,
-                    reference_price_max=reference_price_max,
-                    page_checkpoint=persist_quote_page if page_checkpoint is not None else None,
-                )
+                result = None
+                last_insufficient_error = None
+                for window_days in (sample_window_days, 3, 5, 10):
+                    try:
+                        result = dukascopy_fetcher(
+                            symbol=symbol, pip_size=float(pip_size),
+                            from_timestamp_ms=start_ms, to_timestamp_ms=end_ms,
+                            minimum_paired_quotes=minimum_paired_quotes,
+                            sample_window_days=window_days,
+                            reference_price_min=reference_price_min,
+                            reference_price_max=reference_price_max,
+                            page_checkpoint=persist_quote_page if page_checkpoint is not None else None,
+                        )
+                        break
+                    except DukascopyDataError as exc:
+                        if "dukascopy_insufficient_paired_tick_quotes" not in str(exc):
+                            raise
+                        last_insufficient_error = exc
+                if result is None:
+                    raise last_insufficient_error or DukascopyDataError(
+                        "dukascopy_insufficient_paired_tick_quotes_after_10_days"
+                    )
         except Exception as exc:
             message = str(exc)
             lowered = message.lower()
