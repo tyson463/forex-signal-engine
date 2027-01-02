@@ -921,6 +921,7 @@ def fetch_demo_historical_quote_history_resumable(
         "tick_count_rejected_price_guard": 0,
         "price_guard_rejected_min": None, "price_guard_rejected_max": None,
         "price_guard_rejected_samples": [],
+        "price_guard_rejected_raw_samples": [],
     }
     if resume_state is not None:
         if not isinstance(resume_state, dict) or any(
@@ -954,6 +955,8 @@ def fetch_demo_historical_quote_history_resumable(
             state["price_guard_rejected_max"] = None
         if "price_guard_rejected_samples" not in resume_state:
             state["price_guard_rejected_samples"] = []
+        if "price_guard_rejected_raw_samples" not in resume_state:
+            state["price_guard_rejected_raw_samples"] = []
         for key in ("window_index", "side_index", "page_count", "total_pages", "price_out_of_range_tick_count", "tick_count_seen", "tick_count_accepted", "tick_count_rejected_price_guard"):
             value = state.get(key)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -999,6 +1002,13 @@ def fetch_demo_historical_quote_history_resumable(
                         )
                         if len(state["price_guard_rejected_samples"]) < 8:
                             state["price_guard_rejected_samples"].append(price)
+                        if len(state["price_guard_rejected_raw_samples"]) < 12:
+                            state["price_guard_rejected_raw_samples"].append({
+                                "account_id": account_id, "symbol_id": symbol_id,
+                                "quote_type": key.split("_")[0].upper(),
+                                "timestamp_ms": int(row[0]), "raw_tick": None,
+                                "decoded_price": price, "source": "legacy_checkpoint",
+                            })
                     else:
                         valid_rows.append(row)
                 state[key] = valid_rows
@@ -1048,6 +1058,16 @@ def fetch_demo_historical_quote_history_resumable(
                 )
                 if len(state["price_guard_rejected_samples"]) < 8:
                     state["price_guard_rejected_samples"].append(rejected_price)
+                if len(state["price_guard_rejected_raw_samples"]) < 12:
+                    state["price_guard_rejected_raw_samples"].append({
+                        "account_id": account_id, "symbol_id": symbol_id,
+                        "quote_type": side, "timestamp_ms": timestamp,
+                        "raw_tick": tick.get("raw_tick"),
+                        "decoded_price": rejected_price,
+                        "window_index": state["window_index"],
+                        "from_timestamp_ms": window_start,
+                        "to_timestamp_ms": state["cursor"],
+                    })
                 continue
             state["tick_count_accepted"] += 1
             if timestamp in existing and existing[timestamp] != float(price):
@@ -1104,4 +1124,5 @@ def fetch_demo_historical_quote_history_resumable(
         "price_guard_rejected_min": state["price_guard_rejected_min"],
         "price_guard_rejected_max": state["price_guard_rejected_max"],
         "price_guard_rejected_samples": state["price_guard_rejected_samples"],
+        "price_guard_rejected_raw_samples": state["price_guard_rejected_raw_samples"],
     }
