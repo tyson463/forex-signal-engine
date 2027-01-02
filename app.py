@@ -2635,6 +2635,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "historical_candle_cache": {
                 "source": "neon_shared_verified_candle_cache",
                 "reused_symbols": sorted(set(shared_cache_reused_symbols)),
+                "verified_symbols": sorted(history.get("history", {}).keys()),
                 "incremental_refresh": "from_timestamp_after_latest_cached_bar",
                 "source_provenance": "ctrader_demo_historical_candles",
             },
