@@ -106,3 +106,15 @@ def test_final_report_contract_fails_instead_of_silently_dropping_a_stage():
     source.pop("conditional_strategy_switching_replay")
     with pytest.raises(ValueError, match="research_tournament_report_incomplete"):
         select_complete_tournament_report(source)
+
+
+
+def test_complete_spread_gate_accepts_verified_dukascopy_source():
+    result = _spread_result()
+    for symbol in PAIRS:
+        result["reports"][symbol]["source"] = "historical_dukascopy_bid_ask_ticks"
+        result["reports"][symbol]["provider_download_complete"] = True
+    manifest = require_complete_spread_coverage(
+        result, required_symbols=PAIRS, minimum_paired_quotes=500,
+    )
+    assert manifest["passed"] is True
