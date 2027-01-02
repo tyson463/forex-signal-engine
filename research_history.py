@@ -325,7 +325,16 @@ def refresh_cached_demo_history(
             if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
                     or timestamp <= 0 or timestamp % PERIOD_SECONDS[period] != 0):
                 raise ValueError(f"invalid shared candle timestamp for {symbol}")
+            prices = [candle.get(key) for key in ("open", "high", "low", "close")]
+            if (any(isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not isfinite(value) or value <= 0 for value in prices)):
+                raise ValueError(f"invalid shared candle OHLC values for {symbol}")
+            open_price, high, low, close = prices
+            if high < max(open_price, close, low) or low > min(open_price, close, high):
+                raise ValueError(f"inconsistent shared candle OHLC values for {symbol}")
             timestamps.append(timestamp)
+        if len(set(timestamps)) != len(timestamps):
+            raise ValueError(f"duplicate shared candle timestamps for {symbol}")
         last_timestamp = max(timestamps)
         next_from_ms = (last_timestamp + PERIOD_SECONDS[period]) * 1000
         saved["pages_fetched"] = max(int(saved.get("pages_fetched", 0)), pages)
