@@ -80,3 +80,29 @@ def test_spread_gate_rejects_nonpositive_cost_and_inconsistent_p90():
     assert manifest["per_symbol"]["EURGBP"]["reason"] == (
         "spread_cost_and_report_p90_mismatch"
     )
+
+
+
+def test_final_report_contract_preserves_every_downstream_stage():
+    from research_track_contract import (
+        REQUIRED_TOURNAMENT_REPORT_KEYS, select_complete_tournament_report,
+    )
+
+    source = {key: {"stage": key} for key in REQUIRED_TOURNAMENT_REPORT_KEYS}
+    selected = select_complete_tournament_report(source)
+    assert tuple(selected) == REQUIRED_TOURNAMENT_REPORT_KEYS
+    assert "rejected_candidates" in selected
+    assert "conditional_strategy_switching_replay" in selected
+    assert "full_ecosystem_report" in selected
+    assert "global_portfolio_risk_report" in selected
+
+
+def test_final_report_contract_fails_instead_of_silently_dropping_a_stage():
+    from research_track_contract import (
+        REQUIRED_TOURNAMENT_REPORT_KEYS, select_complete_tournament_report,
+    )
+
+    source = {key: {} for key in REQUIRED_TOURNAMENT_REPORT_KEYS}
+    source.pop("conditional_strategy_switching_replay")
+    with pytest.raises(ValueError, match="research_tournament_report_incomplete"):
+        select_complete_tournament_report(source)
