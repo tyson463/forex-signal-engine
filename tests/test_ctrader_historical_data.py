@@ -291,7 +291,7 @@ def test_resumable_quote_history_restores_page_checkpoint_without_refetch(monkey
     )
     assert result["complete"] is True
     assert result["page_count"] == 3
-    assert calls == [("BID", 1500), ("ASK", 2000)]
+    assert calls == [("BID", 1500), ("ASK", 2000), ("ASK", 1500)]
 
 
 def test_resumable_quote_history_filters_impossible_prices_and_cleans_saved_checkpoint(monkeypatch):
@@ -304,13 +304,18 @@ def test_resumable_quote_history_filters_impossible_prices_and_cleans_saved_chec
     def page_fetcher(**kwargs):
         side = kwargs["quote_type"]
         valid_price = 1.1000 if side == "BID" else 1.1002
+        ticks = (
+            [
+                {"timestamp_ms": 1500, "price": valid_price},
+                {"timestamp_ms": 1600, "price": 0.00001},
+            ]
+            if kwargs["to_timestamp_ms"] == 2000
+            else [{"timestamp_ms": 1500, "price": valid_price}]
+        )
         return {
             "mode": "DEMO", "account_id": 123, "read_only": True,
             "orders_submitted": False, "quote_type": side, "has_more": False,
-            "ticks": [
-                {"timestamp_ms": 1500, "price": valid_price},
-                {"timestamp_ms": 1600, "price": 0.00001},
-            ],
+            "ticks": ticks,
         }
     monkeypatch.setattr(
         "ctrader_historical_data.fetch_demo_historical_tick_page", page_fetcher,
@@ -325,8 +330,8 @@ def test_resumable_quote_history_filters_impossible_prices_and_cleans_saved_chec
     assert result["bid_count"] == 1
     assert result["ask_count"] == 1
     assert result["price_out_of_range_tick_count"] == 2
-    assert result["tick_count_seen"] == 4
-    assert result["tick_count_accepted"] == 2
+    assert result["tick_count_seen"] == 6
+    assert result["tick_count_accepted"] == 4
     assert result["tick_count_rejected_price_guard"] == 2
     assert result["price_guard_rejected_min"] == 0.00001
     assert result["price_guard_rejected_max"] == 0.00001
