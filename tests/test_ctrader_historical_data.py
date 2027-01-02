@@ -118,8 +118,8 @@ def test_tick_page_response_is_account_scoped_and_decodes_ticks():
     page = _decode_demo_tick_page_response(response, account_id=123, digits=5)
     assert page["has_more"] is True
     assert page["ticks"] == [
-        {"timestamp_ms": 1_800_000_000_000, "price": 1.1001},
-        {"timestamp_ms": 1_800_000_000_100, "price": 1.1002},
+        {"timestamp_ms": 1_800_000_000_000, "price": 1.1001, "raw_tick": 110010},
+        {"timestamp_ms": 1_800_000_000_100, "price": 1.1002, "raw_tick": 110020},
     ]
 
 
