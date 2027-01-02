@@ -1,3 +1,4 @@
+import pytest
 from research_spread_costs import collect_empirical_spread_costs
 
 
@@ -324,3 +325,59 @@ def test_spread_costs_propagate_ctrader_route_outage_for_durable_retry():
             account_id=123, pip_sizes={"EURUSD": 0.0001},
             fetch_history=unavailable,
         )
+
+
+
+def test_spread_collector_stops_after_first_broker_wide_timeout():
+    calls = []
+
+    def timed_out(**kwargs):
+        calls.append(kwargs["symbol_id"])
+        raise TimeoutError("cTrader DEMO historical-tick request timed out at tick_data")
+
+    history = {"history": {
+        "EURUSD": _history_item(),
+        "GBPUSD": {**_history_item(), "symbol_id": 13},
+    }}
+    with pytest.raises(TimeoutError, match="timed out"):
+        collect_empirical_spread_costs(
+            history,
+            client_id="id", client_secret="secret", access_token="token",
+            account_id=123, pip_sizes={"EURUSD": 0.0001, "GBPUSD": 0.0001},
+            fetch_history=timed_out,
+        )
+    assert calls == [12]
+
+
+def test_spread_report_retains_raw_tick_price_guard_diagnostics():
+    def fetcher(**kwargs):
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {
+                "overall": {"sample_count": 600, "p50": 0.8, "p90": 1.1, "p95": 1.4},
+                "by_utc_hour": {},
+                "zero_spread_count": 0,
+            },
+            "tick_count_seen": 10000,
+            "tick_count_accepted": 700,
+            "tick_count_rejected_price_guard": 9300,
+            "price_guard_rejected_min": 0.001,
+            "price_guard_rejected_max": 0.002,
+            "price_guard_rejected_samples": [0.001, 0.002],
+            "price_guard_rejected_raw_samples": [
+                {"raw_tick": 100, "decoded_price": 0.001},
+            ],
+        }
+
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+    )
+    report = result["reports"]["EURUSD"]
+    assert report["tick_count_seen"] == 10000
+    assert report["tick_count_accepted"] == 700
+    assert report["tick_count_rejected_price_guard"] == 9300
+    assert report["price_guard_rejected_raw_samples"][0]["raw_tick"] == 100
