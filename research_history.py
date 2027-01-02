@@ -381,7 +381,8 @@ def refresh_cached_demo_history(
                 if item.get(key) != metadata.get(key):
                     raise CTraderAuthError(f"Broker {key} changed while refreshing cached {symbol} history.")
             new_rows = item.get("candles")
-            if not isinstance(new_rows, list):
+            if (not isinstance(new_rows, list)
+                    or any(not isinstance(row, dict) for row in new_rows)):
                 raise CTraderAuthError(f"Incremental candle response was malformed for {symbol}.")
             by_timestamp = {
                 candle["timestamp"]: candle for candle in saved["candles"]
@@ -425,8 +426,12 @@ def refresh_cached_demo_history(
                 )
             if page_checkpoint is not None:
                 page_checkpoint(symbol, saved["pages_fetched"], saved["cursor"])
-            if len(new_rows) >= 500 and newest_added is not None:
-                from_cursors[symbol] = (newest_added + PERIOD_SECONDS[period]) * 1000
+            next_from_ms = (
+                (newest_added + PERIOD_SECONDS[period]) * 1000
+                if newest_added is not None else end_timestamp_ms
+            )
+            if len(new_rows) >= 500 and newest_added is not None and next_from_ms < end_timestamp_ms:
+                from_cursors[symbol] = next_from_ms
             else:
                 active.remove(symbol)
 
