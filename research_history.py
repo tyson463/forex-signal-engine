@@ -323,8 +323,9 @@ def refresh_cached_demo_history(
                 raise ValueError(f"invalid shared candle row for {symbol}")
             timestamp = candle.get("timestamp")
             if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
-                    or timestamp <= 0 or timestamp % PERIOD_SECONDS[period] != 0):
-                raise ValueError(f"invalid shared candle timestamp for {symbol}")
+                    or timestamp <= 0 or timestamp % PERIOD_SECONDS[period] != 0
+                    or candle.get("complete") is not True):
+                raise ValueError(f"invalid or incomplete shared candle timestamp for {symbol}")
             prices = [candle.get(key) for key in ("open", "high", "low", "close")]
             if (any(isinstance(value, bool) or not isinstance(value, (int, float))
                     or not isfinite(value) or value <= 0 for value in prices)):
