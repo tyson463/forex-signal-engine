@@ -627,9 +627,8 @@ def fetch_demo_historical_quote_history(
     if any(isinstance(v, bool) or not isinstance(v, int) for v in (from_timestamp_ms, to_timestamp_ms)):
         raise CTraderAuthError("Historical tick bounds must be UTC millisecond integers.")
     if (from_timestamp_ms < 0 or to_timestamp_ms <= from_timestamp_ms
-            or to_timestamp_ms > MAX_TO_TIMESTAMP_MS
-            or to_timestamp_ms - from_timestamp_ms > 31 * 24 * 60 * 60 * 1000):
-        raise CTraderAuthError("Historical tick range must be valid and no longer than 31 days.")
+            or to_timestamp_ms > MAX_TO_TIMESTAMP_MS):
+        raise CTraderAuthError("Historical tick range must be valid and within the supported timestamp bounds.")
     if (isinstance(max_pages_per_quote_window, bool)
             or not isinstance(max_pages_per_quote_window, int)
             or not 1 <= max_pages_per_quote_window <= 256):
@@ -869,9 +868,8 @@ def fetch_demo_historical_quote_history_resumable(
     if any(isinstance(v, bool) or not isinstance(v, int) for v in (from_timestamp_ms, to_timestamp_ms)):
         raise CTraderAuthError("Historical tick bounds must be UTC millisecond integers.")
     if (from_timestamp_ms < 0 or to_timestamp_ms <= from_timestamp_ms
-            or to_timestamp_ms > MAX_TO_TIMESTAMP_MS
-            or to_timestamp_ms - from_timestamp_ms > 31 * 24 * 60 * 60 * 1000):
-        raise CTraderAuthError("Historical tick range must be valid and no longer than 31 days.")
+            or to_timestamp_ms > MAX_TO_TIMESTAMP_MS):
+        raise CTraderAuthError("Historical tick range must be valid and within the supported timestamp bounds.")
     if (reference_price_min is None) != (reference_price_max is None):
         raise CTraderAuthError("Both historical reference price bounds must be supplied together.")
     if reference_price_min is not None:

@@ -267,3 +267,41 @@ def test_spread_collection_persists_each_completed_symbol_result():
     assert persisted[0][0] == "EURUSD"
     assert persisted[0][1]["complete"] is True
     assert persisted[0][1]["cost"] == 0.9
+
+
+
+def test_spread_costs_pass_full_history_ranges_longer_than_31_days_to_quote_fetcher():
+    calls = []
+
+    def fetcher(**kwargs):
+        calls.append(kwargs)
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {"overall": {"sample_count": 600, "p90": 0.9}},
+        }
+
+    start = 1_800_000_000
+    end = start + 90 * 24 * 60 * 60
+    history = {
+        "history": {
+            "EURUSD": {
+                "symbol_id": 12, "digits": 5,
+                "candles": [
+                    {"timestamp": start, "low": 1.05, "high": 1.06},
+                    {"timestamp": end, "low": 1.055, "high": 1.07},
+                ],
+            },
+        },
+    }
+    result = collect_empirical_spread_costs(
+        history,
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+    )
+
+    assert result["spreads_pips"] == {"EURUSD": 0.9}
+    assert calls[0]["from_timestamp_ms"] == start * 1000
+    assert calls[0]["to_timestamp_ms"] == end * 1000
+    assert result["reports"]["EURUSD"]["sample_window_days"] == 90

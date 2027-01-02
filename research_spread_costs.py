@@ -9,7 +9,6 @@ from ctrader_historical_data import fetch_demo_historical_quote_history_resumabl
 MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
 # cTrader permits up to seven days per request, but daily subwindows reset the
 # broker's per-window pagination cap. The total budget remains bounded per pair.
-MAX_SPREAD_HISTORY_DAYS = 31  # hard broker/API safety bound; fetch the full candle range
 MAX_PAGES_PER_QUOTE_WINDOW = 256
 MAX_TOTAL_QUOTE_PAGES = 4096
 QUOTE_WINDOW_MS = 24 * 60 * 60 * 1000
@@ -119,9 +118,6 @@ def collect_empirical_spread_costs(
             continue
         end_ms = max(timestamps)
         start_ms = min(timestamps)
-        if end_ms - start_ms > MAX_SPREAD_HISTORY_DAYS * 24 * 60 * 60 * 1000:
-            errors[symbol] = "candle_history_range_exceeds_31_day_historical_quote_api_limit"
-            continue
         if end_ms <= start_ms:
             errors[symbol] = "insufficient_candle_time_span"
             continue
