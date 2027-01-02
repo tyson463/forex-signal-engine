@@ -105,3 +105,28 @@ def require_complete_spread_coverage(
             + json.dumps(manifest, sort_keys=True, separators=(",", ":"))
         )
     return manifest
+
+REQUIRED_TOURNAMENT_REPORT_KEYS = (
+    "full_ecosystem_report", "global_portfolio_risk_report",
+    "symbols", "trade_count", "tournament", "directional_tournament",
+    "daily_performance", "rejected_candidate_count", "rejected_candidates",
+    "daily_rejection_performance", "rejection_diagnostics",
+    "independence_grouping_diagnostics",
+    "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
+    "specialist_promotion_gate", "specialist_validation",
+    "conditional_strategy_switching_replay", "specialist_partition_counts",
+    "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
+    "totals", "supervised_dataset_summary", "supervised_model_evaluation",
+)
+
+
+def select_complete_tournament_report(tournament: dict) -> dict:
+    """Preserve every decision-grade downstream output or fail closed."""
+    if not isinstance(tournament, dict):
+        raise ValueError("research tournament report must be a mapping")
+    missing = [key for key in REQUIRED_TOURNAMENT_REPORT_KEYS if key not in tournament]
+    if missing:
+        raise ValueError(
+            "research_tournament_report_incomplete:" + ",".join(missing)
+        )
+    return {key: tournament[key] for key in REQUIRED_TOURNAMENT_REPORT_KEYS}
