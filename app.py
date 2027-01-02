@@ -58,7 +58,7 @@ from strategy_observations import ensure_strategy_observation_schema, record_str
 from strategy_lifecycle_store import ensure_strategy_lifecycle_schema, list_strategy_lifecycle_inventory, list_strategy_lifecycle_events
 from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
-from research_history import fetch_demo_research_history
+from research_history import fetch_demo_research_history, refresh_cached_demo_history
 from research_pipeline import run_research_tournament
 from tools.run_render_independent_research import run as run_render_independent_research
 from research_spread_costs import collect_empirical_spread_costs
@@ -2416,7 +2416,106 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 "SELECT history_checkpoint_json FROM research_tournament_jobs WHERE job_id=%s",
                 (job_id,),
             ).fetchone()
-        history_resume_state = checkpoint_row[0] if checkpoint_row and checkpoint_row[0] else {}
+        history_resume_state = dict(
+            checkpoint_row[0] if checkpoint_row and checkpoint_row[0] else {}
+        )
+        shared_cache_reused_symbols = []
+        with _connect() as cache_conn:
+            cache_rows = cache_conn.execute(
+                """
+                SELECT symbol, symbol_id, digits, candles_json, candle_count,
+                       first_timestamp, last_timestamp, pages_fetched, cursor,
+                       complete, verified, metadata_json
+                FROM research_historical_candle_cache
+                WHERE timeframe=%s AND source='ctrader_demo_historical_candles'
+                  AND verified=TRUE
+                """,
+                (timeframe,),
+            ).fetchall()
+        for cache_row in cache_rows:
+            (
+                cache_symbol, cache_symbol_id, cache_digits, cache_candles,
+                cache_count, cache_first, cache_last, cache_pages, cache_cursor,
+                cache_complete, cache_verified, cache_metadata,
+            ) = cache_row
+            if cache_symbol not in RESEARCH_SYMBOLS or cache_verified is not True:
+                continue
+            if not isinstance(cache_candles, list) or len(cache_candles) != cache_count:
+                continue
+            if not isinstance(cache_metadata, dict):
+                continue
+            if (cache_metadata.get("symbol_id") != cache_symbol_id
+                    or cache_metadata.get("digits") != cache_digits
+                    or cache_metadata.get("source") != "ctrader_demo_historical_candles"):
+                continue
+            cache_timestamps = [
+                row.get("timestamp") for row in cache_candles
+                if isinstance(row, dict) and isinstance(row.get("timestamp"), int)
+                and not isinstance(row.get("timestamp"), bool)
+            ]
+            if (len(cache_timestamps) != len(cache_candles)
+                    or not cache_timestamps
+                    or min(cache_timestamps) != cache_first
+                    or max(cache_timestamps) != cache_last):
+                continue
+            current = history_resume_state.get(cache_symbol)
+            current_candles = current.get("candles", []) if isinstance(current, dict) else []
+            current_metadata = current.get("metadata", {}) if isinstance(current, dict) else {}
+            if current_metadata and (
+                current_metadata.get("symbol_id") != cache_symbol_id
+                or current_metadata.get("digits") != cache_digits
+            ):
+                continue
+            merged_by_timestamp = {
+                row["timestamp"]: row for row in cache_candles
+            }
+            if isinstance(current_candles, list):
+                for row in current_candles:
+                    if isinstance(row, dict) and isinstance(row.get("timestamp"), int):
+                        merged_by_timestamp[row["timestamp"]] = row
+            merged_candles = [
+                merged_by_timestamp[key] for key in sorted(merged_by_timestamp)
+            ][-(500 * pages):]
+            if not merged_candles:
+                continue
+            history_resume_state[cache_symbol] = {
+                "pages_fetched": max(
+                    int(cache_pages or 0),
+                    int(current.get("pages_fetched", 0)) if isinstance(current, dict) else 0,
+                ),
+                "cursor": min(row["timestamp"] for row in merged_candles) * 1000 - 1,
+                "candles": merged_candles,
+                "metadata": current_metadata or cache_metadata,
+                "complete": bool(cache_complete) or len(merged_candles) >= 500 * pages,
+            }
+            shared_cache_reused_symbols.append(cache_symbol)
+
+        # Seed the shared cache from this job's already-verified checkpoint too.
+        for cache_symbol, saved in history_resume_state.items():
+            if not isinstance(saved, dict):
+                continue
+            saved_candles = saved.get("candles")
+            saved_metadata = saved.get("metadata")
+            if isinstance(saved_candles, list) and isinstance(saved_metadata, dict) and saved_candles:
+                persist_history_page(
+                    cache_symbol, int(saved.get("pages_fetched", 0)),
+                    int(saved.get("cursor", min(row["timestamp"] for row in saved_candles) * 1000 - 1)),
+                    saved_candles, saved_metadata,
+                    complete=bool(saved.get("complete")),
+                )
+
+        # If a shared cache exists, ask cTrader only for bars strictly newer
+        # than its latest closed candle; never redownload the cached range.
+        history_resume_state = refresh_cached_demo_history(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            symbols=list(RESEARCH_SYMBOLS), period=timeframe,
+            count=500, pages=pages, timeout=25,
+            authorized_accounts=accounts,
+            resume_state=history_resume_state,
+            end_timestamp_ms=int(time.time() * 1000),
+            page_persist=persist_history_page,
+        )
         history = fetch_demo_research_history(
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
@@ -2429,6 +2528,21 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 f"candle_page:{symbol}:{page}"
             ),
         )
+        # Persist the final per-symbol page budget as complete for this cache key.
+        for cache_symbol, item in history.get("history", {}).items():
+            cached_candles = item.get("candles", [])
+            if not cached_candles:
+                continue
+            cached_metadata = {
+                "symbol_id": item.get("symbol_id"),
+                "digits": item.get("digits"),
+                "source": "ctrader_demo_historical_candles",
+            }
+            persist_history_page(
+                cache_symbol, int(item.get("pages_fetched", pages)),
+                min(row["timestamp"] for row in cached_candles) * 1000 - 1,
+                cached_candles, cached_metadata, complete=True,
+            )
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "after_historical_collection")
         progress("historical_candle_collection_complete")
