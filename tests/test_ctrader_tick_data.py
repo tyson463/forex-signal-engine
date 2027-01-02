@@ -26,9 +26,9 @@ def test_tick_decoder_accumulates_signed_newest_first_timestamp_deltas():
         SimpleNamespace(timestamp=-100, tick=110000),
     ], digits=5)
     assert decoded == [
-        {"timestamp_ms": 1_800_000_000_000, "price": 1.1},
-        {"timestamp_ms": 1_800_000_000_100, "price": 1.1001},
-        {"timestamp_ms": 1_800_000_000_200, "price": 1.1002},
+        {"timestamp_ms": 1_800_000_000_000, "price": 1.1, "raw_tick": 110000},
+        {"timestamp_ms": 1_800_000_000_100, "price": 1.1001, "raw_tick": 110010},
+        {"timestamp_ms": 1_800_000_000_200, "price": 1.1002, "raw_tick": 110020},
     ]
 
 
@@ -113,8 +113,8 @@ def test_tick_prices_are_absolute_while_only_timestamps_are_delta_encoded():
         SimpleNamespace(timestamp=-100, tick=110010),
     ], digits=5)
     assert decoded == [
-        {"timestamp_ms": 1_800_000_000_100, "price": 1.1001},
-        {"timestamp_ms": 1_800_000_000_200, "price": 1.1002},
+        {"timestamp_ms": 1_800_000_000_100, "price": 1.1001, "raw_tick": 110010},
+        {"timestamp_ms": 1_800_000_000_200, "price": 1.1002, "raw_tick": 110020},
     ]
 
 
@@ -187,8 +187,8 @@ def test_tick_decoder_keeps_newest_tick_when_timestamps_share_a_millisecond():
         SimpleNamespace(timestamp=-100, tick=110000),
     ], digits=5)
     assert decoded == [
-        {"timestamp_ms": 1_800_000_000_100, "price": 1.1},
-        {"timestamp_ms": 1_800_000_000_200, "price": 1.1002},
+        {"timestamp_ms": 1_800_000_000_100, "price": 1.1, "raw_tick": 110000},
+        {"timestamp_ms": 1_800_000_000_200, "price": 1.1002, "raw_tick": 110020},
     ]
 
 
