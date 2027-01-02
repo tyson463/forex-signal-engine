@@ -62,7 +62,7 @@ from research_history import fetch_demo_research_history
 from research_pipeline import run_research_tournament
 from tools.run_render_independent_research import run as run_render_independent_research
 from research_spread_costs import collect_empirical_spread_costs
-from research_track_contract import require_complete_spread_coverage
+from research_track_contract import require_complete_spread_coverage, select_complete_tournament_report
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -2090,22 +2090,7 @@ def _research_history_coverage(history: dict, spread_costs: dict) -> dict:
 
 def _research_tournament_summary(tournament: dict) -> dict:
     """Persist every decision-grade strategy research report, not just aggregates."""
-    report_keys = (
-        "full_ecosystem_report", "global_portfolio_risk_report",
-        "symbols", "trade_count", "tournament", "directional_tournament",
-        "daily_performance", "rejected_candidate_count",
-        "daily_rejection_performance", "rejection_diagnostics",
-        "independence_grouping_diagnostics",
-        "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
-        "specialist_promotion_gate", "specialist_validation",
-        "conditional_strategy_switching_replay", "specialist_partition_counts",
-        "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
-        "totals", "supervised_dataset_summary", "supervised_model_evaluation",
-    )
-    missing = [key for key in report_keys if key not in tournament]
-    if missing:
-        raise ValueError("research tournament report is incomplete: " + ",".join(missing))
-    return {key: tournament[key] for key in report_keys}
+    return select_complete_tournament_report(tournament)
 
 
 def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> None:
@@ -2448,11 +2433,11 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 "historical_candles": "COMPLETED",
                 "historical_bid_ask_spreads": "COMPLETED",
                 "all_11_pair_500_quote_gate": "PASSED",
-                "strategy_tournament": "COMPLETED",
-                "walk_forward_and_purged_oos": "COMPLETED",
-                "specialist_validation": "COMPLETED",
-                "conditional_strategy_switching_replay": "COMPLETED",
-                "supervised_model_evaluation": "COMPLETED",
+                "strategy_tournament": "COMPUTED",
+                "walk_forward_and_purged_oos": "COMPUTED_NOT_GUARANTEED_QUALIFIED",
+                "specialist_validation": "COMPUTED_NOT_GUARANTEED_QUALIFIED",
+                "conditional_strategy_switching_replay": "COMPUTED",
+                "supervised_model_evaluation": "COMPUTED",
                 "all_in_cost_qualification": "NOT_VALIDATED",
                 "cost_basis": "SPREAD_PROXY_ONLY",
                 "live_execution_authorized": False,
