@@ -64,6 +64,7 @@ from research_pipeline import run_research_tournament
 from tools.run_render_independent_research import run as run_render_independent_research
 from research_spread_costs import collect_empirical_spread_costs
 from research_spread_cache import candle_history_fingerprint
+from dukascopy_historical_quotes import PROVIDER_VERSION as DUKASCOPY_PROVIDER_VERSION
 from research_track_contract import require_complete_spread_coverage, select_complete_tournament_report
 
 logger = logging.getLogger(__name__)
@@ -2325,8 +2326,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 or isinstance(report.get("paired_quote_count"), bool)
                 or not isinstance(report.get("paired_quote_count"), int)
                 or report.get("paired_quote_count", 0) < 500
-                or not isinstance(report.get("provider_version"), str)
-                or not report.get("provider_version")
+                or report.get("provider_version") != DUKASCOPY_PROVIDER_VERSION
                 or not isinstance(report.get("source_file_sha256"), str)
                 or len(report.get("source_file_sha256")) != 64
                 or any(ch not in "0123456789abcdef" for ch in report.get("source_file_sha256", "").lower())
@@ -2683,7 +2683,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             cached_cost, cached_hourly, cached_report, cached_provider, cached_version, cached_count = cached_spread
             if (
                 cached_provider != "Dukascopy"
-                or not isinstance(cached_version, str) or not cached_version
+                or cached_version != DUKASCOPY_PROVIDER_VERSION
                 or not isinstance(cached_report, dict)
                 or cached_report.get("provider") != "Dukascopy"
                 or cached_report.get("provider_version") != cached_version
