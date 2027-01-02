@@ -505,6 +505,7 @@ def fetch_demo_historical_tick_page(
 
     reactor = _get_reactor()
     result = Future()
+    stage = {"value": "connection"}
 
     def start():
         from ctrader_open_api import Client, Protobuf, TcpProtocol
@@ -515,7 +516,6 @@ def fetch_demo_historical_tick_page(
         )
         client = Client(EndPoints.PROTOBUF_DEMO_HOST, EndPoints.PROTOBUF_PORT, TcpProtocol)
         _configure_response_timeout(client, timeout)
-        stage = {"value": "application_auth"}
 
         def finish(value=None, error=None):
             if result.done():
@@ -536,6 +536,7 @@ def fetch_demo_historical_tick_page(
             ))
 
         def on_connected(_client):
+            stage["value"] = "application_auth"
             client.send(build_application_auth_request(client_id, client_secret)).addErrback(on_error)
 
         def on_message(_client, message):
@@ -581,14 +582,22 @@ def fetch_demo_historical_tick_page(
         client.startService()
         reactor.callLater(
             max(timeout, 45.0), finish, None,
-            CTraderAuthError("cTrader DEMO historical-tick request timed out."),
+            CTraderAuthError(
+                "cTrader DEMO historical-tick request timed out at "
+                f"{stage['value']} (symbol_id={symbol_id}, quote_type={str(quote_type).upper()}, "
+                f"from_ms={from_timestamp_ms}, to_ms={to_timestamp_ms})."
+            ),
         )
 
     reactor.callFromThread(start)
     try:
         return result.result(timeout=max(timeout + 5, 50))
     except FutureTimeout as exc:
-        raise CTraderAuthError("cTrader DEMO historical-tick request timed out.") from exc
+        raise CTraderAuthError(
+            "cTrader DEMO historical-tick request timed out at "
+            f"{stage['value']} (symbol_id={symbol_id}, quote_type={str(quote_type).upper()}, "
+            f"from_ms={from_timestamp_ms}, to_ms={to_timestamp_ms})."
+        ) from exc
 
 
 
