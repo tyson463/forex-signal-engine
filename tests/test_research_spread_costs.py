@@ -182,6 +182,8 @@ def test_spread_collection_restores_completed_symbol_without_broker_refetch():
         "bid_count": 610, "ask_count": 612, "page_count": 4,
         "by_utc_hour": {"7": {"sample_count": 80, "p90": 0.7}},
         "sample_window_days": 3, "quote_window_hours": 24,
+        "history_exhaustion_verified": True,
+        "pagination_method": "backward_until_empty_page",
         "source": "historical_demo_bid_ask_ticks",
         "cost_method": "per_symbol_empirical_p90_spread_proxy",
     }
