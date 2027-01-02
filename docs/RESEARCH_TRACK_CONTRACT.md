@@ -12,7 +12,7 @@ This document describes the evidence gates that must pass before the research to
 ## 2. Historical paired BID/ASK spread coverage
 
 - Production spread collection uses Dukascopy historical tick rows, which contain a timestamp, bid price and ask price on the same observation.
-- The downloader is pinned to dukascopy-node@1.52.0 and uses a bounded three-day window ending at the latest candle timestamp.
+- The downloader is pinned to dukascopy-node@1.52.0. It starts with one day ending at the latest candle timestamp and expands to 3, 5 or 10 days only if the pair has fewer than 500 valid paired observations; cached hours are reused during expansion.
 - Every row is filtered to the requested time range, positive/non-crossed BID/ASK, a positive spread, a maximum 100-pip spread guard, and a tighter 0.90x–1.10x candle-price envelope.
 - Each pair must contribute at least 500 valid paired BID/ASK observations.
 - All 11 pairs must pass. Partial-universe strategy simulation is prohibited.
