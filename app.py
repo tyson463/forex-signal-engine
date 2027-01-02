@@ -2155,44 +2155,57 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             )
 
     def persist_spread_page(symbol, quote_state):
-        """Persist the exact BID/ASK page cursor and cumulative ticks before yielding."""
-        checkpoint = {"complete": False, "quote_state": quote_state}
+        """Persist provider progress without discarding earlier cTrader checkpoints."""
+        checkpoint = {"complete": False, "provider_state": quote_state}
+        if quote_state.get("provider") == "Dukascopy":
+            stage = (
+                f"spread_provider:{symbol}:paired{quote_state.get('paired_quote_count', 0)}:"
+                f"seen{quote_state.get('tick_count_seen', 0)}"
+            )
+        else:
+            stage = (
+                f"spread_page:{symbol}:p{quote_state.get('total_pages', 0)}:"
+                f"bid{len(quote_state.get('bid_ticks', []))}:"
+                f"ask{len(quote_state.get('ask_ticks', []))}:"
+                f"ok{quote_state.get('tick_count_accepted', 0)}:"
+                f"bad{quote_state.get('tick_count_rejected_price_guard', 0)}"
+            )
         with _connect() as checkpoint_conn:
             checkpoint_conn.execute(
                 """
                 UPDATE research_tournament_jobs
                 SET spread_checkpoint_json = jsonb_set(
                     COALESCE(spread_checkpoint_json, '{}'::jsonb),
-                    ARRAY[%s], %s::jsonb, TRUE
+                    ARRAY[%s],
+                    COALESCE(spread_checkpoint_json -> %s, '{}'::jsonb) || %s::jsonb,
+                    TRUE
                 ), progress_stage=%s, heartbeat_at=NOW(), updated_at=NOW()
                 WHERE job_id=%s AND status IN ('starting','running')
                 """,
                 (
-                    symbol, json.dumps(checkpoint, allow_nan=False),
-                    (
-                        f"spread_page:{symbol}:p{quote_state.get('total_pages', 0)}:"
-                        f"bid{len(quote_state.get('bid_ticks', []))}:"
-                        f"ask{len(quote_state.get('ask_ticks', []))}:"
-                        f"ok{quote_state.get('tick_count_accepted', 0)}:"
-                        f"bad{quote_state.get('tick_count_rejected_price_guard', 0)}"
-                    )[:120],
-                    job_id,
+                    symbol, symbol, json.dumps(checkpoint, allow_nan=False),
+                    stage[:120], job_id,
                 ),
             )
 
     def persist_spread_symbol(symbol, checkpoint):
-        """Persist each completed empirical spread result for restart-safe reuse."""
+        """Persist completed spread result while retaining earlier provider checkpoints."""
         with _connect() as checkpoint_conn:
             checkpoint_conn.execute(
                 """
                 UPDATE research_tournament_jobs
                 SET spread_checkpoint_json = jsonb_set(
                     COALESCE(spread_checkpoint_json, '{}'::jsonb),
-                    ARRAY[%s], %s::jsonb, TRUE
+                    ARRAY[%s],
+                    COALESCE(spread_checkpoint_json -> %s, '{}'::jsonb) || %s::jsonb,
+                    TRUE
                 ), progress_stage=%s, heartbeat_at=NOW(), updated_at=NOW()
                 WHERE job_id=%s AND status IN ('starting','running')
                 """,
-                (symbol, json.dumps(checkpoint, allow_nan=False), f"spread_complete:{symbol}", job_id),
+                (
+                    symbol, symbol, json.dumps(checkpoint, allow_nan=False),
+                    f"spread_complete:{symbol}", job_id,
+                ),
             )
 
     def yield_market_data_at_checkpoint(stage):
@@ -2445,11 +2458,13 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "tournament": tournament_summary,
             "cost_warning": (
                 "Backtests use each pair's empirical 90th-percentile spread from "
-                "aligned historical DEMO BID/ASK ticks by UTC entry hour when at "
-                "least 20 observations exist, otherwise overall p90. This remains "
-                "a spread proxy, not a tick-level fill simulation. Commission, "
-                "slippage and swap are excluded. Symbols without sufficient complete "
-                "tick samples are excluded; no current-spread fallback is used."
+                "verified historical paired BID/ASK ticks by UTC entry hour when at "
+                "least 20 observations exist, otherwise overall p90. The provider "
+                "used for each pair is recorded in its spread report; the DEMO broker "
+                "feed is not treated as valid when its prices fail quality checks. "
+                "This remains a spread proxy, not a tick-level fill simulation. "
+                "Commission, slippage and swap are excluded; no current-spread "
+                "fallback is used."
             ),
             "research_only": True, "execution_enabled": False,
             "orders_submitted": False,
