@@ -62,6 +62,7 @@ from research_history import fetch_demo_research_history, refresh_cached_demo_hi
 from research_pipeline import run_research_tournament
 from tools.run_render_independent_research import run as run_render_independent_research
 from research_spread_costs import collect_empirical_spread_costs
+from research_spread_cache import candle_history_fingerprint
 from research_track_contract import require_complete_spread_coverage, select_complete_tournament_report
 
 logger = logging.getLogger(__name__)
@@ -426,6 +427,28 @@ def _init_schema() -> None:
         conn.execute("""
             CREATE INDEX IF NOT EXISTS research_historical_candle_cache_freshness_idx
             ON research_historical_candle_cache (timeframe, source, verified, last_timestamp DESC)
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_historical_spread_cache (
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                account_id BIGINT NOT NULL,
+                source TEXT NOT NULL,
+                candle_history_sha256 TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                provider_version TEXT NOT NULL,
+                paired_quote_count BIGINT NOT NULL,
+                cost DOUBLE PRECISION NOT NULL,
+                hourly_json JSONB NOT NULL,
+                report_json JSONB NOT NULL,
+                verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (symbol, timeframe, account_id, source, candle_history_sha256)
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS research_historical_spread_cache_lookup_idx
+            ON research_historical_spread_cache (timeframe, account_id, symbol, verified_at DESC)
         """)
         # Render independent research uses a separate queue and output namespace.
         conn.execute("""
@@ -2271,7 +2294,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             )
 
     def persist_spread_symbol(symbol, checkpoint):
-        """Persist completed spread result while retaining earlier provider checkpoints."""
+        """Persist per-job progress and verified cross-job spread evidence."""
         with _connect() as checkpoint_conn:
             checkpoint_conn.execute(
                 """
@@ -2287,6 +2310,55 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 (
                     symbol, symbol, json.dumps(checkpoint, allow_nan=False),
                     f"spread_complete:{symbol}", job_id,
+                ),
+            )
+            report = checkpoint.get("report") if isinstance(checkpoint, dict) else None
+            history_item = history.get("history", {}).get(symbol) if isinstance(history, dict) else None
+            if not isinstance(report, dict) or not isinstance(history_item, dict):
+                return
+            if (
+                report.get("source") != "historical_dukascopy_bid_ask_ticks"
+                or report.get("provider") != "Dukascopy"
+                or report.get("provider_download_complete") is not True
+                or report.get("history_exhaustion_verified") is not True
+                or isinstance(report.get("paired_quote_count"), bool)
+                or not isinstance(report.get("paired_quote_count"), int)
+                or report.get("paired_quote_count", 0) < 500
+                or not isinstance(report.get("provider_version"), str)
+                or not report.get("provider_version")
+                or not isinstance(report.get("source_file_sha256"), str)
+                or len(report.get("source_file_sha256")) != 64
+                or any(ch not in "0123456789abcdef" for ch in report.get("source_file_sha256", "").lower())
+            ):
+                return
+            fingerprint = candle_history_fingerprint(history_item)
+            checkpoint_conn.execute(
+                """
+                INSERT INTO research_historical_spread_cache (
+                    symbol, timeframe, account_id, source, candle_history_sha256,
+                    provider, provider_version, paired_quote_count, cost,
+                    hourly_json, report_json, verified_at, updated_at
+                ) VALUES (
+                    %s, %s, %s, 'historical_dukascopy_bid_ask_ticks', %s,
+                    %s, %s, %s, %s, %s::jsonb, %s::jsonb, NOW(), NOW()
+                )
+                ON CONFLICT (symbol, timeframe, account_id, source, candle_history_sha256)
+                DO UPDATE SET
+                    provider=EXCLUDED.provider,
+                    provider_version=EXCLUDED.provider_version,
+                    paired_quote_count=EXCLUDED.paired_quote_count,
+                    cost=EXCLUDED.cost,
+                    hourly_json=EXCLUDED.hourly_json,
+                    report_json=EXCLUDED.report_json,
+                    verified_at=NOW(),
+                    updated_at=NOW()
+                """,
+                (
+                    symbol, timeframe, account_id, fingerprint,
+                    report["provider"], report["provider_version"],
+                    report["paired_quote_count"], float(checkpoint["cost"]),
+                    json.dumps(checkpoint.get("hourly", {}), allow_nan=False),
+                    json.dumps(report, allow_nan=False),
                 ),
             )
 
