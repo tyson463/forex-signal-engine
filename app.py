@@ -6,6 +6,7 @@ import hmac
 import json
 import gc
 import logging
+from math import isfinite
 import os
 import threading
 import time
