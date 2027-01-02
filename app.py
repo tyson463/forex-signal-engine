@@ -2525,7 +2525,6 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             or "timeout" in lowered_error_text
             or "transport failed" in lowered_error_text
             or "connection was closed" in lowered_error_text
-            or "dukascopy_tick_download_failed" in lowered_error_text
             or "econnreset" in lowered_error_text
             or "etimedout" in lowered_error_text
             or "enotfound" in lowered_error_text
