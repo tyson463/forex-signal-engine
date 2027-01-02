@@ -24,6 +24,8 @@ PROVIDER_NAME = "Dukascopy"
 PROVIDER_VERSION = "dukascopy-node@1.52.0"
 DEFAULT_SAMPLE_WINDOW_DAYS = 3
 MAX_HISTORICAL_SPREAD_PIPS = 100.0
+CANDLE_PRICE_GUARD_LOWER_RATIO = 0.90
+CANDLE_PRICE_GUARD_UPPER_RATIO = 1.10
 
 
 class DukascopyDataError(RuntimeError):
@@ -80,8 +82,8 @@ def parse_dukascopy_tick_files(
                 or not math.isfinite(float(reference_price_max))
                 or reference_price_min <= 0 or reference_price_max <= reference_price_min):
             raise ValueError("candle reference price bounds are invalid")
-        price_guard_low = float(reference_price_min) * 0.5
-        price_guard_high = float(reference_price_max) * 1.5
+        price_guard_low = float(reference_price_min) * CANDLE_PRICE_GUARD_LOWER_RATIO
+        price_guard_high = float(reference_price_max) * CANDLE_PRICE_GUARD_UPPER_RATIO
 
     spreads = []
     hourly = defaultdict(list)
