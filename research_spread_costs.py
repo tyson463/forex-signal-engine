@@ -117,6 +117,9 @@ def collect_empirical_spread_costs(
             continue
         end_ms = max(timestamps)
         start_ms = min(timestamps)
+        if end_ms - start_ms > MAX_SPREAD_HISTORY_DAYS * 24 * 60 * 60 * 1000:
+            errors[symbol] = "candle_history_range_exceeds_31_day_historical_quote_api_limit"
+            continue
         if end_ms <= start_ms:
             errors[symbol] = "insufficient_candle_time_span"
             continue
