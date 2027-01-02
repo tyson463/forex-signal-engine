@@ -16,7 +16,8 @@ MAX_BARS = 500
 
 
 def build_trendbars_request(account_id: int, symbol_id: int, period: str,
-                            *, count: int = 250, to_timestamp_ms: int | None = None):
+                            *, count: int = 250, to_timestamp_ms: int | None = None,
+                            from_timestamp_ms: int | None = None):
     """Build a bounded historical request for an already verified DEMO account."""
     if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
         raise CTraderAuthError("A positive demo account ID is required.")
@@ -31,6 +32,12 @@ def build_trendbars_request(account_id: int, symbol_id: int, period: str,
     if isinstance(to_timestamp_ms, bool) or not isinstance(to_timestamp_ms, int) or to_timestamp_ms <= 0:
         raise CTraderAuthError("A valid UTC millisecond timestamp is required.")
 
+    if from_timestamp_ms is None:
+        from_timestamp_ms = to_timestamp_ms - (count * PERIOD_SECONDS[period] * 1000)
+    if (isinstance(from_timestamp_ms, bool) or not isinstance(from_timestamp_ms, int)
+            or from_timestamp_ms <= 0 or from_timestamp_ms >= to_timestamp_ms):
+        raise CTraderAuthError("Historical candle fromTimestamp must be positive and earlier than toTimestamp.")
+
     try:
         from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAGetTrendbarsReq
         from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOATrendbarPeriod
@@ -39,7 +46,7 @@ def build_trendbars_request(account_id: int, symbol_id: int, period: str,
         request.symbolId = symbol_id
         request.period = ProtoOATrendbarPeriod.Value(period)
         request.toTimestamp = to_timestamp_ms
-        request.fromTimestamp = to_timestamp_ms - (count * PERIOD_SECONDS[period] * 1000)
+        request.fromTimestamp = from_timestamp_ms
         request.count = count
         return request
     except ImportError as exc:

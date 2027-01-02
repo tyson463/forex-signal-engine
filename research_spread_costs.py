@@ -1,17 +1,18 @@
-"""Research-only conversion of observed historical BID/ASK ticks into cost inputs."""
+"""Research-only conversion of verified historical BID/ASK ticks into spread costs."""
 from __future__ import annotations
 
 from math import isfinite
 
 from ctrader_historical_data import fetch_demo_historical_quote_history_resumable
-
+from dukascopy_historical_quotes import (
+    DukascopyDataError, fetch_dukascopy_historical_quote_history,
+)
 
 MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
-# cTrader permits up to seven days per request, but daily subwindows reset the
-# broker's per-window pagination cap. The total budget remains bounded per pair.
 MAX_PAGES_PER_QUOTE_WINDOW = 256
 MAX_TOTAL_QUOTE_PAGES = 4096
 QUOTE_WINDOW_MS = 24 * 60 * 60 * 1000
+DUKASCOPY_SAMPLE_WINDOW_DAYS = 1
 
 
 def _normalise_quote_count(value):
@@ -32,16 +33,17 @@ def _normalise_quote_count(value):
 def collect_empirical_spread_costs(
     history_result, *, client_id, client_secret, access_token, account_id,
     pip_sizes, authorized_accounts=None, fetch_history=None,
+    fetch_dukascopy_history=None,
     minimum_paired_quotes=MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE,
     symbol_checkpoint=None, symbol_result_checkpoint=None, page_checkpoint=None, resume_state=None,
+    sample_window_days=DUKASCOPY_SAMPLE_WINDOW_DAYS,
 ):
-    """Use per-symbol historical spread p90; never fall back to a live snapshot.
+    """Use paired historical ticks, preferring Dukascopy over the sparse DEMO tick feed.
 
-    The quote sample covers the entire available candle-history timestamp range.
-    Each symbol is eligible only with enough aligned, non-crossed historical
-    BID/ASK observations. Tick pagination continues to an empty page in each
-    bounded subwindow; page safety limits fail closed rather than accepting a
-    partial history as complete.
+    Production collection uses Dukascopy's paired BID/ASK tick rows over the
+    latest bounded portion of each symbol's candle-history range. The old
+    cTrader DEMO collector remains injectable for controlled diagnostics/tests.
+    Completed symbol checkpoints are reused without downloading them again.
     """
     if not isinstance(history_result, dict) or not isinstance(history_result.get("history"), dict):
         raise ValueError("history_result must contain a history mapping")
@@ -51,9 +53,15 @@ def collect_empirical_spread_costs(
             or not isinstance(minimum_paired_quotes, int)
             or minimum_paired_quotes < 1):
         raise ValueError("minimum_paired_quotes must be a positive integer")
+    if (isinstance(sample_window_days, bool) or not isinstance(sample_window_days, int)
+            or not 1 <= sample_window_days <= 31):
+        raise ValueError("sample_window_days must be between 1 and 31")
 
-    fetcher = fetch_history or fetch_demo_historical_quote_history_resumable
-    costs, costs_by_hour, reports, errors = {}, {}, {}, {}
+    use_injected_ctrader = fetch_history is not None
+    ctrader_fetcher = fetch_history or fetch_demo_historical_quote_history_resumable
+    dukascopy_fetcher = fetch_dukascopy_history or fetch_dukascopy_historical_quote_history
+    costs, costs_by_hour, reports, errors, sources = {}, {}, {}, {}, set()
+
     if resume_state is not None:
         if not isinstance(resume_state, dict):
             raise ValueError("spread resume_state must be a mapping")
@@ -72,6 +80,8 @@ def collect_empirical_spread_costs(
             costs[str(symbol)] = float(cost)
             costs_by_hour[str(symbol)] = hourly
             reports[str(symbol)] = report
+            sources.add(str(report.get("source") or "historical_demo_bid_ask_ticks"))
+
     for symbol, item in sorted(history_result["history"].items()):
         if symbol in costs:
             continue
@@ -90,6 +100,7 @@ def collect_empirical_spread_costs(
                 or not isfinite(float(pip_size)) or pip_size <= 0):
             errors[symbol] = "missing_verified_symbol_metadata_or_candles"
             continue
+
         timestamps = []
         reference_lows, reference_highs = [], []
         for candle in candles:
@@ -121,62 +132,106 @@ def collect_empirical_spread_costs(
         if end_ms <= start_ms:
             errors[symbol] = "insufficient_candle_time_span"
             continue
-        saved_quote_state = None
-        saved_symbol_state = resume_state.get(symbol) if isinstance(resume_state, dict) else None
-        if isinstance(saved_symbol_state, dict) and saved_symbol_state.get('complete') is not True:
-            candidate_state = saved_symbol_state.get('quote_state')
-            # Earlier collectors stopped on hasMore=false and used a shorter
-            # history range. Their saved cursor cannot prove complete coverage,
-            # so restart only this symbol's quote fetch while keeping candles.
-            if (isinstance(candidate_state, dict)
-                    and candidate_state.get("pagination_mode") == "backward_until_empty_page_v1"):
-                saved_quote_state = candidate_state
+
         def persist_quote_page(checkpoint):
             if page_checkpoint is not None:
                 page_checkpoint(symbol, checkpoint)
+
         try:
-            result = fetcher(
-                client_id=client_id, client_secret=client_secret,
-                access_token=access_token, account_id=account_id,
-                symbol_id=symbol_id, digits=digits, pip_size=float(pip_size),
-                from_timestamp_ms=start_ms, to_timestamp_ms=end_ms,
-                reference_price_min=reference_price_min,
-                reference_price_max=reference_price_max,
-                authorized_accounts=authorized_accounts,
-                max_pages_per_quote_window=MAX_PAGES_PER_QUOTE_WINDOW,
-                max_total_pages=MAX_TOTAL_QUOTE_PAGES,
-                window_size_ms=QUOTE_WINDOW_MS,
-                page_checkpoint=persist_quote_page if page_checkpoint is not None else None,
-                resume_state=saved_quote_state,
-            )
+            if use_injected_ctrader:
+                result = ctrader_fetcher(
+                    client_id=client_id, client_secret=client_secret,
+                    access_token=access_token, account_id=account_id,
+                    symbol_id=symbol_id, digits=digits, pip_size=float(pip_size),
+                    from_timestamp_ms=start_ms, to_timestamp_ms=end_ms,
+                    reference_price_min=reference_price_min,
+                    reference_price_max=reference_price_max,
+                    authorized_accounts=authorized_accounts,
+                    max_pages_per_quote_window=MAX_PAGES_PER_QUOTE_WINDOW,
+                    max_total_pages=MAX_TOTAL_QUOTE_PAGES,
+                    window_size_ms=QUOTE_WINDOW_MS,
+                    page_checkpoint=persist_quote_page if page_checkpoint is not None else None,
+                    resume_state=None,
+                )
+            else:
+                # The cTrader DEMO historical tick feed has returned large
+                # volumes of 0.001/0.002 placeholder prices for this account.
+                # Use an independent paired tick provider instead of weakening
+                # the quote-alignment or price guards to force the 500 gate.
+                result = None
+                last_insufficient_error = None
+                window_schedule = [
+                    value for value in sorted({sample_window_days, 3, 5, 10})
+                    if value >= sample_window_days
+                ]
+                for window_days in window_schedule:
+                    try:
+                        result = dukascopy_fetcher(
+                            symbol=symbol, pip_size=float(pip_size),
+                            from_timestamp_ms=start_ms, to_timestamp_ms=end_ms,
+                            minimum_paired_quotes=minimum_paired_quotes,
+                            sample_window_days=window_days,
+                            reference_price_min=reference_price_min,
+                            reference_price_max=reference_price_max,
+                            page_checkpoint=persist_quote_page if page_checkpoint is not None else None,
+                        )
+                        break
+                    except DukascopyDataError as exc:
+                        if "dukascopy_insufficient_paired_tick_quotes" not in str(exc):
+                            raise
+                        last_insufficient_error = exc
+                if result is None:
+                    raise last_insufficient_error or DukascopyDataError(
+                        "dukascopy_insufficient_paired_tick_quotes_after_10_days"
+                    )
         except Exception as exc:
-            # Do not turn a broker-wide routing outage into eleven independent
-            # symbol failures. Let the durable job queue apply its retry cooldown.
-            if "CANT_ROUTE_REQUEST" in str(exc):
+            message = str(exc)
+            lowered = message.lower()
+            transient_markers = (
+                "CANT_ROUTE_REQUEST", "timed out", "timeout",
+                "transport failed", "connection was closed", "connectiondone",
+                "econnreset", "etimedout",
+                "enotfound", "network", "socket", "http 429", "http 502", "http 503",
+            )
+            if any(marker.lower() in lowered for marker in transient_markers):
                 raise
-            errors[symbol] = f"{type(exc).__name__}:{str(exc)[:140]}"
+            errors[symbol] = f"{type(exc).__name__}:{message[:240]}"
             continue
-        if (not isinstance(result, dict) or result.get("mode") != "DEMO"
-                or result.get("account_id") != account_id
+
+        source = str(result.get("source") or (
+            "historical_demo_bid_ask_ticks" if result.get("mode") == "DEMO" else ""
+        )) if isinstance(result, dict) else ""
+        verified_demo = (
+            isinstance(result, dict) and result.get("mode") == "DEMO"
+            and result.get("account_id") == account_id
+            and source == "historical_demo_bid_ask_ticks"
+        )
+        verified_external = (
+            isinstance(result, dict) and result.get("mode") == "HISTORICAL_EXTERNAL"
+            and source == "historical_dukascopy_bid_ask_ticks"
+            and result.get("provider") == "Dukascopy"
+            and result.get("provider_download_complete") is True
+        )
+        if (not isinstance(result, dict) or not (verified_demo or verified_external)
                 or result.get("read_only") is not True
                 or result.get("orders_submitted") is not False
                 or result.get("complete") is not True):
-            errors[symbol] = "historical_quote_response_not_verified_complete_demo_read_only"
+            errors[symbol] = "historical_quote_response_not_verified_complete_read_only"
             continue
+
         distribution = result.get("spread_distribution")
         overall = distribution.get("overall", {}) if isinstance(distribution, dict) else {}
         raw_sample_count = overall.get("sample_count")
         sample_count = _normalise_quote_count(raw_sample_count)
         p90 = overall.get("p90")
-        if (isinstance(sample_count, bool) or not isinstance(sample_count, int)
-                or sample_count < minimum_paired_quotes):
+        if (sample_count is None or sample_count < minimum_paired_quotes):
             errors[symbol] = (
                 f"insufficient_paired_historical_quotes_for_cost_estimate:"
                 f"{raw_sample_count}/{minimum_paired_quotes};"
                 f"sample_count_type={type(raw_sample_count).__name__};"
                 f"zero_spread_quotes={distribution.get('zero_spread_count', 0)};"
                 f"bids={result.get('bid_count')};asks={result.get('ask_count')};"
-                f"pages={result.get('page_count')}"
+                f"pages={result.get('page_count')};source={source}"
             )
             continue
         if (isinstance(p90, bool) or not isinstance(p90, (int, float))
@@ -190,7 +245,9 @@ def collect_empirical_spread_costs(
                 f"asks={result.get('ask_count')};pages={result.get('page_count')}"
             )
             continue
+
         costs[symbol] = float(p90)
+        sources.add(source)
         hourly = {}
         by_hour = distribution.get("by_utc_hour", {})
         if isinstance(by_hour, dict):
@@ -210,6 +267,16 @@ def collect_empirical_spread_costs(
                         and isfinite(float(hour_p90)) and hour_p90 > 0):
                     hourly[hour] = float(hour_p90)
         costs_by_hour[symbol] = hourly
+        history_exhaustion_verified = (
+            result.get("history_exhaustion_verified") is True
+            if result.get("history_exhaustion_verified") is not None
+            else verified_demo
+        )
+        if not history_exhaustion_verified:
+            errors[symbol] = "historical_quote_history_exhaustion_not_verified"
+            costs.pop(symbol, None)
+            costs_by_hour.pop(symbol, None)
+            continue
         reports[symbol] = {
             "spread_cost_pips_by_utc_hour_p90": {str(hour): value for hour, value in sorted(hourly.items())},
             "spread_cost_pips_p50": overall.get("p50"),
@@ -217,19 +284,31 @@ def collect_empirical_spread_costs(
             "spread_cost_pips_p95": overall.get("p95"),
             "paired_quote_count": sample_count,
             "price_out_of_range_tick_count": result.get("price_out_of_range_tick_count", 0),
+            "tick_count_seen": result.get("tick_count_seen"),
+            "tick_count_accepted": result.get("tick_count_accepted"),
+            "tick_count_rejected_price_guard": result.get("tick_count_rejected_price_guard"),
+            "price_guard_rejected_min": result.get("price_guard_rejected_min"),
+            "price_guard_rejected_max": result.get("price_guard_rejected_max"),
+            "price_guard_rejected_samples": result.get("price_guard_rejected_samples", []),
+            "price_guard_rejected_raw_samples": result.get("price_guard_rejected_raw_samples", []),
             "zero_spread_quote_count": distribution.get("zero_spread_count", 0),
             "quote_data_quality": distribution.get("data_quality", {}),
             "bid_count": result.get("bid_count"),
             "ask_count": result.get("ask_count"),
             "page_count": result.get("page_count"),
             "by_utc_hour": distribution.get("by_utc_hour", {}),
-            "sample_window_days": round((end_ms - start_ms) / (24 * 60 * 60 * 1000), 3),
-            "history_exhaustion_verified": True,
-            "pagination_method": "backward_until_empty_page",
-            "requested_from_timestamp_ms": start_ms,
-            "requested_to_timestamp_ms": end_ms,
-            "quote_window_hours": QUOTE_WINDOW_MS // (60 * 60 * 1000),
-            "source": "historical_demo_bid_ask_ticks",
+            "sample_window_days": result.get("sample_window_days", round((end_ms - start_ms) / (24 * 60 * 60 * 1000), 3)),
+            "history_exhaustion_verified": history_exhaustion_verified,
+            "provider_download_complete": result.get("provider_download_complete", False),
+            "provider": result.get("provider", "cTrader DEMO"),
+            "provider_version": result.get("provider_version"),
+            "source_provenance": result.get("source_provenance"),
+            "source_file_sha256": result.get("source_file_sha256"),
+            "pagination_method": result.get("pagination_method", "backward_until_empty_page" if verified_demo else "provider_completed_download"),
+            "requested_from_timestamp_ms": result.get("requested_from_timestamp_ms", start_ms),
+            "requested_to_timestamp_ms": result.get("requested_to_timestamp_ms", end_ms),
+            "quote_window_hours": QUOTE_WINDOW_MS // (60 * 60 * 1000) if verified_demo else None,
+            "source": source,
             "cost_method": "per_symbol_empirical_p90_spread_proxy",
         }
         if symbol_result_checkpoint is not None:
@@ -237,19 +316,26 @@ def collect_empirical_spread_costs(
                 "complete": True, "cost": costs[symbol],
                 "hourly": costs_by_hour[symbol], "report": reports[symbol],
             })
+
+    unique_sources = sorted(sources)
+    source_label = (
+        unique_sources[0] if len(unique_sources) == 1
+        else "mixed_historical_bid_ask_tick_sources" if unique_sources
+        else "no_verified_historical_bid_ask_source"
+    )
     return {
         "spreads_pips": costs,
         "spreads_pips_by_utc_hour": costs_by_hour,
         "reports": reports,
         "errors": errors,
         "minimum_paired_quotes": minimum_paired_quotes,
-        "sample_window_days": "full_available_candle_history",
+        "sample_window_days": sample_window_days if not use_injected_ctrader else "injected_cTrader_history",
         "page_limits": {
             "per_quote_window": MAX_PAGES_PER_QUOTE_WINDOW,
             "total": MAX_TOTAL_QUOTE_PAGES,
             "quote_window_hours": QUOTE_WINDOW_MS // (60 * 60 * 1000),
         },
-        "source": "historical_demo_bid_ask_ticks",
+        "source": source_label,
         "research_only": True,
         "orders_submitted": False,
     }

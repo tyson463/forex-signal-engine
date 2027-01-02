@@ -58,10 +58,11 @@ from strategy_observations import ensure_strategy_observation_schema, record_str
 from strategy_lifecycle_store import ensure_strategy_lifecycle_schema, list_strategy_lifecycle_inventory, list_strategy_lifecycle_events
 from mtf_directional_journal import record_mtf_candidate_observation
 from daily_profit_objective import evaluate_daily_profit_objective
-from research_history import fetch_demo_research_history
+from research_history import fetch_demo_research_history, refresh_cached_demo_history
 from research_pipeline import run_research_tournament
 from tools.run_render_independent_research import run as run_render_independent_research
 from research_spread_costs import collect_empirical_spread_costs
+from research_track_contract import require_complete_spread_coverage, select_complete_tournament_report
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -398,6 +399,33 @@ def _init_schema() -> None:
                 error_code TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0
             )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_historical_candle_cache (
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                source TEXT NOT NULL,
+                account_id BIGINT NOT NULL,
+                symbol_id BIGINT NOT NULL,
+                digits INTEGER NOT NULL,
+                candles_json JSONB NOT NULL,
+                candle_count INTEGER NOT NULL,
+                first_timestamp BIGINT NOT NULL,
+                last_timestamp BIGINT NOT NULL,
+                pages_fetched INTEGER NOT NULL DEFAULT 0,
+                cursor BIGINT,
+                complete BOOLEAN NOT NULL DEFAULT FALSE,
+                verified BOOLEAN NOT NULL DEFAULT FALSE,
+                metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                verified_at TIMESTAMPTZ,
+                last_checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (symbol, timeframe, source)
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS research_historical_candle_cache_freshness_idx
+            ON research_historical_candle_cache (timeframe, source, verified, last_timestamp DESC)
         """)
         # Render independent research uses a separate queue and output namespace.
         conn.execute("""
@@ -2089,17 +2117,7 @@ def _research_history_coverage(history: dict, spread_costs: dict) -> dict:
 
 def _research_tournament_summary(tournament: dict) -> dict:
     """Persist every decision-grade strategy research report, not just aggregates."""
-    report_keys = (
-        "symbols", "trade_count", "tournament", "directional_tournament",
-        "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
-        "specialist_promotion_gate", "specialist_validation",
-        "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
-        "totals", "supervised_dataset_summary", "supervised_model_evaluation",
-    )
-    missing = [key for key in report_keys if key not in tournament]
-    if missing:
-        raise ValueError("research tournament report is incomplete: " + ",".join(missing))
-    return {key: tournament[key] for key in report_keys}
+    return select_complete_tournament_report(tournament)
 
 
 def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> None:
@@ -2142,7 +2160,9 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             raise ResearchPaused("research_run_budget_reached")
 
     def persist_history_page(symbol, page_number, cursor, candles, metadata, *, complete=False):
-        """Persist cumulative de-duplicated candles before yielding or process restart."""
+        """Persist per-job progress and the verified shared candle cache atomically."""
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        metadata["source"] = "ctrader_demo_historical_candles"
         checkpoint = {
             "pages_fetched": int(page_number),
             "cursor": int(cursor),
@@ -2150,6 +2170,23 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "metadata": metadata,
             "complete": bool(complete),
         }
+        valid_metadata = (
+            isinstance(metadata.get("symbol_id"), int)
+            and not isinstance(metadata.get("symbol_id"), bool)
+            and metadata.get("symbol_id", 0) > 0
+            and isinstance(metadata.get("digits"), int)
+            and not isinstance(metadata.get("digits"), bool)
+            and 0 <= metadata.get("digits", -1) <= 10
+        )
+        valid_candles = (
+            isinstance(candles, list) and bool(candles)
+            and all(isinstance(row, dict) and isinstance(row.get("timestamp"), int)
+                    and not isinstance(row.get("timestamp"), bool) and row.get("timestamp", 0) > 0
+                    for row in candles)
+        )
+        cache_complete = bool(complete) or int(page_number) >= int(pages)
+        cache_verified = bool(valid_metadata and valid_candles and cache_complete)
+        timestamps = [int(row["timestamp"]) for row in candles] if valid_candles else []
         with _connect() as checkpoint_conn:
             checkpoint_conn.execute(
                 """
@@ -2162,36 +2199,95 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 """,
                 (symbol, json.dumps(checkpoint, allow_nan=False), f"history_page:{symbol}:{page_number}", job_id),
             )
+            if cache_verified:
+                checkpoint_conn.execute(
+                    """
+                    INSERT INTO research_historical_candle_cache (
+                        symbol, timeframe, source, account_id, symbol_id, digits, candles_json,
+                        candle_count, first_timestamp, last_timestamp, pages_fetched,
+                        cursor, complete, verified, metadata_json, verified_at,
+                        last_checked_at, updated_at
+                    ) VALUES (
+                        %s, %s, 'ctrader_demo_historical_candles', %s, %s, %s, %s::jsonb,
+                        %s, %s, %s, %s, %s, %s, TRUE, %s::jsonb, NOW(), NOW(), NOW()
+                    )
+                    ON CONFLICT (symbol, timeframe, source) DO UPDATE SET
+                        account_id=EXCLUDED.account_id,
+                        symbol_id=EXCLUDED.symbol_id,
+                        digits=EXCLUDED.digits,
+                        candles_json=EXCLUDED.candles_json,
+                        candle_count=EXCLUDED.candle_count,
+                        first_timestamp=EXCLUDED.first_timestamp,
+                        last_timestamp=EXCLUDED.last_timestamp,
+                        pages_fetched=EXCLUDED.pages_fetched,
+                        cursor=EXCLUDED.cursor,
+                        complete=EXCLUDED.complete,
+                        verified=TRUE,
+                        metadata_json=EXCLUDED.metadata_json,
+                        verified_at=NOW(),
+                        last_checked_at=NOW(),
+                        updated_at=NOW()
+                    """,
+                    (
+                        symbol, timeframe, account_id, metadata["symbol_id"], metadata["digits"],
+                        json.dumps(candles, allow_nan=False), len(candles),
+                        min(timestamps), max(timestamps), int(page_number), int(cursor),
+                        cache_complete, json.dumps(metadata, allow_nan=False),
+                    ),
+                )
 
     def persist_spread_page(symbol, quote_state):
-        """Persist the exact BID/ASK page cursor and cumulative ticks before yielding."""
-        checkpoint = {"complete": False, "quote_state": quote_state}
+        """Persist provider progress without discarding earlier cTrader checkpoints."""
+        checkpoint = {"complete": False, "provider_state": quote_state}
+        if quote_state.get("provider") == "Dukascopy":
+            stage = (
+                f"spread_provider:{symbol}:paired{quote_state.get('paired_quote_count', 0)}:"
+                f"seen{quote_state.get('tick_count_seen', 0)}"
+            )
+        else:
+            stage = (
+                f"spread_page:{symbol}:p{quote_state.get('total_pages', 0)}:"
+                f"bid{len(quote_state.get('bid_ticks', []))}:"
+                f"ask{len(quote_state.get('ask_ticks', []))}:"
+                f"ok{quote_state.get('tick_count_accepted', 0)}:"
+                f"bad{quote_state.get('tick_count_rejected_price_guard', 0)}"
+            )
         with _connect() as checkpoint_conn:
             checkpoint_conn.execute(
                 """
                 UPDATE research_tournament_jobs
                 SET spread_checkpoint_json = jsonb_set(
                     COALESCE(spread_checkpoint_json, '{}'::jsonb),
-                    ARRAY[%s], %s::jsonb, TRUE
+                    ARRAY[%s],
+                    COALESCE(spread_checkpoint_json -> %s, '{}'::jsonb) || %s::jsonb,
+                    TRUE
                 ), progress_stage=%s, heartbeat_at=NOW(), updated_at=NOW()
                 WHERE job_id=%s AND status IN ('starting','running')
                 """,
-                (symbol, json.dumps(checkpoint, allow_nan=False), f"spread_page:{symbol}", job_id),
+                (
+                    symbol, symbol, json.dumps(checkpoint, allow_nan=False),
+                    stage[:120], job_id,
+                ),
             )
 
     def persist_spread_symbol(symbol, checkpoint):
-        """Persist each completed empirical spread result for restart-safe reuse."""
+        """Persist completed spread result while retaining earlier provider checkpoints."""
         with _connect() as checkpoint_conn:
             checkpoint_conn.execute(
                 """
                 UPDATE research_tournament_jobs
                 SET spread_checkpoint_json = jsonb_set(
                     COALESCE(spread_checkpoint_json, '{}'::jsonb),
-                    ARRAY[%s], %s::jsonb, TRUE
+                    ARRAY[%s],
+                    COALESCE(spread_checkpoint_json -> %s, '{}'::jsonb) || %s::jsonb,
+                    TRUE
                 ), progress_stage=%s, heartbeat_at=NOW(), updated_at=NOW()
                 WHERE job_id=%s AND status IN ('starting','running')
                 """,
-                (symbol, json.dumps(checkpoint, allow_nan=False), f"spread_complete:{symbol}", job_id),
+                (
+                    symbol, symbol, json.dumps(checkpoint, allow_nan=False),
+                    f"spread_complete:{symbol}", job_id,
+                ),
             )
 
     def yield_market_data_at_checkpoint(stage):
@@ -2322,7 +2418,111 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 "SELECT history_checkpoint_json FROM research_tournament_jobs WHERE job_id=%s",
                 (job_id,),
             ).fetchone()
-        history_resume_state = checkpoint_row[0] if checkpoint_row and checkpoint_row[0] else {}
+        history_resume_state = dict(
+            checkpoint_row[0] if checkpoint_row and checkpoint_row[0] else {}
+        )
+        shared_cache_reused_symbols = []
+        with _connect() as cache_conn:
+            cache_rows = cache_conn.execute(
+                """
+                SELECT symbol, account_id, symbol_id, digits, candles_json, candle_count,
+                       first_timestamp, last_timestamp, pages_fetched, cursor,
+                       complete, verified, metadata_json
+                FROM research_historical_candle_cache
+                WHERE timeframe=%s AND source='ctrader_demo_historical_candles'
+                  AND account_id=%s AND verified=TRUE
+                """,
+                (timeframe, account_id),
+            ).fetchall()
+        for cache_row in cache_rows:
+            (
+                cache_symbol, cache_account_id, cache_symbol_id, cache_digits, cache_candles,
+                cache_count, cache_first, cache_last, cache_pages, cache_cursor,
+                cache_complete, cache_verified, cache_metadata,
+            ) = cache_row
+            if (cache_symbol not in RESEARCH_SYMBOLS or cache_verified is not True
+                    or cache_account_id != account_id):
+                continue
+            if not isinstance(cache_candles, list) or len(cache_candles) != cache_count:
+                continue
+            if not isinstance(cache_metadata, dict):
+                continue
+            if (cache_metadata.get("symbol_id") != cache_symbol_id
+                    or cache_metadata.get("digits") != cache_digits
+                    or cache_metadata.get("source") != "ctrader_demo_historical_candles"):
+                continue
+            cache_timestamps = [
+                row.get("timestamp") for row in cache_candles
+                if isinstance(row, dict) and isinstance(row.get("timestamp"), int)
+                and not isinstance(row.get("timestamp"), bool)
+            ]
+            if (len(cache_timestamps) != len(cache_candles)
+                    or len(set(cache_timestamps)) != len(cache_timestamps)
+                    or not cache_timestamps
+                    or min(cache_timestamps) != cache_first
+                    or max(cache_timestamps) != cache_last):
+                continue
+            current = history_resume_state.get(cache_symbol)
+            current_candles = current.get("candles", []) if isinstance(current, dict) else []
+            current_metadata = current.get("metadata", {}) if isinstance(current, dict) else {}
+            if current_metadata and (
+                current_metadata.get("symbol_id") != cache_symbol_id
+                or current_metadata.get("digits") != cache_digits
+            ):
+                continue
+            merged_by_timestamp = {
+                row["timestamp"]: row for row in cache_candles
+            }
+            if isinstance(current_candles, list):
+                for row in current_candles:
+                    if isinstance(row, dict) and isinstance(row.get("timestamp"), int):
+                        merged_by_timestamp[row["timestamp"]] = row
+            merged_candles = [
+                merged_by_timestamp[key] for key in sorted(merged_by_timestamp)
+            ][-(500 * pages):]
+            if not merged_candles:
+                continue
+            history_resume_state[cache_symbol] = {
+                "pages_fetched": max(
+                    int(cache_pages or 0),
+                    int(current.get("pages_fetched", 0)) if isinstance(current, dict) else 0,
+                ),
+                "cursor": min(row["timestamp"] for row in merged_candles) * 1000 - 1,
+                "candles": merged_candles,
+                "metadata": current_metadata or cache_metadata,
+                "complete": bool(cache_complete) or len(merged_candles) >= 500 * pages,
+            }
+            shared_cache_reused_symbols.append(cache_symbol)
+
+        # Seed the shared cache from this job's already-verified checkpoint too.
+        for cache_symbol, saved in history_resume_state.items():
+            if not isinstance(saved, dict):
+                continue
+            saved_candles = saved.get("candles")
+            saved_metadata = saved.get("metadata")
+            if isinstance(saved_candles, list) and isinstance(saved_metadata, dict) and saved_candles:
+                persist_history_page(
+                    cache_symbol, int(saved.get("pages_fetched", 0)),
+                    int(saved.get("cursor", min(row["timestamp"] for row in saved_candles) * 1000 - 1)),
+                    saved_candles, saved_metadata,
+                    complete=bool(saved.get("complete")),
+                )
+
+        # If a shared cache exists, ask cTrader only for bars strictly newer
+        # than its latest closed candle; never redownload the cached range.
+        history_resume_state = refresh_cached_demo_history(
+            client_id=client_id, client_secret=client_secret,
+            access_token=access_token, account_id=account_id,
+            symbols=list(RESEARCH_SYMBOLS), period=timeframe,
+            count=500, pages=pages, timeout=25,
+            authorized_accounts=accounts,
+            resume_state=history_resume_state,
+            end_timestamp_ms=int(time.time() * 1000),
+            page_persist=persist_history_page,
+            page_checkpoint=lambda symbol, page, cursor: yield_market_data_at_checkpoint(
+                f"shared_candle_cache_refresh:{page}"
+            ),
+        )
         history = fetch_demo_research_history(
             client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
@@ -2335,6 +2535,21 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 f"candle_page:{symbol}:{page}"
             ),
         )
+        # Persist the final per-symbol page budget as complete for this cache key.
+        for cache_symbol, item in history.get("history", {}).items():
+            cached_candles = item.get("candles", [])
+            if not cached_candles:
+                continue
+            cached_metadata = {
+                "symbol_id": item.get("symbol_id"),
+                "digits": item.get("digits"),
+                "source": "ctrader_demo_historical_candles",
+            }
+            persist_history_page(
+                cache_symbol, int(item.get("pages_fetched", pages)),
+                min(row["timestamp"] for row in cached_candles) * 1000 - 1,
+                cached_candles, cached_metadata, complete=True,
+            )
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "after_historical_collection")
         progress("historical_candle_collection_complete")
@@ -2342,6 +2557,20 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             symbol: (0.01 if symbol.endswith("JPY") else 0.0001)
             for symbol in RESEARCH_SYMBOLS
         }
+        # Historical candles came from cTrader DEMO. The paired tick spread
+        # provider is external and read-only, so release the broker market-data
+        # lease before its downloads; M1 must not wait behind a multi-minute file.
+        market_data_lease_stop.set()
+        if market_data_lease_thread is not None:
+            market_data_lease_thread.join(timeout=2)
+            market_data_lease_thread = None
+        _release_market_data_lease(market_data_lease_owner)
+        market_data_lease_owner = None
+        with _connect() as release_conn:
+            release_conn.execute(
+                "UPDATE research_tournament_jobs SET market_data_released_at=NOW(), updated_at=NOW() WHERE job_id=%s",
+                (job_id,),
+            )
         progress("historical_spread_collection_start")
         with _connect() as checkpoint_conn:
             spread_checkpoint_row = checkpoint_conn.execute(
@@ -2356,44 +2585,32 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             minimum_paired_quotes=500,
             resume_state=spread_resume_state,
             symbol_result_checkpoint=persist_spread_symbol,
-            page_checkpoint=lambda symbol, checkpoint: (
-                persist_spread_page(symbol, checkpoint),
-                yield_market_data_at_checkpoint(
-                    f"spread_quote_page:{symbol}:{checkpoint.get('total_pages', 0)}"
-                ),
-            ),
-            symbol_checkpoint=lambda symbol: yield_market_data_at_checkpoint(
-                f"spread_symbol:{symbol}"
+            page_checkpoint=lambda symbol, checkpoint: persist_spread_page(symbol, checkpoint),
+            symbol_checkpoint=lambda symbol: (
+                check_research_checkpoint(f"before_spread_provider:{symbol}"),
+                progress(f"spread_provider_start:{symbol}"),
             ),
         )
-        _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "after_spread_collection")
         progress("historical_spread_collection_complete")
+        spread_coverage_gate = require_complete_spread_coverage(
+            spread_costs, required_symbols=RESEARCH_SYMBOLS,
+            minimum_paired_quotes=500,
+        )
         spreads_pips = spread_costs["spreads_pips"]
         usable_history = {
             symbol: item for symbol, item in history["history"].items()
             if symbol in spreads_pips
         }
-        if not usable_history:
-            # Keep per-symbol broker diagnostics visible without weakening cost validation.
-            diagnostic = {symbol: reason for symbol, reason in sorted(spread_costs.get("errors", {}).items())}
-            logger.error("Research spread-cost collection produced no eligible symbols; diagnostics=%s", json.dumps(diagnostic, sort_keys=True)[:3000])
-            raise RuntimeError("no_symbols_with_sufficient_historical_bid_ask_spread_data:" + json.dumps(diagnostic, sort_keys=True)[:1200])
-        _assert_market_data_lease(market_data_lease_lost, "research")
-        # Broker history and paired bid/ask collection are complete. The rest
-        # of this job is CPU/DB-only, so it must not monopolize the shared
-        # market-data lease while simulations and validation run.
-        market_data_lease_stop.set()
-        if market_data_lease_thread is not None:
-            market_data_lease_thread.join(timeout=2)
-            market_data_lease_thread = None
-        _release_market_data_lease(market_data_lease_owner)
-        market_data_lease_owner = None
-        with _connect() as release_conn:
-            release_conn.execute(
-                "UPDATE research_tournament_jobs SET market_data_released_at=NOW(), updated_at=NOW() WHERE job_id=%s",
-                (job_id,),
+        if set(usable_history) != set(RESEARCH_SYMBOLS):
+            # This is a defensive invariant: never simulate a partial pair universe.
+            missing = sorted(set(RESEARCH_SYMBOLS) - set(usable_history))
+            raise RuntimeError(
+                "research_spread_gate_history_universe_mismatch:"
+                + json.dumps({"missing_symbols": missing}, sort_keys=True)
             )
+        # The broker lease was already released before the independent
+        # paired-tick download. The remainder is CPU/DB-only.
         logger.info("RESEARCH_JOB stage=market_data_released job_id=%s", job_id)
         _assert_research_enabled(job_id, "before_simulation")
         progress("strategy_tournament_start")
@@ -2419,16 +2636,40 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "history_coverage": coverage,
             "historical_spread_costs": spread_costs["reports"],
             "historical_spread_cost_errors": spread_costs["errors"],
+            "historical_candle_cache": {
+                "source": "neon_shared_verified_candle_cache",
+                "reused_symbols": sorted(set(shared_cache_reused_symbols)),
+                "verified_symbols": sorted(history.get("history", {}).keys()),
+                "incremental_refresh": "from_timestamp_after_latest_cached_bar",
+                "source_provenance": "ctrader_demo_historical_candles",
+            },
             "spread_cost_source": spread_costs["source"],
             "minimum_paired_quotes": spread_costs["minimum_paired_quotes"],
+            "spread_coverage_gate": spread_coverage_gate,
+            "research_track_status": {
+                "historical_candles": "COMPLETED",
+                "historical_candle_cache": "VERIFIED_SHARED_CACHE",
+                "historical_bid_ask_spreads": "COMPLETED",
+                "all_11_pair_500_quote_gate": "PASSED",
+                "strategy_tournament": "COMPUTED",
+                "walk_forward_and_purged_oos": "COMPUTED_NOT_GUARANTEED_QUALIFIED",
+                "specialist_validation": "COMPUTED_NOT_GUARANTEED_QUALIFIED",
+                "conditional_strategy_switching_replay": "COMPUTED",
+                "supervised_model_evaluation": "COMPUTED",
+                "all_in_cost_qualification": "NOT_VALIDATED",
+                "cost_basis": "SPREAD_PROXY_ONLY",
+                "live_execution_authorized": False,
+            },
             "tournament": tournament_summary,
             "cost_warning": (
                 "Backtests use each pair's empirical 90th-percentile spread from "
-                "aligned historical DEMO BID/ASK ticks by UTC entry hour when at "
-                "least 20 observations exist, otherwise overall p90. This remains "
-                "a spread proxy, not a tick-level fill simulation. Commission, "
-                "slippage and swap are excluded. Symbols without sufficient complete "
-                "tick samples are excluded; no current-spread fallback is used."
+                "verified historical paired BID/ASK ticks by UTC entry hour when at "
+                "least 20 observations exist, otherwise overall p90. The provider "
+                "used for each pair is recorded in its spread report; the DEMO broker "
+                "feed is not treated as valid when its prices fail quality checks. "
+                "This remains a spread proxy, not a tick-level fill simulation. "
+                "Commission, slippage and swap are excluded; no current-spread "
+                "fallback is used."
             ),
             "research_only": True, "execution_enabled": False,
             "orders_submitted": False,
@@ -2482,17 +2723,26 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             logger.exception("Could not persist research checkpoint handoff; job_id=%s", job_id)
     except Exception as exc:
         error_text = str(exc)
-        temporary_ctrader_route_failure = (
+        lowered_error_text = error_text.lower()
+        temporary_historical_data_provider_failure = (
             "CANT_ROUTE_REQUEST" in error_text
-            or "timed out" in error_text.lower()
+            or "timed out" in lowered_error_text
+            or "timeout" in lowered_error_text
+            or "transport failed" in lowered_error_text
+            or "connection was closed" in lowered_error_text
+            or "econnreset" in lowered_error_text
+            or "etimedout" in lowered_error_text
+            or "enotfound" in lowered_error_text
+            or "http 429" in lowered_error_text
+            or "http 502" in lowered_error_text
+            or "http 503" in lowered_error_text
         )
-        if temporary_ctrader_route_failure:
-            # cTrader can fail either with an explicit routing error or by
-            # leaving an authenticated historical request unanswered until
-            # its deadline. Both are transient transport failures: preserve
-            # the same job/checkpoints and do not consume a research attempt.
+        if temporary_historical_data_provider_failure:
+            # Either the broker route or independent historical tick provider
+            # can fail transiently. Preserve the same job/checkpoints and do not
+            # consume a research attempt.
             logger.warning(
-                "Research job yielded for temporary cTrader route/timeout failure; "
+                "Research job yielded for temporary historical-data provider failure; "
                 "job_id=%s exception_type=%s",
                 job_id, type(exc).__name__,
             )
@@ -2501,8 +2751,8 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                     conn.execute("""
                         UPDATE research_tournament_jobs
                         SET status='queued', attempts=GREATEST(attempts-1, 0),
-                            error_code='ctrader_route_unavailable',
-                            progress_stage='waiting_for_ctrader_route',
+                            error_code='historical_tick_provider_unavailable',
+                            progress_stage='waiting_for_historical_tick_provider',
                             heartbeat_at=NULL, market_data_released_at=NULL,
                             updated_at=NOW()
                         WHERE job_id=%s

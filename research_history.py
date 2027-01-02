@@ -263,3 +263,188 @@ def fetch_demo_research_history(
         "research_only": True, "execution_enabled": False,
         "orders_submitted": False,
     }
+
+
+
+def refresh_cached_demo_history(
+    *, client_id, client_secret, access_token, account_id, symbols,
+    resume_state, period="M15", count=500, pages=8, timeout=25.0,
+    authorized_accounts=None, end_timestamp_ms=None, fetch_page=None,
+    page_checkpoint=None, page_persist=None,
+):
+    """Append only candles newer than a verified shared-cache checkpoint.
+
+    The cTrader request uses an explicit fromTimestamp equal to the bar after
+    the cache's latest closed candle. Existing cached bars are never requested
+    again. The returned state can be passed directly to
+    fetch_demo_research_history, which will skip completed symbols.
+    """
+    if period not in PERIOD_SECONDS:
+        raise ValueError("unsupported research timeframe")
+    _positive_int(count, "count", 500)
+    if count < 200:
+        raise ValueError("count must be at least 200")
+    _positive_int(pages, "pages", 30)
+    if not isinstance(symbols, (list, tuple)) or not symbols:
+        raise ValueError("symbols must be a non-empty list or tuple")
+    normalized = [str(symbol).strip().upper() for symbol in symbols]
+    if any(not symbol for symbol in normalized) or len(set(normalized)) != len(normalized):
+        raise ValueError("symbols must be non-empty and unique")
+    if not isinstance(resume_state, dict):
+        raise ValueError("resume_state must be a mapping")
+    if end_timestamp_ms is None:
+        end_timestamp_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    _positive_int(end_timestamp_ms, "end_timestamp_ms")
+
+    period_ms = PERIOD_SECONDS[period] * 1000
+    max_candles = count * pages
+    refreshed = {symbol: dict(resume_state[symbol]) for symbol in normalized
+                 if isinstance(resume_state.get(symbol), dict)}
+    from_cursors = {}
+    active = set()
+
+    for symbol in normalized:
+        saved = refreshed.get(symbol)
+        if not isinstance(saved, dict):
+            continue
+        candles = saved.get("candles", [])
+        metadata = saved.get("metadata", {})
+        if not isinstance(candles, list) or not isinstance(metadata, dict):
+            raise ValueError(f"invalid shared candle cache record for {symbol}")
+        if len(candles) < max_candles and saved.get("complete") is not True:
+            continue
+        symbol_id, digits = metadata.get("symbol_id"), metadata.get("digits")
+        if (isinstance(symbol_id, bool) or not isinstance(symbol_id, int) or symbol_id <= 0
+                or isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 10):
+            raise ValueError(f"shared candle cache lacks verified symbol metadata for {symbol}")
+        timestamps = []
+        for candle in candles:
+            if not isinstance(candle, dict):
+                raise ValueError(f"invalid shared candle row for {symbol}")
+            timestamp = candle.get("timestamp")
+            if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
+                    or timestamp <= 0 or timestamp % PERIOD_SECONDS[period] != 0
+                    or candle.get("complete") is not True):
+                raise ValueError(f"invalid or incomplete shared candle timestamp for {symbol}")
+            prices = [candle.get(key) for key in ("open", "high", "low", "close")]
+            if (any(isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not isfinite(value) or value <= 0 for value in prices)):
+                raise ValueError(f"invalid shared candle OHLC values for {symbol}")
+            open_price, high, low, close = prices
+            if high < max(open_price, close, low) or low > min(open_price, close, high):
+                raise ValueError(f"inconsistent shared candle OHLC values for {symbol}")
+            timestamps.append(timestamp)
+        if len(set(timestamps)) != len(timestamps):
+            raise ValueError(f"duplicate shared candle timestamps for {symbol}")
+        if max(timestamps) * 1000 > end_timestamp_ms:
+            raise ValueError(f"future shared candle timestamp for {symbol}")
+        last_timestamp = max(timestamps)
+        next_from_ms = (last_timestamp + PERIOD_SECONDS[period]) * 1000
+        saved["pages_fetched"] = int(saved.get("pages_fetched", 0))
+        saved["cursor"] = min(timestamps) * 1000 - 1
+        saved["complete"] = True
+        if next_from_ms < end_timestamp_ms:
+            from_cursors[symbol] = next_from_ms
+            active.add(symbol)
+        else:
+            metadata["_cache_freshness_verified_at_ms"] = end_timestamp_ms
+            metadata["_cache_refresh_status"] = "no_new_closed_bars"
+            saved["metadata"] = metadata
+            if page_persist is not None:
+                page_persist(
+                    symbol, saved["pages_fetched"], saved["cursor"],
+                    candles, metadata, complete=True,
+                )
+
+    fetcher = fetch_page or fetch_demo_historical_candles_batch
+    refresh_pages = 0
+    while active:
+        refresh_pages += 1
+        if refresh_pages > 8:
+            raise CTraderAuthError("Shared candle cache requires more than eight incremental pages; refusing an unbounded refresh.")
+        active_cursors = {symbol: from_cursors[symbol] for symbol in sorted(active)}
+        try:
+            page_result = fetcher(
+                client_id=client_id, client_secret=client_secret,
+                access_token=access_token, account_id=account_id,
+                symbols=sorted(active), period=period, count=500,
+                timeout=timeout, authorized_accounts=authorized_accounts,
+                from_timestamp_ms=active_cursors,
+                to_timestamp_ms=end_timestamp_ms,
+            )
+        except Exception as exc:
+            raise CTraderAuthError(
+                f"Incremental shared candle-cache refresh failed: {type(exc).__name__}: {str(exc)[:160]}"
+            ) from exc
+
+        for symbol in tuple(active):
+            item = page_result.get(symbol) if isinstance(page_result, dict) else None
+            if not isinstance(item, dict) or item.get("error"):
+                raise CTraderAuthError(
+                    f"Incremental shared candle-cache refresh failed for {symbol}: "
+                    f"{str((item or {}).get('error', 'missing symbol history'))[:160]}"
+                )
+            if (item.get("mode") != "DEMO" or item.get("account_id") != account_id
+                    or item.get("read_only") is not True or item.get("orders_submitted") is not False):
+                raise CTraderAuthError("Incremental candle page did not prove the same DEMO read-only account.")
+            saved = refreshed[symbol]
+            metadata = saved["metadata"]
+            for key in ("symbol_id", "digits"):
+                if item.get(key) != metadata.get(key):
+                    raise CTraderAuthError(f"Broker {key} changed while refreshing cached {symbol} history.")
+            new_rows = item.get("candles")
+            if (not isinstance(new_rows, list)
+                    or any(not isinstance(row, dict) for row in new_rows)):
+                raise CTraderAuthError(f"Incremental candle response was malformed for {symbol}.")
+            by_timestamp = {
+                candle["timestamp"]: candle for candle in saved["candles"]
+            }
+            previous_latest = max(by_timestamp)
+            newest_added = None
+            for candle in sorted(new_rows, key=lambda row: int(row.get("timestamp", 0))):
+                if not isinstance(candle, dict):
+                    raise CTraderAuthError(f"Incremental candle row was malformed for {symbol}.")
+                timestamp = candle.get("timestamp")
+                if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
+                    raise CTraderAuthError(f"Incremental candle timestamp was malformed for {symbol}.")
+                if timestamp <= previous_latest:
+                    continue
+                prices = [candle.get(key) for key in ("open", "high", "low", "close")]
+                if (timestamp % PERIOD_SECONDS[period] != 0
+                        or candle.get("complete") is not True
+                        or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                               or not isfinite(value) or value <= 0 for value in prices)):
+                    raise CTraderAuthError(f"Incremental candle failed timestamp/OHLC validation for {symbol}.")
+                open_price, high, low, close = prices
+                if high < max(open_price, close, low) or low > min(open_price, close, high):
+                    raise CTraderAuthError(f"Incremental candle failed OHLC consistency validation for {symbol}.")
+                by_timestamp[timestamp] = candle
+                newest_added = timestamp if newest_added is None else max(newest_added, timestamp)
+            merged = [by_timestamp[key] for key in sorted(by_timestamp)]
+            merged = merged[-max_candles:]
+            saved["candles"] = merged
+            saved["pages_fetched"] = pages
+            saved["cursor"] = merged[0]["timestamp"] * 1000 - 1
+            saved["complete"] = True
+            metadata["_cache_freshness_verified_at_ms"] = end_timestamp_ms
+            metadata["_cache_refresh_status"] = (
+                "updated_with_new_closed_bars" if newest_added is not None else "no_new_closed_bars"
+            )
+            saved["metadata"] = metadata
+            if page_persist is not None:
+                page_persist(
+                    symbol, saved["pages_fetched"], saved["cursor"],
+                    merged, metadata, complete=True,
+                )
+            next_from_ms = (
+                (newest_added + PERIOD_SECONDS[period]) * 1000
+                if newest_added is not None else end_timestamp_ms
+            )
+            if len(new_rows) >= 500 and newest_added is not None and next_from_ms < end_timestamp_ms:
+                from_cursors[symbol] = next_from_ms
+            else:
+                active.remove(symbol)
+        if page_checkpoint is not None:
+            page_checkpoint("shared_candle_cache_refresh", refresh_pages, end_timestamp_ms)
+
+    return refreshed

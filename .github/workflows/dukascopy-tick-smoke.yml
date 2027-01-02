@@ -1,0 +1,86 @@
+name: Dukascopy paired tick provider smoke
+
+on:
+  push:
+    branches:
+      - fix/end-to-end-research-track
+    paths:
+      - .github/workflows/dukascopy-tick-smoke.yml
+  workflow_dispatch:
+
+jobs:
+  paired-tick-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16.0
+      - name: Install pinned historical tick downloader
+        run: npm install --global --omit=dev dukascopy-node@1.52.0
+      - name: Download bounded historical BID/ASK ticks for all research pairs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dukascopy-smoke/cache
+          for pair in AUDJPY AUDUSD EURGBP EURJPY EURUSD GBPJPY GBPUSD NZDUSD USDCAD USDCHF USDJPY; do
+            lower="${pair,,}"
+            mkdir -p "/tmp/dukascopy-smoke/${pair}"
+            dukascopy-node -i "${lower}" \
+              -from 2026-12-28 -to 2027-01-01 \
+              -t tick -f csv \
+              -dir "/tmp/dukascopy-smoke/${pair}" \
+              -fn "${lower}_ticks" \
+              --batch-size 5 --batch-pause 1000 --retries 3 \
+              --cache --cache-path /tmp/dukascopy-smoke/cache
+          done
+      - name: Verify at least 500 valid paired quotes for every pair
+        shell: bash
+        run: |
+          python - <<'PY'
+          import csv
+          import glob
+          import math
+          import os
+          import sys
+
+          pairs = {
+              "AUDJPY": 0.01, "AUDUSD": 0.0001, "EURGBP": 0.0001,
+              "EURJPY": 0.01, "EURUSD": 0.0001, "GBPJPY": 0.01,
+              "GBPUSD": 0.0001, "NZDUSD": 0.0001, "USDCAD": 0.0001,
+              "USDCHF": 0.0001, "USDJPY": 0.01,
+          }
+          failures = []
+          for pair, pip_size in pairs.items():
+              files = glob.glob(f"/tmp/dukascopy-smoke/{pair}/*.csv")
+              seen = accepted = rejected = 0
+              for path in files:
+                  with open(path, newline="", encoding="utf-8-sig") as handle:
+                      reader = csv.DictReader(handle)
+                      required = {"timestamp", "askPrice", "bidPrice"}
+                      if not reader.fieldnames or not required.issubset(reader.fieldnames):
+                          failures.append(f"{pair}: missing CSV columns in {os.path.basename(path)}")
+                          continue
+                      for row in reader:
+                          seen += 1
+                          try:
+                              timestamp = int(row["timestamp"])
+                              bid = float(row["bidPrice"])
+                              ask = float(row["askPrice"])
+                          except (TypeError, ValueError):
+                              rejected += 1
+                              continue
+                          spread = (ask - bid) / pip_size
+                          if (timestamp <= 0 or not math.isfinite(bid) or not math.isfinite(ask)
+                                  or bid <= 0 or ask <= bid or not math.isfinite(spread)
+                                  or spread <= 0 or spread > 100):
+                              rejected += 1
+                              continue
+                          accepted += 1
+              print(f"{pair}: files={len(files)} rows={seen} valid_paired_quotes={accepted} rejected={rejected}")
+              if accepted < 500:
+                  failures.append(f"{pair}: only {accepted}/500 valid paired quotes")
+          if failures:
+              print("\n".join(failures), file=sys.stderr)
+              raise SystemExit(1)
+          PY

@@ -95,3 +95,16 @@ def test_historical_request_honors_explicit_pagination_cursor():
     )
     assert request.toTimestamp == cursor
     assert request.fromTimestamp == cursor - 500 * 60 * 1000
+
+
+
+def test_historical_request_honors_explicit_from_timestamp():
+    from ctrader_trendbars import build_trendbars_request
+
+    request = build_trendbars_request(
+        123, 456, "M15", count=500,
+        from_timestamp_ms=1_800_000_000_000,
+        to_timestamp_ms=1_800_010_000_000,
+    )
+    assert request.fromTimestamp == 1_800_000_000_000
+    assert request.toTimestamp == 1_800_010_000_000

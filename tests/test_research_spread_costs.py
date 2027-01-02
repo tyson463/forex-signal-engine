@@ -1,3 +1,4 @@
+import pytest
 from research_spread_costs import collect_empirical_spread_costs
 
 
@@ -324,3 +325,150 @@ def test_spread_costs_propagate_ctrader_route_outage_for_durable_retry():
             account_id=123, pip_sizes={"EURUSD": 0.0001},
             fetch_history=unavailable,
         )
+
+
+
+def test_spread_collector_stops_after_first_broker_wide_timeout():
+    calls = []
+
+    def timed_out(**kwargs):
+        calls.append(kwargs["symbol_id"])
+        raise TimeoutError("cTrader DEMO historical-tick request timed out at tick_data")
+
+    history = {"history": {
+        "EURUSD": _history_item(),
+        "GBPUSD": {**_history_item(), "symbol_id": 13},
+    }}
+    with pytest.raises(TimeoutError, match="timed out"):
+        collect_empirical_spread_costs(
+            history,
+            client_id="id", client_secret="secret", access_token="token",
+            account_id=123, pip_sizes={"EURUSD": 0.0001, "GBPUSD": 0.0001},
+            fetch_history=timed_out,
+        )
+    assert calls == [12]
+
+
+def test_spread_report_retains_raw_tick_price_guard_diagnostics():
+    def fetcher(**kwargs):
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {
+                "overall": {"sample_count": 600, "p50": 0.8, "p90": 1.1, "p95": 1.4},
+                "by_utc_hour": {},
+                "zero_spread_count": 0,
+            },
+            "tick_count_seen": 10000,
+            "tick_count_accepted": 700,
+            "tick_count_rejected_price_guard": 9300,
+            "price_guard_rejected_min": 0.001,
+            "price_guard_rejected_max": 0.002,
+            "price_guard_rejected_samples": [0.001, 0.002],
+            "price_guard_rejected_raw_samples": [
+                {"raw_tick": 100, "decoded_price": 0.001},
+            ],
+        }
+
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+    )
+    report = result["reports"]["EURUSD"]
+    assert report["tick_count_seen"] == 10000
+    assert report["tick_count_accepted"] == 700
+    assert report["tick_count_rejected_price_guard"] == 9300
+    assert report["price_guard_rejected_raw_samples"][0]["raw_tick"] == 100
+
+
+
+def test_production_spread_collector_uses_verified_dukascopy_paired_ticks():
+    calls = []
+
+    def dukascopy_fetcher(**kwargs):
+        calls.append(kwargs)
+        return {
+            "mode": "HISTORICAL_EXTERNAL",
+            "provider": "Dukascopy",
+            "provider_version": "dukascopy-node@1.52.0",
+            "source": "historical_dukascopy_bid_ask_ticks",
+            "read_only": True,
+            "orders_submitted": False,
+            "complete": True,
+            "provider_download_complete": True,
+            "history_exhaustion_verified": True,
+            "bid_count": 700,
+            "ask_count": 700,
+            "paired_quote_count": 700,
+            "page_count": 1,
+            "sample_window_days": 10,
+            "requested_from_timestamp_ms": 1_799_000_000_000,
+            "requested_to_timestamp_ms": 1_800_000_900_000,
+            "source_file_sha256": "a" * 64,
+            "source_provenance": "Dukascopy historical paired BID/ASK tick CSV",
+            "tick_count_seen": 710,
+            "tick_count_accepted": 700,
+            "tick_count_rejected_price_guard": 10,
+            "spread_distribution": {
+                "overall": {"sample_count": 700, "p50": 0.8, "p90": 1.2, "p95": 1.5},
+                "by_utc_hour": {"7": {"sample_count": 80, "p90": 1.0}},
+                "zero_spread_count": 0,
+                "data_quality": {"tick_rows_seen": 710, "paired_quote_count": 700},
+            },
+        }
+
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_dukascopy_history=dukascopy_fetcher,
+    )
+
+    assert calls[0]["symbol"] == "EURUSD"
+    assert calls[0]["minimum_paired_quotes"] == 500
+    assert calls[0]["sample_window_days"] == 1
+    assert result["spreads_pips"] == {"EURUSD": 1.2}
+    assert result["source"] == "historical_dukascopy_bid_ask_ticks"
+    report = result["reports"]["EURUSD"]
+    assert report["paired_quote_count"] == 700
+    assert report["provider_download_complete"] is True
+    assert report["source_file_sha256"] == "a" * 64
+
+
+
+def test_dukascopy_window_expands_only_when_first_window_has_fewer_than_500_quotes():
+    from dukascopy_historical_quotes import DukascopyDataError
+
+    calls = []
+
+    def adaptive_fetcher(**kwargs):
+        calls.append(kwargs["sample_window_days"])
+        if kwargs["sample_window_days"] == 1:
+            raise DukascopyDataError("dukascopy_insufficient_paired_tick_quotes:320/500")
+        return {
+            "mode": "HISTORICAL_EXTERNAL", "provider": "Dukascopy",
+            "provider_version": "dukascopy-node@1.52.0",
+            "source": "historical_dukascopy_bid_ask_ticks",
+            "read_only": True, "orders_submitted": False, "complete": True,
+            "provider_download_complete": True, "history_exhaustion_verified": True,
+            "bid_count": 600, "ask_count": 600, "paired_quote_count": 600,
+            "page_count": 1, "sample_window_days": 3,
+            "source_file_sha256": "b" * 64,
+            "spread_distribution": {
+                "overall": {"sample_count": 600, "p50": 0.8, "p90": 1.2, "p95": 1.5},
+                "by_utc_hour": {}, "zero_spread_count": 0,
+            },
+        }
+
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_dukascopy_history=adaptive_fetcher,
+    )
+
+    assert calls == [1, 3]
+    assert result["spreads_pips"] == {"EURUSD": 1.2}
+    assert result["reports"]["EURUSD"]["sample_window_days"] == 3
