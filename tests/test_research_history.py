@@ -1,3 +1,4 @@
+import pytest
 from ctrader_auth import CTraderAuthError
 from research_history import fetch_demo_research_history, split_contiguous_segments
 
