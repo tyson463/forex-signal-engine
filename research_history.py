@@ -433,8 +433,6 @@ def refresh_cached_demo_history(
                     symbol, saved["pages_fetched"], saved["cursor"],
                     merged, metadata, complete=True,
                 )
-            if page_checkpoint is not None:
-                page_checkpoint(symbol, saved["pages_fetched"], saved["cursor"])
             next_from_ms = (
                 (newest_added + PERIOD_SECONDS[period]) * 1000
                 if newest_added is not None else end_timestamp_ms
@@ -443,5 +441,7 @@ def refresh_cached_demo_history(
                 from_cursors[symbol] = next_from_ms
             else:
                 active.remove(symbol)
+        if page_checkpoint is not None:
+            page_checkpoint("shared_candle_cache_refresh", refresh_pages, end_timestamp_ms)
 
     return refreshed
