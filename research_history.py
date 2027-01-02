@@ -345,7 +345,11 @@ def refresh_cached_demo_history(
                 )
 
     fetcher = fetch_page or fetch_demo_historical_candles_batch
+    refresh_pages = 0
     while active:
+        refresh_pages += 1
+        if refresh_pages > 8:
+            raise CTraderAuthError("Shared candle cache requires more than eight incremental pages; refusing an unbounded refresh.")
         active_cursors = {symbol: from_cursors[symbol] for symbol in sorted(active)}
         try:
             page_result = fetcher(
@@ -382,13 +386,18 @@ def refresh_cached_demo_history(
             by_timestamp = {
                 candle["timestamp"]: candle for candle in saved["candles"]
             }
-            for candle in new_rows:
+            previous_latest = max(by_timestamp)
+            newest_added = None
+            for candle in sorted(new_rows, key=lambda row: int(row.get("timestamp", 0))):
                 if not isinstance(candle, dict):
                     raise CTraderAuthError(f"Incremental candle row was malformed for {symbol}.")
                 timestamp = candle.get("timestamp")
+                if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp <= 0:
+                    raise CTraderAuthError(f"Incremental candle timestamp was malformed for {symbol}.")
+                if timestamp <= previous_latest:
+                    continue
                 prices = [candle.get(key) for key in ("open", "high", "low", "close")]
-                if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
-                        or timestamp <= max(by_timestamp) or timestamp % PERIOD_SECONDS[period] != 0
+                if (timestamp % PERIOD_SECONDS[period] != 0
                         or candle.get("complete") is not True
                         or any(isinstance(value, bool) or not isinstance(value, (int, float))
                                or not isfinite(value) or value <= 0 for value in prices)):
@@ -397,6 +406,7 @@ def refresh_cached_demo_history(
                 if high < max(open_price, close, low) or low > min(open_price, close, high):
                     raise CTraderAuthError(f"Incremental candle failed OHLC consistency validation for {symbol}.")
                 by_timestamp[timestamp] = candle
+                newest_added = timestamp if newest_added is None else max(newest_added, timestamp)
             merged = [by_timestamp[key] for key in sorted(by_timestamp)]
             merged = merged[-max_candles:]
             saved["candles"] = merged
@@ -405,7 +415,7 @@ def refresh_cached_demo_history(
             saved["complete"] = True
             metadata["_cache_freshness_verified_at_ms"] = end_timestamp_ms
             metadata["_cache_refresh_status"] = (
-                "updated_with_new_closed_bars" if new_rows else "no_new_closed_bars"
+                "updated_with_new_closed_bars" if newest_added is not None else "no_new_closed_bars"
             )
             saved["metadata"] = metadata
             if page_persist is not None:
@@ -415,6 +425,9 @@ def refresh_cached_demo_history(
                 )
             if page_checkpoint is not None:
                 page_checkpoint(symbol, saved["pages_fetched"], saved["cursor"])
-            active.remove(symbol)
+            if len(new_rows) >= 500 and newest_added is not None:
+                from_cursors[symbol] = (newest_added + PERIOD_SECONDS[period]) * 1000
+            else:
+                active.remove(symbol)
 
     return refreshed
