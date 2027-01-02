@@ -2457,6 +2457,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 and not isinstance(row.get("timestamp"), bool)
             ]
             if (len(cache_timestamps) != len(cache_candles)
+                    or len(set(cache_timestamps)) != len(cache_timestamps)
                     or not cache_timestamps
                     or min(cache_timestamps) != cache_first
                     or max(cache_timestamps) != cache_last):
