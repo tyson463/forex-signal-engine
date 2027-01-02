@@ -908,12 +908,35 @@ def fetch_demo_historical_quote_history_resumable(
         **identity, "window_index": 0, "side_index": 0, "cursor": None,
         "page_count": 0, "total_pages": 0, "bid_ticks": [], "ask_ticks": [],
         "price_out_of_range_tick_count": 0,
+        "tick_count_seen": 0, "tick_count_accepted": 0,
+        "tick_count_rejected_price_guard": 0,
+        "price_guard_rejected_min": None, "price_guard_rejected_max": None,
+        "price_guard_rejected_samples": [],
     }
     if resume_state is not None:
         if not isinstance(resume_state, dict) or any(resume_state.get(k) != v for k, v in identity.items()):
             raise CTraderAuthError("Saved historical quote checkpoint does not match this request.")
         state.update(resume_state)
-        for key in ("window_index", "side_index", "page_count", "total_pages", "price_out_of_range_tick_count"):
+        # Older durable checkpoints predate these diagnostic counters. Seed
+        # counts from their already-retained ticks and cumulative rejects so
+        # the first post-upgrade checkpoint remains an honest total.
+        legacy_accepted = sum(
+            len(state.get(key, [])) for key in ("bid_ticks", "ask_ticks")
+        )
+        legacy_rejected = int(state.get("price_out_of_range_tick_count", 0))
+        if "tick_count_seen" not in resume_state:
+            state["tick_count_seen"] = legacy_accepted + legacy_rejected
+        if "tick_count_accepted" not in resume_state:
+            state["tick_count_accepted"] = legacy_accepted
+        if "tick_count_rejected_price_guard" not in resume_state:
+            state["tick_count_rejected_price_guard"] = legacy_rejected
+        if "price_guard_rejected_min" not in resume_state:
+            state["price_guard_rejected_min"] = None
+        if "price_guard_rejected_max" not in resume_state:
+            state["price_guard_rejected_max"] = None
+        if "price_guard_rejected_samples" not in resume_state:
+            state["price_guard_rejected_samples"] = []
+        for key in ("window_index", "side_index", "page_count", "total_pages", "price_out_of_range_tick_count", "tick_count_seen", "tick_count_accepted", "tick_count_rejected_price_guard"):
             value = state.get(key)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise CTraderAuthError("Saved historical quote checkpoint has invalid pagination state.")
@@ -944,6 +967,20 @@ def fetch_demo_historical_quote_history_resumable(
                     price = float(row[1])
                     if price < price_guard_low or price > price_guard_high:
                         state["price_out_of_range_tick_count"] += 1
+                        state["tick_count_rejected_price_guard"] += 1
+                        state["tick_count_accepted"] = max(
+                            0, state["tick_count_accepted"] - 1
+                        )
+                        state["price_guard_rejected_min"] = (
+                            price if state["price_guard_rejected_min"] is None
+                            else min(state["price_guard_rejected_min"], price)
+                        )
+                        state["price_guard_rejected_max"] = (
+                            price if state["price_guard_rejected_max"] is None
+                            else max(state["price_guard_rejected_max"], price)
+                        )
+                        if len(state["price_guard_rejected_samples"]) < 8:
+                            state["price_guard_rejected_samples"].append(price)
                     else:
                         valid_rows.append(row)
                 state[key] = valid_rows
@@ -978,9 +1015,23 @@ def fetch_demo_historical_quote_history_resumable(
                     or isinstance(price, bool) or not isinstance(price, (int, float))
                     or not isfinite(float(price)) or price <= 0):
                 raise CTraderAuthError("Historical tick fell outside its requested time window or had an invalid price.")
+            state["tick_count_seen"] += 1
             if price_guard_low is not None and (float(price) < price_guard_low or float(price) > price_guard_high):
+                rejected_price = float(price)
                 state["price_out_of_range_tick_count"] += 1
+                state["tick_count_rejected_price_guard"] += 1
+                state["price_guard_rejected_min"] = (
+                    rejected_price if state["price_guard_rejected_min"] is None
+                    else min(state["price_guard_rejected_min"], rejected_price)
+                )
+                state["price_guard_rejected_max"] = (
+                    rejected_price if state["price_guard_rejected_max"] is None
+                    else max(state["price_guard_rejected_max"], rejected_price)
+                )
+                if len(state["price_guard_rejected_samples"]) < 8:
+                    state["price_guard_rejected_samples"].append(rejected_price)
                 continue
+            state["tick_count_accepted"] += 1
             if timestamp in existing and existing[timestamp] != float(price):
                 raise CTraderAuthError("Overlapping historical tick pages disagreed at an inclusive boundary.")
             existing[timestamp] = float(price)
@@ -1021,4 +1072,10 @@ def fetch_demo_historical_quote_history_resumable(
         "paired_quote_count": distribution["overall"]["sample_count"],
         "spread_distribution": distribution, "complete": True,
         "price_out_of_range_tick_count": state["price_out_of_range_tick_count"],
+        "tick_count_seen": state["tick_count_seen"],
+        "tick_count_accepted": state["tick_count_accepted"],
+        "tick_count_rejected_price_guard": state["tick_count_rejected_price_guard"],
+        "price_guard_rejected_min": state["price_guard_rejected_min"],
+        "price_guard_rejected_max": state["price_guard_rejected_max"],
+        "price_guard_rejected_samples": state["price_guard_rejected_samples"],
     }
