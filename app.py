@@ -2518,9 +2518,13 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             logger.exception("Could not persist research checkpoint handoff; job_id=%s", job_id)
     except Exception as exc:
         error_text = str(exc)
+        lowered_error_text = error_text.lower()
         temporary_ctrader_route_failure = (
             "CANT_ROUTE_REQUEST" in error_text
-            or "timed out" in error_text.lower()
+            or "timed out" in lowered_error_text
+            or "timeout" in lowered_error_text
+            or "transport failed" in lowered_error_text
+            or "connection was closed" in lowered_error_text
         )
         if temporary_ctrader_route_failure:
             # cTrader can fail either with an explicit routing error or by
