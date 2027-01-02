@@ -37,13 +37,15 @@ def test_spread_costs_use_verified_historical_p90_and_preserve_session_profile()
     assert result["reports"]["EURUSD"]["price_out_of_range_tick_count"] == 0
     assert result["reports"]["EURUSD"]["zero_spread_quote_count"] == 120
     assert result["reports"]["EURUSD"]["by_utc_hour"]["7"]["p90"] == 1.0
-    assert result["reports"]["EURUSD"]["sample_window_days"] == 3
+    assert result["reports"]["EURUSD"]["sample_window_days"] == 0.01
+    assert calls[0]["from_timestamp_ms"] == 1_800_000_000_000
+    assert calls[0]["to_timestamp_ms"] == 1_800_000_900_000
     assert calls[0]["symbol_id"] == 12
     assert calls[0]["digits"] == 5
     assert calls[0]["reference_price_min"] == 1.05
     assert calls[0]["reference_price_max"] == 1.07
-    assert calls[0]["max_pages_per_quote_window"] == 32
-    assert calls[0]["max_total_pages"] == 128
+    assert calls[0]["max_pages_per_quote_window"] == 256
+    assert calls[0]["max_total_pages"] == 4096
     assert calls[0]["window_size_ms"] == 24 * 60 * 60 * 1000
 
 
@@ -180,6 +182,8 @@ def test_spread_collection_restores_completed_symbol_without_broker_refetch():
         "bid_count": 610, "ask_count": 612, "page_count": 4,
         "by_utc_hour": {"7": {"sample_count": 80, "p90": 0.7}},
         "sample_window_days": 3, "quote_window_hours": 24,
+        "history_exhaustion_verified": True,
+        "pagination_method": "backward_until_empty_page",
         "source": "historical_demo_bid_ask_ticks",
         "cost_method": "per_symbol_empirical_p90_spread_proxy",
     }
@@ -196,6 +200,53 @@ def test_spread_collection_restores_completed_symbol_without_broker_refetch():
     assert result["spreads_pips"] == {"EURUSD": 0.9}
     assert result["spreads_pips_by_utc_hour"] == {"EURUSD": {"7": 0.7}}
     assert result["reports"]["EURUSD"] == saved_report
+
+
+def test_legacy_partial_quote_checkpoint_restarts_only_spread_fetch_from_full_range():
+    calls = []
+    def fetcher(**kwargs):
+        calls.append(kwargs)
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {"overall": {"sample_count": 600, "p90": 0.9}},
+        }
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+        resume_state={"EURUSD": {
+            "complete": False,
+            "quote_state": {"window_index": 2, "cursor": 1_799_999_000_000},
+        }},
+    )
+    assert calls[0]["resume_state"] is None
+    assert calls[0]["from_timestamp_ms"] == 1_800_000_000_000
+    assert result["spreads_pips"] == {"EURUSD": 0.9}
+
+
+def test_legacy_completed_spread_result_without_full_history_proof_is_refetched():
+    calls = []
+    def fetcher(**kwargs):
+        calls.append(kwargs)
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {"overall": {"sample_count": 600, "p90": 0.9}},
+        }
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+        resume_state={"EURUSD": {
+            "complete": True, "cost": 0.7, "hourly": {},
+            "report": {"paired_quote_count": 600, "spread_cost_pips_p90": 0.7},
+        }},
+    )
+    assert len(calls) == 1
+    assert result["spreads_pips"] == {"EURUSD": 0.9}
 
 
 def test_spread_collection_persists_each_completed_symbol_result():

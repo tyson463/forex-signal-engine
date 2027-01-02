@@ -164,7 +164,7 @@ def test_quote_history_rejects_unbounded_page_configuration_before_broker_access
             account_id=123, symbol_id=10, digits=5, pip_size=0.0001,
             from_timestamp_ms=1_700_000_000_000,
             to_timestamp_ms=1_700_000_000_000 + 60_000,
-            max_total_pages=1000,
+            max_total_pages=5000,
         )
 
 
@@ -197,11 +197,11 @@ def test_resumable_quote_history_checkpoints_between_independent_pages(monkeypat
     requests = []
     def page_fetcher(**kwargs):
         requests.append((kwargs["quote_type"], kwargs["to_timestamp_ms"]))
-        # Two pages per side. The first page advertises an older inclusive cursor.
+        # Two pages per side. Even hasMore=false must not stop earlier-history pagination.
         side = kwargs["quote_type"]
         if kwargs["to_timestamp_ms"] == 2000:
             ticks = [{"timestamp_ms": 1500, "price": 1.1002}]
-            more = True
+            more = False
         else:
             ticks = [{"timestamp_ms": 1000, "price": 1.1001}]
             more = False
@@ -290,8 +290,8 @@ def test_resumable_quote_history_restores_page_checkpoint_without_refetch(monkey
         **kwargs, resume_state=saved,
     )
     assert result["complete"] is True
-    assert result["page_count"] == 3
-    assert calls == [("BID", 1500), ("ASK", 2000)]
+    assert result["page_count"] == 4
+    assert calls == [("BID", 1500), ("ASK", 2000), ("ASK", 1500)]
 
 
 def test_resumable_quote_history_filters_impossible_prices_and_cleans_saved_checkpoint(monkeypatch):
@@ -304,13 +304,18 @@ def test_resumable_quote_history_filters_impossible_prices_and_cleans_saved_chec
     def page_fetcher(**kwargs):
         side = kwargs["quote_type"]
         valid_price = 1.1000 if side == "BID" else 1.1002
+        ticks = (
+            [
+                {"timestamp_ms": 1500, "price": valid_price},
+                {"timestamp_ms": 1600, "price": 0.00001},
+            ]
+            if kwargs["to_timestamp_ms"] == 2000
+            else [{"timestamp_ms": 1500, "price": valid_price}]
+        )
         return {
             "mode": "DEMO", "account_id": 123, "read_only": True,
             "orders_submitted": False, "quote_type": side, "has_more": False,
-            "ticks": [
-                {"timestamp_ms": 1500, "price": valid_price},
-                {"timestamp_ms": 1600, "price": 0.00001},
-            ],
+            "ticks": ticks,
         }
     monkeypatch.setattr(
         "ctrader_historical_data.fetch_demo_historical_tick_page", page_fetcher,
@@ -325,8 +330,8 @@ def test_resumable_quote_history_filters_impossible_prices_and_cleans_saved_chec
     assert result["bid_count"] == 1
     assert result["ask_count"] == 1
     assert result["price_out_of_range_tick_count"] == 2
-    assert result["tick_count_seen"] == 4
-    assert result["tick_count_accepted"] == 2
+    assert result["tick_count_seen"] == 6
+    assert result["tick_count_accepted"] == 4
     assert result["tick_count_rejected_price_guard"] == 2
     assert result["price_guard_rejected_min"] == 0.00001
     assert result["price_guard_rejected_max"] == 0.00001
@@ -345,7 +350,8 @@ def test_resumable_quote_history_sanitizes_legacy_checkpoint_before_pairing(monk
         "from_timestamp_ms": 1000, "to_timestamp_ms": 2000,
         "window_size_ms": 10000, "pip_size": 0.0001,
         "max_quote_age_ms": 1000, "max_pages_per_quote_window": 12,
-        "max_total_pages": 128, "window_index": 1, "side_index": 0,
+        "max_total_pages": 128, "pagination_mode": "backward_until_empty_page_v1",
+        "window_index": 1, "side_index": 0,
         "cursor": None, "page_count": 0, "total_pages": 4,
         "bid_ticks": [[1500, 0.00001], [1600, 1.1000]],
         "ask_ticks": [[1500, 0.00001], [1600, 1.1002]],

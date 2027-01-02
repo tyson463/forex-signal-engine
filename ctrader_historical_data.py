@@ -598,7 +598,7 @@ def fetch_demo_historical_quote_history(
     account_id: int, symbol_id: int, digits: int, pip_size: float,
     from_timestamp_ms: int, to_timestamp_ms: int,
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
-    max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
+    max_pages_per_quote_window: int = 256, max_total_pages: int = 4096,
     max_quote_age_ms: int = 1000,
     window_size_ms: int = MAX_TICK_WINDOW_MS,
 ):
@@ -632,10 +632,10 @@ def fetch_demo_historical_quote_history(
         raise CTraderAuthError("Historical tick range must be valid and no longer than 31 days.")
     if (isinstance(max_pages_per_quote_window, bool)
             or not isinstance(max_pages_per_quote_window, int)
-            or not 1 <= max_pages_per_quote_window <= 32):
+            or not 1 <= max_pages_per_quote_window <= 256):
         raise CTraderAuthError("Per-window page limit must be between 1 and 32.")
     if (isinstance(max_total_pages, bool) or not isinstance(max_total_pages, int)
-            or not 2 <= max_total_pages <= 256):
+            or not 2 <= max_total_pages <= 4096):
         raise CTraderAuthError("Total page limit must be between 2 and 256.")
     if (isinstance(window_size_ms, bool) or not isinstance(window_size_ms, int)
             or not 1 <= window_size_ms <= MAX_TICK_WINDOW_MS):
@@ -789,9 +789,19 @@ def fetch_demo_historical_quote_history(
                         collected[side][timestamp] = float(price)
                     state["page_count"] += 1
                     state["total_pages"] += 1
-                    next_cursor = next_tick_page_to_timestamp(
-                        state["cursor"], page["ticks"], has_more=page["has_more"],
-                    )
+                    # Match candle-history pagination: hasMore is scoped to the broker's
+                    # current request window and is not proof that earlier history
+                    # is exhausted. Walk backwards until an empty page, a repeated
+                    # inclusive boundary, or the start of this window.
+                    page_ticks = page["ticks"]
+                    if not page_ticks:
+                        next_cursor = None
+                    else:
+                        oldest_tick = min(int(row["timestamp_ms"]) for row in page_ticks)
+                        next_cursor = (
+                            None if oldest_tick >= state["cursor"] or oldest_tick <= window_start
+                            else oldest_tick
+                        )
                     if next_cursor is None or next_cursor <= window_start:
                         advance_window_or_side()
                         return
@@ -830,7 +840,7 @@ def fetch_demo_historical_quote_history_resumable(
     account_id: int, symbol_id: int, digits: int, pip_size: float,
     from_timestamp_ms: int, to_timestamp_ms: int,
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
-    max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
+    max_pages_per_quote_window: int = 256, max_total_pages: int = 4096,
     max_quote_age_ms: int = 1000,
     reference_price_min: float | None = None,
     reference_price_max: float | None = None,
@@ -882,10 +892,10 @@ def fetch_demo_historical_quote_history_resumable(
         raise CTraderAuthError("Quote alignment age must be an integer between zero and 60000 milliseconds.")
     if (isinstance(max_pages_per_quote_window, bool)
             or not isinstance(max_pages_per_quote_window, int)
-            or not 1 <= max_pages_per_quote_window <= 32):
+            or not 1 <= max_pages_per_quote_window <= 256):
         raise CTraderAuthError("Per-window page limit must be between 1 and 32.")
     if (isinstance(max_total_pages, bool) or not isinstance(max_total_pages, int)
-            or not 2 <= max_total_pages <= 256):
+            or not 2 <= max_total_pages <= 4096):
         raise CTraderAuthError("Total page limit must be between 2 and 256.")
     if (isinstance(window_size_ms, bool) or not isinstance(window_size_ms, int)
             or not 1 <= window_size_ms <= MAX_TICK_WINDOW_MS):
@@ -903,6 +913,7 @@ def fetch_demo_historical_quote_history_resumable(
         "max_quote_age_ms": max_quote_age_ms,
         "max_pages_per_quote_window": max_pages_per_quote_window,
         "max_total_pages": max_total_pages,
+        "pagination_mode": "backward_until_empty_page_v1",
     }
     state = {
         **identity, "window_index": 0, "side_index": 0, "cursor": None,
@@ -914,9 +925,18 @@ def fetch_demo_historical_quote_history_resumable(
         "price_guard_rejected_samples": [],
     }
     if resume_state is not None:
-        if not isinstance(resume_state, dict) or any(resume_state.get(k) != v for k, v in identity.items()):
+        if not isinstance(resume_state, dict) or any(
+            resume_state.get(k) != v for k, v in identity.items()
+            if k not in ("max_pages_per_quote_window", "max_total_pages")
+        ):
             raise CTraderAuthError("Saved historical quote checkpoint does not match this request.")
         state.update(resume_state)
+        # Pagination safety budgets may be raised between deployments. They
+        # are not part of the market-data identity; preserve the saved cursor
+        # and observations while applying the current, larger safety budgets.
+        state.update(identity)
+        state["max_pages_per_quote_window"] = max_pages_per_quote_window
+        state["max_total_pages"] = max_total_pages
         # Older durable checkpoints predate these diagnostic counters. Seed
         # counts from their already-retained ticks and cumulative rejects so
         # the first post-upgrade checkpoint remains an honest total.
@@ -1038,9 +1058,17 @@ def fetch_demo_historical_quote_history_resumable(
         state[f"{side.lower()}_ticks"] = [[ts, price] for ts, price in sorted(existing.items())]
         state["page_count"] += 1
         state["total_pages"] += 1
-        next_cursor = next_tick_page_to_timestamp(
-            state["cursor"], ticks, has_more=page["has_more"],
-        )
+        # Match candle-history pagination: continue backwards until the
+        # requested window is exhausted; hasMore alone can be false while
+        # older history is still available through an earlier cursor.
+        if not ticks:
+            next_cursor = None
+        else:
+            oldest_tick = min(int(row["timestamp_ms"]) for row in ticks)
+            next_cursor = (
+                None if oldest_tick >= state["cursor"] or oldest_tick <= window_start
+                else oldest_tick
+            )
         if next_cursor is None or next_cursor <= window_start:
             state["cursor"] = None
             state["page_count"] = 0
