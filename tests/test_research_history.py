@@ -332,3 +332,30 @@ def test_shared_cache_refresh_rejects_account_or_symbol_metadata_change():
             end_timestamp_ms=(latest + 3600) * 1000,
             fetch_page=wrong_account,
         )
+
+
+
+def test_shared_cache_refresh_rejects_duplicate_or_invalid_cached_candles():
+    from research_history import refresh_cached_demo_history
+
+    state = _cached_history_state()
+    state["EURUSD"]["candles"][-1]["high"] = 0.5
+    with pytest.raises(ValueError, match="inconsistent shared candle OHLC"):
+        refresh_cached_demo_history(
+            client_id="id", client_secret="secret", access_token="token",
+            account_id=123, symbols=["EURUSD"], resume_state=state,
+            period="M15", count=200, pages=1,
+            end_timestamp_ms=999_999_999_999,
+            fetch_page=lambda **kwargs: {},
+        )
+
+    state = _cached_history_state()
+    state["EURUSD"]["candles"][-1]["timestamp"] = state["EURUSD"]["candles"][-2]["timestamp"]
+    with pytest.raises(ValueError, match="duplicate shared candle timestamps"):
+        refresh_cached_demo_history(
+            client_id="id", client_secret="secret", access_token="token",
+            account_id=123, symbols=["EURUSD"], resume_state=state,
+            period="M15", count=200, pages=1,
+            end_timestamp_ms=999_999_999_999,
+            fetch_page=lambda **kwargs: {},
+        )
