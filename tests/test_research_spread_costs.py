@@ -46,7 +46,7 @@ def test_spread_costs_use_verified_historical_p90_and_preserve_session_profile()
     assert calls[0]["reference_price_max"] == 1.07
     assert calls[0]["max_pages_per_quote_window"] == 256
     assert calls[0]["max_total_pages"] == 4096
-    assert calls[0]["window_size_ms"] == 6 * 60 * 60 * 1000
+    assert calls[0]["window_size_ms"] == 24 * 60 * 60 * 1000
 
 
 def test_spread_costs_reject_incomplete_or_under_sampled_history_without_fallback():
