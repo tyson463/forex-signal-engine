@@ -5,7 +5,7 @@ from research_spread_cache import candle_history_fingerprint
 
 def _history(rows=None):
     return {
-        "candles": rows or [
+        "candles": rows if rows is not None else [
             {"timestamp": 900, "open": 1.1, "high": 1.12, "low": 1.09, "close": 1.11, "complete": True},
             {"timestamp": 1800, "open": 1.11, "high": 1.13, "low": 1.10, "close": 1.12, "complete": True},
         ]
