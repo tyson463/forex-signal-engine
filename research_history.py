@@ -336,6 +336,8 @@ def refresh_cached_demo_history(
             timestamps.append(timestamp)
         if len(set(timestamps)) != len(timestamps):
             raise ValueError(f"duplicate shared candle timestamps for {symbol}")
+        if max(timestamps) * 1000 > end_timestamp_ms:
+            raise ValueError(f"future shared candle timestamp for {symbol}")
         last_timestamp = max(timestamps)
         next_from_ms = (last_timestamp + PERIOD_SECONDS[period]) * 1000
         saved["pages_fetched"] = int(saved.get("pages_fetched", 0))
