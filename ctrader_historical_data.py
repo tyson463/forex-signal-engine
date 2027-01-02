@@ -598,7 +598,7 @@ def fetch_demo_historical_quote_history(
     account_id: int, symbol_id: int, digits: int, pip_size: float,
     from_timestamp_ms: int, to_timestamp_ms: int,
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
-    max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
+    max_pages_per_quote_window: int = 256, max_total_pages: int = 4096,
     max_quote_age_ms: int = 1000,
     window_size_ms: int = MAX_TICK_WINDOW_MS,
 ):
@@ -840,7 +840,7 @@ def fetch_demo_historical_quote_history_resumable(
     account_id: int, symbol_id: int, digits: int, pip_size: float,
     from_timestamp_ms: int, to_timestamp_ms: int,
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
-    max_pages_per_quote_window: int = 12, max_total_pages: int = 128,
+    max_pages_per_quote_window: int = 256, max_total_pages: int = 4096,
     max_quote_age_ms: int = 1000,
     reference_price_min: float | None = None,
     reference_price_max: float | None = None,
@@ -892,10 +892,10 @@ def fetch_demo_historical_quote_history_resumable(
         raise CTraderAuthError("Quote alignment age must be an integer between zero and 60000 milliseconds.")
     if (isinstance(max_pages_per_quote_window, bool)
             or not isinstance(max_pages_per_quote_window, int)
-            or not 1 <= max_pages_per_quote_window <= 32):
+            or not 1 <= max_pages_per_quote_window <= 256):
         raise CTraderAuthError("Per-window page limit must be between 1 and 32.")
     if (isinstance(max_total_pages, bool) or not isinstance(max_total_pages, int)
-            or not 2 <= max_total_pages <= 256):
+            or not 2 <= max_total_pages <= 4096):
         raise CTraderAuthError("Total page limit must be between 2 and 256.")
     if (isinstance(window_size_ms, bool) or not isinstance(window_size_ms, int)
             or not 1 <= window_size_ms <= MAX_TICK_WINDOW_MS):
