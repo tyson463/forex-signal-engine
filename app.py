@@ -1977,6 +1977,12 @@ def _claim_next_research_job():
                 SELECT job.job_id FROM research_tournament_jobs AS job
                 WHERE job.status='queued'
                   AND job.timeframe<>'M15I'
+                  -- A cTrader route outage is transient. Preserve the job and
+                  -- wait ten minutes before retrying instead of hot-looping auth.
+                  AND (
+                      job.error_code IS DISTINCT FROM 'ctrader_route_unavailable'
+                      OR job.updated_at < NOW() - INTERVAL '10 minutes'
+                  )
                   AND EXISTS (
                       SELECT 1 FROM research_runtime_control AS control
                       WHERE control.id=1 AND control.enabled=TRUE
@@ -2475,18 +2481,42 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         except Exception:
             logger.exception("Could not persist research checkpoint handoff; job_id=%s", job_id)
     except Exception as exc:
-        logger.exception("Research tournament job failed; job_id=%s", job_id)
-        error_code = type(exc).__name__[:80]
-        try:
-            with _connect() as conn:
-                conn.execute("""
-                    UPDATE research_tournament_jobs
-                    SET status='failed', error_code=%s, progress_stage='failed',
-                        heartbeat_at=NULL, updated_at=NOW()
-                    WHERE job_id=%s
-                """, (error_code, job_id))
-        except Exception:
-            logger.exception("Could not persist research job failure; job_id=%s", job_id)
+        if "CANT_ROUTE_REQUEST" in str(exc):
+            # cTrader documents this as a routing/connection failure. Keep the
+            # same job and durable candle/quote checkpoints; the queue claim
+            # query applies a ten-minute retry cooldown to this error code.
+            logger.warning(
+                "Research job yielded for temporary cTrader route outage; job_id=%s",
+                job_id,
+            )
+            try:
+                with _connect() as conn:
+                    conn.execute("""
+                        UPDATE research_tournament_jobs
+                        SET status='queued', error_code='ctrader_route_unavailable',
+                            progress_stage='waiting_for_ctrader_route',
+                            heartbeat_at=NULL, market_data_released_at=NULL,
+                            updated_at=NOW()
+                        WHERE job_id=%s
+                    """, (job_id,))
+            except Exception:
+                logger.exception(
+                    "Could not persist cTrader route retry checkpoint; job_id=%s",
+                    job_id,
+                )
+        else:
+            logger.exception("Research tournament job failed; job_id=%s", job_id)
+            error_code = type(exc).__name__[:80]
+            try:
+                with _connect() as conn:
+                    conn.execute("""
+                        UPDATE research_tournament_jobs
+                        SET status='failed', error_code=%s, progress_stage='failed',
+                            heartbeat_at=NULL, updated_at=NOW()
+                        WHERE job_id=%s
+                    """, (error_code, job_id))
+            except Exception:
+                logger.exception("Could not persist research job failure; job_id=%s", job_id)
     finally:
         heartbeat_stop.set()
         if heartbeat_thread is not None:
