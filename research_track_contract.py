@@ -58,6 +58,13 @@ def evaluate_spread_coverage(
             elif (report.get("source") == "historical_dukascopy_bid_ask_ticks"
                   and report.get("provider_download_complete") is not True):
                 reason = "dukascopy_provider_download_not_verified_complete"
+            elif (report.get("source") == "historical_dukascopy_bid_ask_ticks"
+                  and (report.get("provider") != "Dukascopy"
+                       or not report.get("provider_version")
+                       or not isinstance(report.get("source_file_sha256"), str)
+                       or len(report.get("source_file_sha256")) != 64
+                       or any(char not in "0123456789abcdef" for char in report.get("source_file_sha256", "").lower()))):
+                reason = "dukascopy_source_provenance_incomplete"
             elif (isinstance(cost, bool) or not isinstance(cost, (int, float))
                   or not isfinite(float(cost)) or float(cost) <= 0):
                 reason = "positive_empirical_spread_cost_missing"
@@ -76,6 +83,8 @@ def evaluate_spread_coverage(
                 report.get("history_exhaustion_verified") is True
                 if isinstance(report, dict) else False
             ),
+            "provider": report.get("provider") if isinstance(report, dict) else None,
+            "source": report.get("source") if isinstance(report, dict) else None,
             "reason": reason,
         }
 
