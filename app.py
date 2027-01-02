@@ -405,6 +405,7 @@ def _init_schema() -> None:
                 symbol TEXT NOT NULL,
                 timeframe TEXT NOT NULL,
                 source TEXT NOT NULL,
+                account_id BIGINT NOT NULL,
                 symbol_id BIGINT NOT NULL,
                 digits INTEGER NOT NULL,
                 candles_json JSONB NOT NULL,
@@ -2202,15 +2203,16 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 checkpoint_conn.execute(
                     """
                     INSERT INTO research_historical_candle_cache (
-                        symbol, timeframe, source, symbol_id, digits, candles_json,
+                        symbol, timeframe, source, account_id, symbol_id, digits, candles_json,
                         candle_count, first_timestamp, last_timestamp, pages_fetched,
                         cursor, complete, verified, metadata_json, verified_at,
                         last_checked_at, updated_at
                     ) VALUES (
-                        %s, %s, 'ctrader_demo_historical_candles', %s, %s, %s::jsonb,
+                        %s, %s, 'ctrader_demo_historical_candles', %s, %s, %s, %s::jsonb,
                         %s, %s, %s, %s, %s, %s, TRUE, %s::jsonb, NOW(), NOW(), NOW()
                     )
                     ON CONFLICT (symbol, timeframe, source) DO UPDATE SET
+                        account_id=EXCLUDED.account_id,
                         symbol_id=EXCLUDED.symbol_id,
                         digits=EXCLUDED.digits,
                         candles_json=EXCLUDED.candles_json,
@@ -2227,7 +2229,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                         updated_at=NOW()
                     """,
                     (
-                        symbol, timeframe, metadata["symbol_id"], metadata["digits"],
+                        symbol, timeframe, account_id, metadata["symbol_id"], metadata["digits"],
                         json.dumps(candles, allow_nan=False), len(candles),
                         min(timestamps), max(timestamps), int(page_number), int(cursor),
                         cache_complete, json.dumps(metadata, allow_nan=False),
@@ -2423,22 +2425,23 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         with _connect() as cache_conn:
             cache_rows = cache_conn.execute(
                 """
-                SELECT symbol, symbol_id, digits, candles_json, candle_count,
+                SELECT symbol, account_id, symbol_id, digits, candles_json, candle_count,
                        first_timestamp, last_timestamp, pages_fetched, cursor,
                        complete, verified, metadata_json
                 FROM research_historical_candle_cache
                 WHERE timeframe=%s AND source='ctrader_demo_historical_candles'
-                  AND verified=TRUE
+                  AND account_id=%s AND verified=TRUE
                 """,
-                (timeframe,),
+                (timeframe, account_id),
             ).fetchall()
         for cache_row in cache_rows:
             (
-                cache_symbol, cache_symbol_id, cache_digits, cache_candles,
+                cache_symbol, cache_account_id, cache_symbol_id, cache_digits, cache_candles,
                 cache_count, cache_first, cache_last, cache_pages, cache_cursor,
                 cache_complete, cache_verified, cache_metadata,
             ) = cache_row
-            if cache_symbol not in RESEARCH_SYMBOLS or cache_verified is not True:
+            if (cache_symbol not in RESEARCH_SYMBOLS or cache_verified is not True
+                    or cache_account_id != account_id):
                 continue
             if not isinstance(cache_candles, list) or len(cache_candles) != cache_count:
                 continue
