@@ -160,7 +160,11 @@ def collect_empirical_spread_costs(
                 # the quote-alignment or price guards to force the 500 gate.
                 result = None
                 last_insufficient_error = None
-                for window_days in (sample_window_days, 3, 5, 10):
+                window_schedule = [
+                    value for value in sorted({sample_window_days, 3, 5, 10})
+                    if value >= sample_window_days
+                ]
+                for window_days in window_schedule:
                     try:
                         result = dukascopy_fetcher(
                             symbol=symbol, pip_size=float(pip_size),
