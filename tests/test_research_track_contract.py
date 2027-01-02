@@ -141,3 +141,25 @@ def test_complete_spread_gate_rejects_unverifiable_external_source_hash():
         "dukascopy_source_provenance_incomplete"
     )
     assert manifest["status"] == "BLOCKED"
+
+
+
+def test_complete_spread_gate_rejects_external_bid_ask_count_mismatch():
+    result = _spread_result()
+    for symbol in PAIRS:
+        result["reports"][symbol].update({
+            "source": "historical_dukascopy_bid_ask_ticks",
+            "provider": "Dukascopy",
+            "provider_version": "dukascopy-node@1.52.0",
+            "source_file_sha256": "a" * 64,
+            "provider_download_complete": True,
+            "bid_count": 500,
+            "ask_count": 499,
+        })
+    manifest = evaluate_spread_coverage(
+        result, required_symbols=PAIRS, minimum_paired_quotes=500,
+    )
+    assert manifest["per_symbol"]["EURUSD"]["reason"] == (
+        "dukascopy_bid_ask_pair_count_mismatch"
+    )
+    assert manifest["status"] == "BLOCKED"
