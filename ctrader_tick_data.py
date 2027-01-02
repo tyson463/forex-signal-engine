@@ -93,7 +93,7 @@ def decode_tick_series(tick_data, *, digits: int):
                 continue
             price = float((Decimal(raw_price) / Decimal(100000)).quantize(quantum))
             if price > 0:
-                rows.append({"timestamp_ms": timestamp_ms, "price": price})
+                rows.append({"timestamp_ms": timestamp_ms, "price": price, "raw_tick": raw_price})
     except (AttributeError, TypeError, ValueError, OverflowError, InvalidOperation) as exc:
         raise ValueError("cTrader returned malformed historical tick data.") from exc
     # Responses are newest-first. Multiple ticks can share millisecond precision;
@@ -101,8 +101,8 @@ def decode_tick_series(tick_data, *, digits: int):
     # with an older price from the same millisecond.
     by_timestamp = {}
     for row in rows:
-        by_timestamp.setdefault(row["timestamp_ms"], row["price"])
-    return [{"timestamp_ms": ts, "price": by_timestamp[ts]} for ts in sorted(by_timestamp)]
+        by_timestamp.setdefault(row["timestamp_ms"], row)
+    return [{"timestamp_ms": ts, "price": by_timestamp[ts]["price"], "raw_tick": by_timestamp[ts]["raw_tick"]} for ts in sorted(by_timestamp)]
 
 
 def next_tick_page_to_timestamp(current_to_timestamp_ms: int, decoded_ticks,
