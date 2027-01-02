@@ -59,7 +59,9 @@ def collect_empirical_spread_costs(
         if not isinstance(resume_state, dict):
             raise ValueError("spread resume_state must be a mapping")
         for symbol, saved in resume_state.items():
-            if not isinstance(saved, dict) or saved.get("complete") is not True:
+            if (not isinstance(saved, dict) or saved.get("complete") is not True
+                    or not isinstance(saved.get("report"), dict)
+                    or saved["report"].get("history_exhaustion_verified") is not True):
                 continue
             cost = saved.get("cost")
             hourly = saved.get("hourly", {})
@@ -126,7 +128,13 @@ def collect_empirical_spread_costs(
         saved_quote_state = None
         saved_symbol_state = resume_state.get(symbol) if isinstance(resume_state, dict) else None
         if isinstance(saved_symbol_state, dict) and saved_symbol_state.get('complete') is not True:
-            saved_quote_state = saved_symbol_state.get('quote_state')
+            candidate_state = saved_symbol_state.get('quote_state')
+            # Earlier collectors stopped on hasMore=false and used a shorter
+            # history range. Their saved cursor cannot prove complete coverage,
+            # so restart only this symbol's quote fetch while keeping candles.
+            if (isinstance(candidate_state, dict)
+                    and candidate_state.get("pagination_mode") == "backward_until_empty_page_v1"):
+                saved_quote_state = candidate_state
         def persist_quote_page(checkpoint):
             if page_checkpoint is not None:
                 page_checkpoint(symbol, checkpoint)
@@ -216,6 +224,8 @@ def collect_empirical_spread_costs(
             "page_count": result.get("page_count"),
             "by_utc_hour": distribution.get("by_utc_hour", {}),
             "sample_window_days": round((end_ms - start_ms) / (24 * 60 * 60 * 1000), 3),
+            "history_exhaustion_verified": True,
+            "pagination_method": "backward_until_empty_page",
             "requested_from_timestamp_ms": start_ms,
             "requested_to_timestamp_ms": end_ms,
             "quote_window_hours": QUOTE_WINDOW_MS // (60 * 60 * 1000),
