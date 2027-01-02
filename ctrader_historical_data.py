@@ -913,6 +913,7 @@ def fetch_demo_historical_quote_history_resumable(
         "max_quote_age_ms": max_quote_age_ms,
         "max_pages_per_quote_window": max_pages_per_quote_window,
         "max_total_pages": max_total_pages,
+        "pagination_mode": "backward_until_empty_page_v1",
     }
     state = {
         **identity, "window_index": 0, "side_index": 0, "cursor": None,
