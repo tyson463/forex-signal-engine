@@ -9,10 +9,10 @@ from ctrader_historical_data import fetch_demo_historical_quote_history_resumabl
 MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
 # cTrader permits up to seven days per request, but daily subwindows reset the
 # broker's per-window pagination cap. The total budget remains bounded per pair.
-MAX_SPREAD_HISTORY_DAYS = 3
-MAX_PAGES_PER_QUOTE_WINDOW = 32
-MAX_TOTAL_QUOTE_PAGES = 128
-QUOTE_WINDOW_MS = 24 * 60 * 60 * 1000
+MAX_SPREAD_HISTORY_DAYS = 31  # hard broker/API safety bound; fetch the full candle range
+MAX_PAGES_PER_QUOTE_WINDOW = 256
+MAX_TOTAL_QUOTE_PAGES = 4096
+QUOTE_WINDOW_MS = 6 * 60 * 60 * 1000
 
 
 def _normalise_quote_count(value):
@@ -38,10 +38,11 @@ def collect_empirical_spread_costs(
 ):
     """Use per-symbol historical spread p90; never fall back to a live snapshot.
 
-    The quote sample covers the most recent seven days shared with the candle
-    history. Each symbol is eligible only with enough aligned, non-crossed
-    historical BID/ASK observations. The bounded page budget accommodates
-    active pairs while failing closed if the broker history is truncated.
+    The quote sample covers the entire available candle-history timestamp range.
+    Each symbol is eligible only with enough aligned, non-crossed historical
+    BID/ASK observations. Tick pagination continues to an empty page in each
+    bounded subwindow; page safety limits fail closed rather than accepting a
+    partial history as complete.
     """
     if not isinstance(history_result, dict) or not isinstance(history_result.get("history"), dict):
         raise ValueError("history_result must contain a history mapping")
@@ -115,7 +116,7 @@ def collect_empirical_spread_costs(
             errors[symbol] = "invalid_candle_price_range_for_quote_validation"
             continue
         end_ms = max(timestamps)
-        start_ms = max(min(timestamps), end_ms - MAX_SPREAD_HISTORY_DAYS * 24 * 60 * 60 * 1000)
+        start_ms = min(timestamps)
         if end_ms <= start_ms:
             errors[symbol] = "insufficient_candle_time_span"
             continue
@@ -211,7 +212,9 @@ def collect_empirical_spread_costs(
             "ask_count": result.get("ask_count"),
             "page_count": result.get("page_count"),
             "by_utc_hour": distribution.get("by_utc_hour", {}),
-            "sample_window_days": MAX_SPREAD_HISTORY_DAYS,
+            "sample_window_days": round((end_ms - start_ms) / (24 * 60 * 60 * 1000), 3),
+            "requested_from_timestamp_ms": start_ms,
+            "requested_to_timestamp_ms": end_ms,
             "quote_window_hours": QUOTE_WINDOW_MS // (60 * 60 * 1000),
             "source": "historical_demo_bid_ask_ticks",
             "cost_method": "per_symbol_empirical_p90_spread_proxy",
@@ -227,7 +230,7 @@ def collect_empirical_spread_costs(
         "reports": reports,
         "errors": errors,
         "minimum_paired_quotes": minimum_paired_quotes,
-        "sample_window_days": MAX_SPREAD_HISTORY_DAYS,
+        "sample_window_days": "full_available_candle_history",
         "page_limits": {
             "per_quote_window": MAX_PAGES_PER_QUOTE_WINDOW,
             "total": MAX_TOTAL_QUOTE_PAGES,
