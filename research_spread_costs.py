@@ -12,7 +12,7 @@ MIN_PAIRED_QUOTES_FOR_COST_ESTIMATE = 500
 MAX_SPREAD_HISTORY_DAYS = 31  # hard broker/API safety bound; fetch the full candle range
 MAX_PAGES_PER_QUOTE_WINDOW = 256
 MAX_TOTAL_QUOTE_PAGES = 4096
-QUOTE_WINDOW_MS = 6 * 60 * 60 * 1000
+QUOTE_WINDOW_MS = 24 * 60 * 60 * 1000
 
 
 def _normalise_quote_count(value):
