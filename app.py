@@ -2518,6 +2518,9 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             resume_state=history_resume_state,
             end_timestamp_ms=int(time.time() * 1000),
             page_persist=persist_history_page,
+            page_checkpoint=lambda symbol, page, cursor: yield_market_data_at_checkpoint(
+                f"shared_candle_cache_refresh:{page}"
+            ),
         )
         history = fetch_demo_research_history(
             client_id=client_id, client_secret=client_secret,
