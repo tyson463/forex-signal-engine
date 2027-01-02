@@ -400,6 +400,32 @@ def _init_schema() -> None:
                 attempts INTEGER NOT NULL DEFAULT 0
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS research_historical_candle_cache (
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                source TEXT NOT NULL,
+                symbol_id BIGINT NOT NULL,
+                digits INTEGER NOT NULL,
+                candles_json JSONB NOT NULL,
+                candle_count INTEGER NOT NULL,
+                first_timestamp BIGINT NOT NULL,
+                last_timestamp BIGINT NOT NULL,
+                pages_fetched INTEGER NOT NULL DEFAULT 0,
+                cursor BIGINT,
+                complete BOOLEAN NOT NULL DEFAULT FALSE,
+                verified BOOLEAN NOT NULL DEFAULT FALSE,
+                metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                verified_at TIMESTAMPTZ,
+                last_checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (symbol, timeframe, source)
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS research_historical_candle_cache_freshness_idx
+            ON research_historical_candle_cache (timeframe, source, verified, last_timestamp DESC)
+        """)
         # Render independent research uses a separate queue and output namespace.
         conn.execute("""
             CREATE TABLE IF NOT EXISTS render_independent_research_jobs (
