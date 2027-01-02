@@ -2629,11 +2629,18 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "history_coverage": coverage,
             "historical_spread_costs": spread_costs["reports"],
             "historical_spread_cost_errors": spread_costs["errors"],
+            "historical_candle_cache": {
+                "source": "neon_shared_verified_candle_cache",
+                "reused_symbols": sorted(set(shared_cache_reused_symbols)),
+                "incremental_refresh": "from_timestamp_after_latest_cached_bar",
+                "source_provenance": "ctrader_demo_historical_candles",
+            },
             "spread_cost_source": spread_costs["source"],
             "minimum_paired_quotes": spread_costs["minimum_paired_quotes"],
             "spread_coverage_gate": spread_coverage_gate,
             "research_track_status": {
                 "historical_candles": "COMPLETED",
+                "historical_candle_cache": "VERIFIED_SHARED_CACHE",
                 "historical_bid_ask_spreads": "COMPLETED",
                 "all_11_pair_500_quote_gate": "PASSED",
                 "strategy_tournament": "COMPUTED",
