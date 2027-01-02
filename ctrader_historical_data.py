@@ -237,7 +237,8 @@ def fetch_demo_historical_candles_batch(
     *, client_id: str, client_secret: str, access_token: str,
     account_id: int, symbols, period: str, count: int = 200,
     timeout: float = 25.0, authorized_accounts: list[dict] | None = None,
-    to_timestamp_ms: int | None = None,
+    to_timestamp_ms: int | dict[str, int] | None = None,
+    from_timestamp_ms: int | dict[str, int] | None = None,
 ):
     """Fetch several major-pair histories over one authenticated DEMO connection.
 
@@ -270,6 +271,18 @@ def fetch_demo_historical_candles_batch(
         or to_timestamp_ms <= 0
     ):
         raise CTraderAuthError("Historical-data page cursor must be a positive UTC millisecond timestamp.")
+    if isinstance(from_timestamp_ms, dict):
+        for cursor_symbol, cursor_value in from_timestamp_ms.items():
+            if cursor_symbol not in selected_symbols or (
+                isinstance(cursor_value, bool) or not isinstance(cursor_value, int)
+                or cursor_value <= 0
+            ):
+                raise CTraderAuthError("Historical-data from-cursors must map selected pairs to positive UTC milliseconds.")
+    elif from_timestamp_ms is not None and (
+        isinstance(from_timestamp_ms, bool) or not isinstance(from_timestamp_ms, int)
+        or from_timestamp_ms <= 0
+    ):
+        raise CTraderAuthError("Historical-data from-cursor must be a positive UTC millisecond timestamp.")
 
     accounts = _resolve_authorized_accounts(
         client_id=client_id, client_secret=client_secret,
@@ -323,9 +336,14 @@ def fetch_demo_historical_candles_batch(
                 to_timestamp_ms.get(symbol)
                 if isinstance(to_timestamp_ms, dict) else to_timestamp_ms
             )
+            symbol_from = (
+                from_timestamp_ms.get(symbol)
+                if isinstance(from_timestamp_ms, dict) else from_timestamp_ms
+            )
             request = build_trendbars_request(
                 account_id, symbol_id, period, count=count,
                 to_timestamp_ms=symbol_cursor,
+                from_timestamp_ms=symbol_from,
             )
             current.update({
                 "symbol": symbol, "symbol_id": symbol_id,
