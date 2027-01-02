@@ -632,10 +632,10 @@ def fetch_demo_historical_quote_history(
         raise CTraderAuthError("Historical tick range must be valid and no longer than 31 days.")
     if (isinstance(max_pages_per_quote_window, bool)
             or not isinstance(max_pages_per_quote_window, int)
-            or not 1 <= max_pages_per_quote_window <= 32):
+            or not 1 <= max_pages_per_quote_window <= 256):
         raise CTraderAuthError("Per-window page limit must be between 1 and 32.")
     if (isinstance(max_total_pages, bool) or not isinstance(max_total_pages, int)
-            or not 2 <= max_total_pages <= 256):
+            or not 2 <= max_total_pages <= 4096):
         raise CTraderAuthError("Total page limit must be between 2 and 256.")
     if (isinstance(window_size_ms, bool) or not isinstance(window_size_ms, int)
             or not 1 <= window_size_ms <= MAX_TICK_WINDOW_MS):
@@ -789,9 +789,19 @@ def fetch_demo_historical_quote_history(
                         collected[side][timestamp] = float(price)
                     state["page_count"] += 1
                     state["total_pages"] += 1
-                    next_cursor = next_tick_page_to_timestamp(
-                        state["cursor"], page["ticks"], has_more=page["has_more"],
-                    )
+                    # Match candle-history pagination: hasMore is scoped to the broker's
+                    # current request window and is not proof that earlier history
+                    # is exhausted. Walk backwards until an empty page, a repeated
+                    # inclusive boundary, or the start of this window.
+                    page_ticks = page["ticks"]
+                    if not page_ticks:
+                        next_cursor = None
+                    else:
+                        oldest_tick = min(int(row["timestamp_ms"]) for row in page_ticks)
+                        next_cursor = (
+                            None if oldest_tick >= state["cursor"] or oldest_tick <= window_start
+                            else oldest_tick
+                        )
                     if next_cursor is None or next_cursor <= window_start:
                         advance_window_or_side()
                         return
@@ -1038,9 +1048,17 @@ def fetch_demo_historical_quote_history_resumable(
         state[f"{side.lower()}_ticks"] = [[ts, price] for ts, price in sorted(existing.items())]
         state["page_count"] += 1
         state["total_pages"] += 1
-        next_cursor = next_tick_page_to_timestamp(
-            state["cursor"], ticks, has_more=page["has_more"],
-        )
+        # Match candle-history pagination: continue backwards until the
+        # requested window is exhausted; hasMore alone can be false while
+        # older history is still available through an earlier cursor.
+        if not ticks:
+            next_cursor = None
+        else:
+            oldest_tick = min(int(row["timestamp_ms"]) for row in ticks)
+            next_cursor = (
+                None if oldest_tick >= state["cursor"] or oldest_tick <= window_start
+                else oldest_tick
+            )
         if next_cursor is None or next_cursor <= window_start:
             state["cursor"] = None
             state["page_count"] = 0
