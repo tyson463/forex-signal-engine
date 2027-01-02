@@ -65,6 +65,10 @@ def evaluate_spread_coverage(
                        or len(report.get("source_file_sha256")) != 64
                        or any(char not in "0123456789abcdef" for char in report.get("source_file_sha256", "").lower()))):
                 reason = "dukascopy_source_provenance_incomplete"
+            elif (report.get("source") == "historical_dukascopy_bid_ask_ticks"
+                  and (report.get("bid_count") != paired
+                       or report.get("ask_count") != paired)):
+                reason = "dukascopy_bid_ask_pair_count_mismatch"
             elif (isinstance(cost, bool) or not isinstance(cost, (int, float))
                   or not isfinite(float(cost)) or float(cost) <= 0):
                 reason = "positive_empirical_spread_cost_missing"
