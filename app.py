@@ -2356,6 +2356,20 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             symbol: (0.01 if symbol.endswith("JPY") else 0.0001)
             for symbol in RESEARCH_SYMBOLS
         }
+        # Historical candles came from cTrader DEMO. The paired tick spread
+        # provider is external and read-only, so release the broker market-data
+        # lease before its downloads; M1 must not wait behind a multi-minute file.
+        market_data_lease_stop.set()
+        if market_data_lease_thread is not None:
+            market_data_lease_thread.join(timeout=2)
+            market_data_lease_thread = None
+        _release_market_data_lease(market_data_lease_owner)
+        market_data_lease_owner = None
+        with _connect() as release_conn:
+            release_conn.execute(
+                "UPDATE research_tournament_jobs SET market_data_released_at=NOW(), updated_at=NOW() WHERE job_id=%s",
+                (job_id,),
+            )
         progress("historical_spread_collection_start")
         with _connect() as checkpoint_conn:
             spread_checkpoint_row = checkpoint_conn.execute(
@@ -2370,17 +2384,12 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             minimum_paired_quotes=500,
             resume_state=spread_resume_state,
             symbol_result_checkpoint=persist_spread_symbol,
-            page_checkpoint=lambda symbol, checkpoint: (
-                persist_spread_page(symbol, checkpoint),
-                yield_market_data_at_checkpoint(
-                    f"spread_quote_page:{symbol}:{checkpoint.get('total_pages', 0)}"
-                ),
-            ),
-            symbol_checkpoint=lambda symbol: yield_market_data_at_checkpoint(
-                f"spread_symbol:{symbol}"
+            page_checkpoint=lambda symbol, checkpoint: persist_spread_page(symbol, checkpoint),
+            symbol_checkpoint=lambda symbol: (
+                check_research_checkpoint(f"before_spread_provider:{symbol}"),
+                progress(f"spread_provider_start:{symbol}"),
             ),
         )
-        _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "after_spread_collection")
         progress("historical_spread_collection_complete")
         spread_coverage_gate = require_complete_spread_coverage(
@@ -2399,21 +2408,8 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 "research_spread_gate_history_universe_mismatch:"
                 + json.dumps({"missing_symbols": missing}, sort_keys=True)
             )
-        _assert_market_data_lease(market_data_lease_lost, "research")
-        # Broker history and paired bid/ask collection are complete. The rest
-        # of this job is CPU/DB-only, so it must not monopolize the shared
-        # market-data lease while simulations and validation run.
-        market_data_lease_stop.set()
-        if market_data_lease_thread is not None:
-            market_data_lease_thread.join(timeout=2)
-            market_data_lease_thread = None
-        _release_market_data_lease(market_data_lease_owner)
-        market_data_lease_owner = None
-        with _connect() as release_conn:
-            release_conn.execute(
-                "UPDATE research_tournament_jobs SET market_data_released_at=NOW(), updated_at=NOW() WHERE job_id=%s",
-                (job_id,),
-            )
+        # The broker lease was already released before the independent
+        # paired-tick download. The remainder is CPU/DB-only.
         logger.info("RESEARCH_JOB stage=market_data_released job_id=%s", job_id)
         _assert_research_enabled(job_id, "before_simulation")
         progress("strategy_tournament_start")
