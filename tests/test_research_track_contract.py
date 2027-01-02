@@ -113,8 +113,31 @@ def test_complete_spread_gate_accepts_verified_dukascopy_source():
     result = _spread_result()
     for symbol in PAIRS:
         result["reports"][symbol]["source"] = "historical_dukascopy_bid_ask_ticks"
+        result["reports"][symbol]["provider"] = "Dukascopy"
+        result["reports"][symbol]["provider_version"] = "dukascopy-node@1.52.0"
+        result["reports"][symbol]["source_file_sha256"] = "a" * 64
         result["reports"][symbol]["provider_download_complete"] = True
     manifest = require_complete_spread_coverage(
         result, required_symbols=PAIRS, minimum_paired_quotes=500,
     )
     assert manifest["passed"] is True
+
+
+
+def test_complete_spread_gate_rejects_unverifiable_external_source_hash():
+    result = _spread_result()
+    for symbol in PAIRS:
+        result["reports"][symbol].update({
+            "source": "historical_dukascopy_bid_ask_ticks",
+            "provider": "Dukascopy",
+            "provider_version": "dukascopy-node@1.52.0",
+            "source_file_sha256": "not-a-sha256",
+            "provider_download_complete": True,
+        })
+    manifest = evaluate_spread_coverage(
+        result, required_symbols=PAIRS, minimum_paired_quotes=500,
+    )
+    assert manifest["per_symbol"]["EURUSD"]["reason"] == (
+        "dukascopy_source_provenance_incomplete"
+    )
+    assert manifest["status"] == "BLOCKED"
