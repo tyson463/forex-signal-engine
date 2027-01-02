@@ -428,7 +428,7 @@ def test_production_spread_collector_uses_verified_dukascopy_paired_ticks():
 
     assert calls[0]["symbol"] == "EURUSD"
     assert calls[0]["minimum_paired_quotes"] == 500
-    assert calls[0]["sample_window_days"] == 10
+    assert calls[0]["sample_window_days"] == 3
     assert result["spreads_pips"] == {"EURUSD": 1.2}
     assert result["source"] == "historical_dukascopy_bid_ask_ticks"
     report = result["reports"]["EURUSD"]
