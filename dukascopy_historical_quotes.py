@@ -21,7 +21,7 @@ from pathlib import Path
 SOURCE_NAME = "historical_dukascopy_bid_ask_ticks"
 PROVIDER_NAME = "Dukascopy"
 PROVIDER_VERSION = "dukascopy-node@1.52.0"
-DEFAULT_SAMPLE_WINDOW_DAYS = 10
+DEFAULT_SAMPLE_WINDOW_DAYS = 3
 MAX_HISTORICAL_SPREAD_PIPS = 100.0
 
 
