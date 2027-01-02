@@ -924,9 +924,18 @@ def fetch_demo_historical_quote_history_resumable(
         "price_guard_rejected_samples": [],
     }
     if resume_state is not None:
-        if not isinstance(resume_state, dict) or any(resume_state.get(k) != v for k, v in identity.items()):
+        if not isinstance(resume_state, dict) or any(
+            resume_state.get(k) != v for k, v in identity.items()
+            if k not in ("max_pages_per_quote_window", "max_total_pages")
+        ):
             raise CTraderAuthError("Saved historical quote checkpoint does not match this request.")
         state.update(resume_state)
+        # Pagination safety budgets may be raised between deployments. They
+        # are not part of the market-data identity; preserve the saved cursor
+        # and observations while applying the current, larger safety budgets.
+        state.update(identity)
+        state["max_pages_per_quote_window"] = max_pages_per_quote_window
+        state["max_total_pages"] = max_total_pages
         # Older durable checkpoints predate these diagnostic counters. Seed
         # counts from their already-retained ticks and cumulative rejects so
         # the first post-upgrade checkpoint remains an honest total.
