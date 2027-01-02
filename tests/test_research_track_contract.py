@@ -62,7 +62,7 @@ def test_spread_gate_rejects_unexhausted_or_wrong_source_history():
         "historical_quote_history_not_exhaustion_verified"
     )
     assert manifest["per_symbol"]["GBPUSD"]["reason"] == (
-        "spread_source_not_verified_demo_bid_ask_ticks"
+        "spread_source_not_verified_historical_bid_ask_ticks"
     )
     assert manifest["status"] == "BLOCKED"
 
