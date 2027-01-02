@@ -381,3 +381,57 @@ def test_spread_report_retains_raw_tick_price_guard_diagnostics():
     assert report["tick_count_accepted"] == 700
     assert report["tick_count_rejected_price_guard"] == 9300
     assert report["price_guard_rejected_raw_samples"][0]["raw_tick"] == 100
+
+
+
+def test_production_spread_collector_uses_verified_dukascopy_paired_ticks():
+    calls = []
+
+    def dukascopy_fetcher(**kwargs):
+        calls.append(kwargs)
+        return {
+            "mode": "HISTORICAL_EXTERNAL",
+            "provider": "Dukascopy",
+            "provider_version": "dukascopy-node@1.52.0",
+            "source": "historical_dukascopy_bid_ask_ticks",
+            "read_only": True,
+            "orders_submitted": False,
+            "complete": True,
+            "provider_download_complete": True,
+            "history_exhaustion_verified": True,
+            "bid_count": 700,
+            "ask_count": 700,
+            "paired_quote_count": 700,
+            "page_count": 1,
+            "sample_window_days": 10,
+            "requested_from_timestamp_ms": 1_799_000_000_000,
+            "requested_to_timestamp_ms": 1_800_000_900_000,
+            "source_file_sha256": "a" * 64,
+            "source_provenance": "Dukascopy historical paired BID/ASK tick CSV",
+            "tick_count_seen": 710,
+            "tick_count_accepted": 700,
+            "tick_count_rejected_price_guard": 10,
+            "spread_distribution": {
+                "overall": {"sample_count": 700, "p50": 0.8, "p90": 1.2, "p95": 1.5},
+                "by_utc_hour": {"7": {"sample_count": 80, "p90": 1.0}},
+                "zero_spread_count": 0,
+                "data_quality": {"tick_rows_seen": 710, "paired_quote_count": 700},
+            },
+        }
+
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_dukascopy_history=dukascopy_fetcher,
+    )
+
+    assert calls[0]["symbol"] == "EURUSD"
+    assert calls[0]["minimum_paired_quotes"] == 500
+    assert calls[0]["sample_window_days"] == 10
+    assert result["spreads_pips"] == {"EURUSD": 1.2}
+    assert result["source"] == "historical_dukascopy_bid_ask_ticks"
+    report = result["reports"]["EURUSD"]
+    assert report["paired_quote_count"] == 700
+    assert report["provider_download_complete"] is True
+    assert report["source_file_sha256"] == "a" * 64
