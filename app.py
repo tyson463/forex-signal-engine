@@ -2649,7 +2649,68 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 "SELECT spread_checkpoint_json FROM research_tournament_jobs WHERE job_id=%s",
                 (job_id,),
             ).fetchone()
-        spread_resume_state = spread_checkpoint_row[0] if spread_checkpoint_row and spread_checkpoint_row[0] else {}
+        spread_resume_state = dict(
+            spread_checkpoint_row[0] if spread_checkpoint_row and spread_checkpoint_row[0] else {}
+        )
+        # Reuse verified spread evidence across research jobs only when the
+        # exact candle sequence used for its price guard is identical.
+        shared_spread_cache_hits = []
+        for spread_symbol, history_item in sorted(history.get("history", {}).items()):
+            if spread_symbol in spread_resume_state and (
+                isinstance(spread_resume_state[spread_symbol], dict)
+                and spread_resume_state[spread_symbol].get("complete") is True
+            ):
+                continue
+            try:
+                candle_fingerprint = candle_history_fingerprint(history_item)
+            except (TypeError, ValueError):
+                continue
+            with _connect() as spread_cache_conn:
+                cached_spread = spread_cache_conn.execute(
+                    """
+                    SELECT cost, hourly_json, report_json, provider, provider_version,
+                           paired_quote_count
+                    FROM research_historical_spread_cache
+                    WHERE symbol=%s AND timeframe=%s AND account_id=%s
+                      AND source='historical_dukascopy_bid_ask_ticks'
+                      AND candle_history_sha256=%s
+                    """,
+                    (spread_symbol, timeframe, account_id, candle_fingerprint),
+                ).fetchone()
+            if not cached_spread:
+                continue
+            cached_cost, cached_hourly, cached_report, cached_provider, cached_version, cached_count = cached_spread
+            if (
+                cached_provider != "Dukascopy"
+                or not isinstance(cached_version, str) or not cached_version
+                or not isinstance(cached_report, dict)
+                or cached_report.get("provider") != "Dukascopy"
+                or cached_report.get("provider_version") != cached_version
+                or cached_report.get("source") != "historical_dukascopy_bid_ask_ticks"
+                or cached_report.get("provider_download_complete") is not True
+                or cached_report.get("history_exhaustion_verified") is not True
+                or cached_report.get("paired_quote_count") != cached_count
+                or isinstance(cached_count, bool) or not isinstance(cached_count, int) or cached_count < 500
+                or isinstance(cached_cost, bool) or not isinstance(cached_cost, (int, float))
+                or not isfinite(float(cached_cost)) or cached_cost <= 0
+                or not isinstance(cached_hourly, dict)
+                or not isinstance(cached_report.get("source_file_sha256"), str)
+                or len(cached_report.get("source_file_sha256")) != 64
+                or any(ch not in "0123456789abcdef" for ch in cached_report.get("source_file_sha256", "").lower())
+            ):
+                continue
+            spread_resume_state[spread_symbol] = {
+                "complete": True,
+                "cost": float(cached_cost),
+                "hourly": cached_hourly,
+                "report": cached_report,
+            }
+            shared_spread_cache_hits.append(spread_symbol)
+        if shared_spread_cache_hits:
+            logger.info(
+                "RESEARCH_JOB stage=shared_spread_cache_reused job_id=%s symbols=%s",
+                job_id, ",".join(sorted(shared_spread_cache_hits)),
+            )
         spread_costs = collect_empirical_spread_costs(
             history, client_id=client_id, client_secret=client_secret,
             access_token=access_token, account_id=account_id,
