@@ -311,7 +311,7 @@ def refresh_cached_demo_history(
         metadata = saved.get("metadata", {})
         if not isinstance(candles, list) or not isinstance(metadata, dict):
             raise ValueError(f"invalid shared candle cache record for {symbol}")
-        if len(candles) < max_candles:
+        if len(candles) < max_candles and saved.get("complete") is not True:
             continue
         symbol_id, digits = metadata.get("symbol_id"), metadata.get("digits")
         if (isinstance(symbol_id, bool) or not isinstance(symbol_id, int) or symbol_id <= 0
