@@ -202,6 +202,53 @@ def test_spread_collection_restores_completed_symbol_without_broker_refetch():
     assert result["reports"]["EURUSD"] == saved_report
 
 
+def test_legacy_partial_quote_checkpoint_restarts_only_spread_fetch_from_full_range():
+    calls = []
+    def fetcher(**kwargs):
+        calls.append(kwargs)
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {"overall": {"sample_count": 600, "p90": 0.9}},
+        }
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+        resume_state={"EURUSD": {
+            "complete": False,
+            "quote_state": {"window_index": 2, "cursor": 1_799_999_000_000},
+        }},
+    )
+    assert calls[0]["resume_state"] is None
+    assert calls[0]["from_timestamp_ms"] == 1_800_000_000_000
+    assert result["spreads_pips"] == {"EURUSD": 0.9}
+
+
+def test_legacy_completed_spread_result_without_full_history_proof_is_refetched():
+    calls = []
+    def fetcher(**kwargs):
+        calls.append(kwargs)
+        return {
+            "mode": "DEMO", "account_id": 123, "read_only": True,
+            "orders_submitted": False, "complete": True,
+            "spread_distribution": {"overall": {"sample_count": 600, "p90": 0.9}},
+        }
+    result = collect_empirical_spread_costs(
+        {"history": {"EURUSD": _history_item()}},
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, pip_sizes={"EURUSD": 0.0001},
+        fetch_history=fetcher,
+        resume_state={"EURUSD": {
+            "complete": True, "cost": 0.7, "hourly": {},
+            "report": {"paired_quote_count": 600, "spread_cost_pips_p90": 0.7},
+        }},
+    )
+    assert len(calls) == 1
+    assert result["spreads_pips"] == {"EURUSD": 0.9}
+
+
 def test_spread_collection_persists_each_completed_symbol_result():
     persisted = []
     def fetcher(**kwargs):
