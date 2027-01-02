@@ -50,8 +50,14 @@ def evaluate_spread_coverage(
                 reason = f"paired_quotes_below_minimum:{paired}/{minimum_paired_quotes}"
             elif report.get("history_exhaustion_verified") is not True:
                 reason = "historical_quote_history_not_exhaustion_verified"
-            elif report.get("source") != "historical_demo_bid_ask_ticks":
-                reason = "spread_source_not_verified_demo_bid_ask_ticks"
+            elif report.get("source") not in (
+                "historical_demo_bid_ask_ticks",
+                "historical_dukascopy_bid_ask_ticks",
+            ):
+                reason = "spread_source_not_verified_historical_bid_ask_ticks"
+            elif (report.get("source") == "historical_dukascopy_bid_ask_ticks"
+                  and report.get("provider_download_complete") is not True):
+                reason = "dukascopy_provider_download_not_verified_complete"
             elif (isinstance(cost, bool) or not isinstance(cost, (int, float))
                   or not isfinite(float(cost)) or float(cost) <= 0):
                 reason = "positive_empirical_spread_cost_missing"
