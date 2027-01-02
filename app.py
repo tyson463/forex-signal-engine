@@ -2159,7 +2159,9 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             raise ResearchPaused("research_run_budget_reached")
 
     def persist_history_page(symbol, page_number, cursor, candles, metadata, *, complete=False):
-        """Persist cumulative de-duplicated candles before yielding or process restart."""
+        """Persist per-job progress and the verified shared candle cache atomically."""
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        metadata["source"] = "ctrader_demo_historical_candles"
         checkpoint = {
             "pages_fetched": int(page_number),
             "cursor": int(cursor),
@@ -2167,6 +2169,23 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "metadata": metadata,
             "complete": bool(complete),
         }
+        valid_metadata = (
+            isinstance(metadata.get("symbol_id"), int)
+            and not isinstance(metadata.get("symbol_id"), bool)
+            and metadata.get("symbol_id", 0) > 0
+            and isinstance(metadata.get("digits"), int)
+            and not isinstance(metadata.get("digits"), bool)
+            and 0 <= metadata.get("digits", -1) <= 10
+        )
+        valid_candles = (
+            isinstance(candles, list) and bool(candles)
+            and all(isinstance(row, dict) and isinstance(row.get("timestamp"), int)
+                    and not isinstance(row.get("timestamp"), bool) and row.get("timestamp", 0) > 0
+                    for row in candles)
+        )
+        cache_verified = bool(valid_metadata and valid_candles)
+        cache_complete = bool(complete) or int(page_number) >= int(pages)
+        timestamps = [int(row["timestamp"]) for row in candles] if valid_candles else []
         with _connect() as checkpoint_conn:
             checkpoint_conn.execute(
                 """
@@ -2179,6 +2198,41 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 """,
                 (symbol, json.dumps(checkpoint, allow_nan=False), f"history_page:{symbol}:{page_number}", job_id),
             )
+            if cache_verified:
+                checkpoint_conn.execute(
+                    """
+                    INSERT INTO research_historical_candle_cache (
+                        symbol, timeframe, source, symbol_id, digits, candles_json,
+                        candle_count, first_timestamp, last_timestamp, pages_fetched,
+                        cursor, complete, verified, metadata_json, verified_at,
+                        last_checked_at, updated_at
+                    ) VALUES (
+                        %s, %s, 'ctrader_demo_historical_candles', %s, %s, %s::jsonb,
+                        %s, %s, %s, %s, %s, %s, TRUE, %s::jsonb, NOW(), NOW(), NOW()
+                    )
+                    ON CONFLICT (symbol, timeframe, source) DO UPDATE SET
+                        symbol_id=EXCLUDED.symbol_id,
+                        digits=EXCLUDED.digits,
+                        candles_json=EXCLUDED.candles_json,
+                        candle_count=EXCLUDED.candle_count,
+                        first_timestamp=EXCLUDED.first_timestamp,
+                        last_timestamp=EXCLUDED.last_timestamp,
+                        pages_fetched=EXCLUDED.pages_fetched,
+                        cursor=EXCLUDED.cursor,
+                        complete=EXCLUDED.complete,
+                        verified=TRUE,
+                        metadata_json=EXCLUDED.metadata_json,
+                        verified_at=NOW(),
+                        last_checked_at=NOW(),
+                        updated_at=NOW()
+                    """,
+                    (
+                        symbol, timeframe, metadata["symbol_id"], metadata["digits"],
+                        json.dumps(candles, allow_nan=False), len(candles),
+                        min(timestamps), max(timestamps), int(page_number), int(cursor),
+                        cache_complete, json.dumps(metadata, allow_nan=False),
+                    ),
+                )
 
     def persist_spread_page(symbol, quote_state):
         """Persist provider progress without discarding earlier cTrader checkpoints."""
