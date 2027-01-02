@@ -2515,7 +2515,7 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
     except Exception as exc:
         error_text = str(exc)
         lowered_error_text = error_text.lower()
-        temporary_ctrader_route_failure = (
+        temporary_historical_data_provider_failure = (
             "CANT_ROUTE_REQUEST" in error_text
             or "timed out" in lowered_error_text
             or "timeout" in lowered_error_text
@@ -2528,13 +2528,12 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             or "http 502" in lowered_error_text
             or "http 503" in lowered_error_text
         )
-        if temporary_ctrader_route_failure:
-            # cTrader can fail either with an explicit routing error or by
-            # leaving an authenticated historical request unanswered until
-            # its deadline. Both are transient transport failures: preserve
-            # the same job/checkpoints and do not consume a research attempt.
+        if temporary_historical_data_provider_failure:
+            # Either the broker route or independent historical tick provider
+            # can fail transiently. Preserve the same job/checkpoints and do not
+            # consume a research attempt.
             logger.warning(
-                "Research job yielded for temporary cTrader route/timeout failure; "
+                "Research job yielded for temporary historical-data provider failure; "
                 "job_id=%s exception_type=%s",
                 job_id, type(exc).__name__,
             )
@@ -2543,8 +2542,8 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                     conn.execute("""
                         UPDATE research_tournament_jobs
                         SET status='queued', attempts=GREATEST(attempts-1, 0),
-                            error_code='ctrader_route_unavailable',
-                            progress_stage='waiting_for_ctrader_route',
+                            error_code='historical_tick_provider_unavailable',
+                            progress_stage='waiting_for_historical_tick_provider',
                             heartbeat_at=NULL, market_data_released_at=NULL,
                             updated_at=NOW()
                         WHERE job_id=%s
