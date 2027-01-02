@@ -205,11 +205,11 @@ def test_resumable_quote_history_checkpoints_between_independent_pages(monkeypat
     requests = []
     def page_fetcher(**kwargs):
         requests.append((kwargs["quote_type"], kwargs["to_timestamp_ms"]))
-        # Two pages per side. Even hasMore=false must not stop earlier-history pagination.
+        # Two pages per side: the first page is truncated, the second exhausts the request.
         side = kwargs["quote_type"]
         if kwargs["to_timestamp_ms"] == 2000:
             ticks = [{"timestamp_ms": 1500, "price": 1.1002}]
-            more = False
+            more = True
         else:
             ticks = [{"timestamp_ms": 1000, "price": 1.1001}]
             more = False
@@ -298,8 +298,8 @@ def test_resumable_quote_history_restores_page_checkpoint_without_refetch(monkey
         **kwargs, resume_state=saved,
     )
     assert result["complete"] is True
-    assert result["page_count"] == 4
-    assert calls == [("BID", 1500), ("ASK", 2000), ("ASK", 1500)]
+    assert result["page_count"] == 3
+    assert calls == [("BID", 1500), ("ASK", 2000)]
 
 
 def test_resumable_quote_history_filters_impossible_prices_and_cleans_saved_checkpoint(monkeypatch):
@@ -322,7 +322,8 @@ def test_resumable_quote_history_filters_impossible_prices_and_cleans_saved_chec
         )
         return {
             "mode": "DEMO", "account_id": 123, "read_only": True,
-            "orders_submitted": False, "quote_type": side, "has_more": False,
+            "orders_submitted": False, "quote_type": side,
+            "has_more": kwargs["to_timestamp_ms"] == 2000,
             "ticks": ticks,
         }
     monkeypatch.setattr(

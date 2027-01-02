@@ -788,19 +788,19 @@ def fetch_demo_historical_quote_history(
                         collected[side][timestamp] = float(price)
                     state["page_count"] += 1
                     state["total_pages"] += 1
-                    # cTrader hasMore is authoritative for this exact request range:
-                    # false means the response contains every matching tick in the
-                    # requested window. Continue backwards only when the page was
-                    # truncated; otherwise move to the next side/window immediately.
+                    # Match candle-history pagination: hasMore is scoped to the broker's
+                    # current request window and is not proof that earlier history
+                    # is exhausted. Walk backwards until an empty page, a repeated
+                    # inclusive boundary, or the start of this window.
                     page_ticks = page["ticks"]
-                    try:
-                        next_cursor = next_tick_page_to_timestamp(
-                            state["cursor"], page_ticks, has_more=page["has_more"],
+                    if not page_ticks:
+                        next_cursor = None
+                    else:
+                        oldest_tick = min(int(row["timestamp_ms"]) for row in page_ticks)
+                        next_cursor = (
+                            None if oldest_tick >= state["cursor"] or oldest_tick <= window_start
+                            else oldest_tick
                         )
-                    except (TypeError, ValueError) as exc:
-                        raise CTraderAuthError(
-                            "cTrader returned an invalid historical tick pagination page."
-                        ) from exc
                     if next_cursor is None or next_cursor <= window_start:
                         advance_window_or_side()
                         return
@@ -1056,17 +1056,17 @@ def fetch_demo_historical_quote_history_resumable(
         state[f"{side.lower()}_ticks"] = [[ts, price] for ts, price in sorted(existing.items())]
         state["page_count"] += 1
         state["total_pages"] += 1
-        # hasMore=false means this BID/ASK request returned every matching
-        # tick in the current bounded window. Only paginate when cTrader says
-        # the response was truncated.
-        try:
-            next_cursor = next_tick_page_to_timestamp(
-                state["cursor"], ticks, has_more=page["has_more"],
+        # Match candle-history pagination: continue backwards until the
+        # requested window is exhausted; hasMore alone can be false while
+        # older history is still available through an earlier cursor.
+        if not ticks:
+            next_cursor = None
+        else:
+            oldest_tick = min(int(row["timestamp_ms"]) for row in ticks)
+            next_cursor = (
+                None if oldest_tick >= state["cursor"] or oldest_tick <= window_start
+                else oldest_tick
             )
-        except (TypeError, ValueError) as exc:
-            raise CTraderAuthError(
-                "cTrader returned an invalid historical tick pagination page."
-            ) from exc
         if next_cursor is None or next_cursor <= window_start:
             state["cursor"] = None
             state["page_count"] = 0
