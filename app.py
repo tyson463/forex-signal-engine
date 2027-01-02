@@ -2183,8 +2183,8 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                     and not isinstance(row.get("timestamp"), bool) and row.get("timestamp", 0) > 0
                     for row in candles)
         )
-        cache_verified = bool(valid_metadata and valid_candles)
         cache_complete = bool(complete) or int(page_number) >= int(pages)
+        cache_verified = bool(valid_metadata and valid_candles and cache_complete)
         timestamps = [int(row["timestamp"]) for row in candles] if valid_candles else []
         with _connect() as checkpoint_conn:
             checkpoint_conn.execute(
