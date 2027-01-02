@@ -150,11 +150,18 @@ def collect_empirical_spread_costs(
                 resume_state=saved_quote_state,
             )
         except Exception as exc:
-            # Do not turn a broker-wide routing outage into eleven independent
-            # symbol failures. Let the durable job queue apply its retry cooldown.
-            if "CANT_ROUTE_REQUEST" in str(exc):
+            # A transport/auth handshake timeout is account-wide, not a pair-level
+            # data-quality result. Yield the same durable job immediately instead
+            # of burning eleven sequential broker timeouts.
+            message = str(exc)
+            lowered = message.lower()
+            transient_transport_markers = (
+                "CANT_ROUTE_REQUEST", "timed out", "timeout",
+                "transport failed", "connection was closed", "connectiondone",
+            )
+            if any(marker.lower() in lowered for marker in transient_transport_markers):
                 raise
-            errors[symbol] = f"{type(exc).__name__}:{str(exc)[:140]}"
+            errors[symbol] = f"{type(exc).__name__}:{message[:180]}"
             continue
         if (not isinstance(result, dict) or result.get("mode") != "DEMO"
                 or result.get("account_id") != account_id
@@ -217,6 +224,13 @@ def collect_empirical_spread_costs(
             "spread_cost_pips_p95": overall.get("p95"),
             "paired_quote_count": sample_count,
             "price_out_of_range_tick_count": result.get("price_out_of_range_tick_count", 0),
+            "tick_count_seen": result.get("tick_count_seen"),
+            "tick_count_accepted": result.get("tick_count_accepted"),
+            "tick_count_rejected_price_guard": result.get("tick_count_rejected_price_guard"),
+            "price_guard_rejected_min": result.get("price_guard_rejected_min"),
+            "price_guard_rejected_max": result.get("price_guard_rejected_max"),
+            "price_guard_rejected_samples": result.get("price_guard_rejected_samples", []),
+            "price_guard_rejected_raw_samples": result.get("price_guard_rejected_raw_samples", []),
             "zero_spread_quote_count": distribution.get("zero_spread_count", 0),
             "quote_data_quality": distribution.get("data_quality", {}),
             "bid_count": result.get("bid_count"),
