@@ -164,7 +164,7 @@ def test_quote_history_rejects_unbounded_page_configuration_before_broker_access
             account_id=123, symbol_id=10, digits=5, pip_size=0.0001,
             from_timestamp_ms=1_700_000_000_000,
             to_timestamp_ms=1_700_000_000_000 + 60_000,
-            max_total_pages=1000,
+            max_total_pages=5000,
         )
 
 
@@ -197,11 +197,11 @@ def test_resumable_quote_history_checkpoints_between_independent_pages(monkeypat
     requests = []
     def page_fetcher(**kwargs):
         requests.append((kwargs["quote_type"], kwargs["to_timestamp_ms"]))
-        # Two pages per side. The first page advertises an older inclusive cursor.
+        # Two pages per side. Even hasMore=false must not stop earlier-history pagination.
         side = kwargs["quote_type"]
         if kwargs["to_timestamp_ms"] == 2000:
             ticks = [{"timestamp_ms": 1500, "price": 1.1002}]
-            more = True
+            more = False
         else:
             ticks = [{"timestamp_ms": 1000, "price": 1.1001}]
             more = False
