@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -224,6 +225,8 @@ def fetch_dukascopy_historical_quote_history(
         int(datetime.combine(from_date, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000),
     )
 
+    cache_dir = Path(os.getenv("DUKASCOPY_CACHE_DIR", "/tmp/dukascopy-cache"))
+    cache_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"dukascopy-{symbol.lower()}-") as directory:
         output_dir = Path(directory)
         filename = f"{symbol.lower()}_ticks"
@@ -234,6 +237,7 @@ def fetch_dukascopy_historical_quote_history(
             "-t", "tick", "-f", "csv",
             "-dir", str(output_dir), "-fn", filename,
             "--batch-size", "5", "--batch-pause", "1000", "--retries", "3",
+            "--cache", "--cache-path", str(cache_dir),
         ]
         try:
             completed = subprocess.run(
