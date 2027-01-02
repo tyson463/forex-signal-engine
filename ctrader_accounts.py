@@ -208,7 +208,10 @@ def discover_authorized_accounts(
                         "cTrader DEMO account discovery broker error at stage=%s code=%s account_id=%s description=%s",
                         stage["value"], error_code, account_id, description,
                     )
-                    finish(error=CTraderAuthError("cTrader rejected the read-only discovery request; inspect service logs for its error code."))
+                    detail = f"cTrader rejected the read-only discovery request ({error_code})"
+                    if description:
+                        detail += f": {description}"
+                    finish(error=CTraderAuthError(detail))
                     return
                 if stage["value"] == "application_auth" and message.payloadType == ProtoOAApplicationAuthRes().payloadType:
                     logger.warning("cTrader DEMO application authentication accepted")

@@ -305,3 +305,22 @@ def test_spread_costs_pass_full_history_ranges_longer_than_31_days_to_quote_fetc
     assert calls[0]["from_timestamp_ms"] == start * 1000
     assert calls[0]["to_timestamp_ms"] == end * 1000
     assert result["reports"]["EURUSD"]["sample_window_days"] == 90
+
+
+
+def test_spread_costs_propagate_ctrader_route_outage_for_durable_retry():
+    import pytest
+    from ctrader_auth import CTraderAuthError
+
+    def unavailable(**kwargs):
+        raise CTraderAuthError(
+            "cTrader rejected historical tick request at application_auth (CANT_ROUTE_REQUEST)."
+        )
+
+    with pytest.raises(CTraderAuthError, match="CANT_ROUTE_REQUEST"):
+        collect_empirical_spread_costs(
+            {"history": {"EURUSD": _history_item()}},
+            client_id="id", client_secret="secret", access_token="token",
+            account_id=123, pip_sizes={"EURUSD": 0.0001},
+            fetch_history=unavailable,
+        )

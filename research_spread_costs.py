@@ -150,6 +150,10 @@ def collect_empirical_spread_costs(
                 resume_state=saved_quote_state,
             )
         except Exception as exc:
+            # Do not turn a broker-wide routing outage into eleven independent
+            # symbol failures. Let the durable job queue apply its retry cooldown.
+            if "CANT_ROUTE_REQUEST" in str(exc):
+                raise
             errors[symbol] = f"{type(exc).__name__}:{str(exc)[:140]}"
             continue
         if (not isinstance(result, dict) or result.get("mode") != "DEMO"
