@@ -216,3 +216,118 @@ def test_history_counts_timestamp_alignment_violations_without_fabricating_bars(
     assert item["observed_bar_count"] == 0
     assert item["data_quality"]["timestamp_alignment_violation_count"] == 2
     assert item["errors"] == ["page contained no valid complete OHLC candles"]
+
+
+
+def _cached_history_state(symbol_id=11):
+    candles = [
+        {
+            "timestamp": 900 * index,
+            "open": 1.1, "high": 1.101, "low": 1.099, "close": 1.1,
+            "complete": True,
+        }
+        for index in range(1, 201)
+    ]
+    return {
+        "EURUSD": {
+            "pages_fetched": 1,
+            "cursor": candles[0]["timestamp"] * 1000 - 1,
+            "candles": candles,
+            "metadata": {"symbol_id": symbol_id, "digits": 5},
+            "complete": True,
+        }
+    }
+
+
+def test_shared_cache_refresh_requests_only_bars_after_cached_latest_timestamp():
+    from research_history import refresh_cached_demo_history
+
+    state = _cached_history_state()
+    latest = state["EURUSD"]["candles"][-1]["timestamp"]
+    calls = []
+    persisted = []
+
+    def fetch_page(**kwargs):
+        calls.append(kwargs)
+        return {
+            "EURUSD": {
+                "mode": "DEMO", "account_id": 123,
+                "read_only": True, "orders_submitted": False,
+                "symbol_id": 11, "digits": 5,
+                "candles": [
+                    {
+                        "timestamp": latest + 900,
+                        "open": 1.1, "high": 1.102, "low": 1.099, "close": 1.101,
+                        "complete": True,
+                    },
+                    {
+                        "timestamp": latest + 1800,
+                        "open": 1.101, "high": 1.103, "low": 1.100, "close": 1.102,
+                        "complete": True,
+                    },
+                ],
+            }
+        }
+
+    refreshed = refresh_cached_demo_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD"], resume_state=state,
+        period="M15", count=200, pages=1,
+        end_timestamp_ms=(latest + 3600) * 1000,
+        fetch_page=fetch_page,
+        page_persist=lambda *args, **kwargs: persisted.append((args, kwargs)),
+    )
+
+    assert calls[0]["from_timestamp_ms"] == {"EURUSD": (latest + 900) * 1000}
+    assert calls[0]["to_timestamp_ms"] == (latest + 3600) * 1000
+    assert len(refreshed["EURUSD"]["candles"]) == 200
+    assert refreshed["EURUSD"]["candles"][-1]["timestamp"] == latest + 1800
+    assert refreshed["EURUSD"]["metadata"]["_cache_refresh_status"] == "updated_with_new_closed_bars"
+    assert len(persisted) == 1
+
+
+def test_shared_cache_refresh_marks_no_new_bars_without_requesting_old_history():
+    from research_history import refresh_cached_demo_history
+
+    state = _cached_history_state()
+    latest = state["EURUSD"]["candles"][-1]["timestamp"]
+    calls = []
+    persisted = []
+
+    refreshed = refresh_cached_demo_history(
+        client_id="id", client_secret="secret", access_token="token",
+        account_id=123, symbols=["EURUSD"], resume_state=state,
+        period="M15", count=200, pages=1,
+        end_timestamp_ms=(latest + 900) * 1000,
+        fetch_page=lambda **kwargs: calls.append(kwargs) or {},
+        page_persist=lambda *args, **kwargs: persisted.append((args, kwargs)),
+    )
+
+    assert calls == []
+    assert refreshed["EURUSD"]["metadata"]["_cache_refresh_status"] == "no_new_closed_bars"
+    assert len(persisted) == 1
+
+
+def test_shared_cache_refresh_rejects_account_or_symbol_metadata_change():
+    from research_history import refresh_cached_demo_history
+
+    state = _cached_history_state()
+    latest = state["EURUSD"]["candles"][-1]["timestamp"]
+
+    def wrong_account(**kwargs):
+        return {
+            "EURUSD": {
+                "mode": "DEMO", "account_id": 999,
+                "read_only": True, "orders_submitted": False,
+                "symbol_id": 11, "digits": 5, "candles": [],
+            }
+        }
+
+    with pytest.raises(CTraderAuthError, match="same DEMO read-only account"):
+        refresh_cached_demo_history(
+            client_id="id", client_secret="secret", access_token="token",
+            account_id=123, symbols=["EURUSD"], resume_state=state,
+            period="M15", count=200, pages=1,
+            end_timestamp_ms=(latest + 3600) * 1000,
+            fetch_page=wrong_account,
+        )
