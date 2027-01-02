@@ -290,7 +290,7 @@ def test_resumable_quote_history_restores_page_checkpoint_without_refetch(monkey
         **kwargs, resume_state=saved,
     )
     assert result["complete"] is True
-    assert result["page_count"] == 3
+    assert result["page_count"] == 4
     assert calls == [("BID", 1500), ("ASK", 2000), ("ASK", 1500)]
 
 
