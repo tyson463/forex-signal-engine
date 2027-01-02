@@ -139,18 +139,26 @@ def test_tick_page_response_rejects_wrong_account_and_missing_pagination():
         )
 
 
-def test_quote_history_rejects_unbounded_ranges_before_broker_access():
+def test_quote_history_accepts_ranges_longer_than_31_days_and_still_validates_auth(monkeypatch):
     import pytest
+    import ctrader_historical_data as historical_data
     from ctrader_auth import CTraderAuthError
-    from ctrader_historical_data import fetch_demo_historical_quote_history
 
-    with pytest.raises(CTraderAuthError, match="31 days"):
-        fetch_demo_historical_quote_history(
-            client_id="client", client_secret="secret", access_token="token",
-            account_id=123, symbol_id=10, digits=5, pip_size=0.0001,
-            from_timestamp_ms=1_700_000_000_000,
-            to_timestamp_ms=1_700_000_000_000 + 32 * 24 * 60 * 60 * 1000,
-        )
+    def auth_reached(**kwargs):
+        raise CTraderAuthError("auth_stage_reached")
+
+    monkeypatch.setattr(historical_data, "_resolve_authorized_accounts", auth_reached)
+    for fetcher in (
+        historical_data.fetch_demo_historical_quote_history,
+        historical_data.fetch_demo_historical_quote_history_resumable,
+    ):
+        with pytest.raises(CTraderAuthError, match="auth_stage_reached"):
+            fetcher(
+                client_id="client", client_secret="secret", access_token="token",
+                account_id=123, symbol_id=10, digits=5, pip_size=0.0001,
+                from_timestamp_ms=1_700_000_000_000,
+                to_timestamp_ms=1_700_000_000_000 + 90 * 24 * 60 * 60 * 1000,
+            )
 
 
 def test_quote_history_rejects_unbounded_page_configuration_before_broker_access():
