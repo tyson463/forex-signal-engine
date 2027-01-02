@@ -2653,6 +2653,15 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         spread_resume_state = dict(
             spread_checkpoint_row[0] if spread_checkpoint_row and spread_checkpoint_row[0] else {}
         )
+        # Seed the shared cache from completed per-job checkpoints as well.
+        # This covers jobs that began before the shared spread cache existed.
+        for cached_symbol, cached_result in sorted(spread_resume_state.items()):
+            if (
+                isinstance(cached_result, dict)
+                and cached_result.get("complete") is True
+                and isinstance(cached_result.get("report"), dict)
+            ):
+                persist_spread_symbol(cached_symbol, cached_result)
         # Reuse verified spread evidence across research jobs only when the
         # exact candle sequence used for its price guard is identical.
         shared_spread_cache_hits = []
