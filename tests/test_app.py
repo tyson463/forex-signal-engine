@@ -346,23 +346,21 @@ def test_research_history_coverage_persists_data_quality_and_time_window():
 
 def test_research_tournament_summary_persists_complete_specialist_reports():
     from app import _research_tournament_summary
+    from research_track_contract import REQUIRED_TOURNAMENT_REPORT_KEYS
 
-    report_keys = (
-        "symbols", "trade_count", "tournament", "directional_tournament",
-        "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
-        "specialist_promotion_gate", "specialist_validation",
-        "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
-        "totals", "supervised_dataset_summary", "supervised_model_evaluation",
-    )
-    tournament = {key: {"sentinel": key} for key in report_keys}
+    tournament = {
+        key: {"sentinel": key} for key in REQUIRED_TOURNAMENT_REPORT_KEYS
+    }
     tournament["trade_count"] = 12
 
     persisted = _research_tournament_summary(tournament)
 
-    assert tuple(persisted) == report_keys
+    assert tuple(persisted) == REQUIRED_TOURNAMENT_REPORT_KEYS
     assert persisted["specialist_rankings"] is tournament["specialist_rankings"]
     assert persisted["specialist_rolling_oos"] is tournament["specialist_rolling_oos"]
     assert persisted["specialist_promotion_gate"] is tournament["specialist_promotion_gate"]
+    assert persisted["conditional_strategy_switching_replay"] is tournament["conditional_strategy_switching_replay"]
+    assert persisted["rejection_diagnostics"] is tournament["rejection_diagnostics"]
     assert persisted["trade_count"] == 12
 
 
