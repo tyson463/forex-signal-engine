@@ -173,7 +173,7 @@ def collect_empirical_spread_costs(
             transient_markers = (
                 "CANT_ROUTE_REQUEST", "timed out", "timeout",
                 "transport failed", "connection was closed", "connectiondone",
-                "dukascopy_tick_download_failed", "econnreset", "etimedout",
+                "econnreset", "etimedout",
                 "enotfound", "network", "socket", "http 429", "http 502", "http 503",
             )
             if any(marker.lower() in lowered for marker in transient_markers):
