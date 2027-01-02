@@ -62,6 +62,7 @@ from research_history import fetch_demo_research_history
 from research_pipeline import run_research_tournament
 from tools.run_render_independent_research import run as run_render_independent_research
 from research_spread_costs import collect_empirical_spread_costs
+from research_track_contract import require_complete_spread_coverage
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -2090,9 +2091,14 @@ def _research_history_coverage(history: dict, spread_costs: dict) -> dict:
 def _research_tournament_summary(tournament: dict) -> dict:
     """Persist every decision-grade strategy research report, not just aggregates."""
     report_keys = (
+        "full_ecosystem_report", "global_portfolio_risk_report",
         "symbols", "trade_count", "tournament", "directional_tournament",
+        "daily_performance", "rejected_candidate_count",
+        "daily_rejection_performance", "rejection_diagnostics",
+        "independence_grouping_diagnostics",
         "specialist_discovery", "specialist_rankings", "specialist_rolling_oos",
         "specialist_promotion_gate", "specialist_validation",
+        "conditional_strategy_switching_replay", "specialist_partition_counts",
         "cost_sensitivity", "directional_cost_sensitivity", "cost_model",
         "totals", "supervised_dataset_summary", "supervised_model_evaluation",
     )
@@ -2176,7 +2182,17 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
                 ), progress_stage=%s, heartbeat_at=NOW(), updated_at=NOW()
                 WHERE job_id=%s AND status IN ('starting','running')
                 """,
-                (symbol, json.dumps(checkpoint, allow_nan=False), f"spread_page:{symbol}", job_id),
+                (
+                    symbol, json.dumps(checkpoint, allow_nan=False),
+                    (
+                        f"spread_page:{symbol}:p{quote_state.get('total_pages', 0)}:"
+                        f"bid{len(quote_state.get('bid_ticks', []))}:"
+                        f"ask{len(quote_state.get('ask_ticks', []))}:"
+                        f"ok{quote_state.get('tick_count_accepted', 0)}:"
+                        f"bad{quote_state.get('tick_count_rejected_price_guard', 0)}"
+                    )[:120],
+                    job_id,
+                ),
             )
 
     def persist_spread_symbol(symbol, checkpoint):
@@ -2369,16 +2385,22 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
         _assert_market_data_lease(market_data_lease_lost, "research")
         _assert_research_enabled(job_id, "after_spread_collection")
         progress("historical_spread_collection_complete")
+        spread_coverage_gate = require_complete_spread_coverage(
+            spread_costs, required_symbols=RESEARCH_SYMBOLS,
+            minimum_paired_quotes=500,
+        )
         spreads_pips = spread_costs["spreads_pips"]
         usable_history = {
             symbol: item for symbol, item in history["history"].items()
             if symbol in spreads_pips
         }
-        if not usable_history:
-            # Keep per-symbol broker diagnostics visible without weakening cost validation.
-            diagnostic = {symbol: reason for symbol, reason in sorted(spread_costs.get("errors", {}).items())}
-            logger.error("Research spread-cost collection produced no eligible symbols; diagnostics=%s", json.dumps(diagnostic, sort_keys=True)[:3000])
-            raise RuntimeError("no_symbols_with_sufficient_historical_bid_ask_spread_data:" + json.dumps(diagnostic, sort_keys=True)[:1200])
+        if set(usable_history) != set(RESEARCH_SYMBOLS):
+            # This is a defensive invariant: never simulate a partial pair universe.
+            missing = sorted(set(RESEARCH_SYMBOLS) - set(usable_history))
+            raise RuntimeError(
+                "research_spread_gate_history_universe_mismatch:"
+                + json.dumps({"missing_symbols": missing}, sort_keys=True)
+            )
         _assert_market_data_lease(market_data_lease_lost, "research")
         # Broker history and paired bid/ask collection are complete. The rest
         # of this job is CPU/DB-only, so it must not monopolize the shared
@@ -2421,6 +2443,20 @@ def _run_research_tournament_job(job_id: str, timeframe: str, pages: int) -> Non
             "historical_spread_cost_errors": spread_costs["errors"],
             "spread_cost_source": spread_costs["source"],
             "minimum_paired_quotes": spread_costs["minimum_paired_quotes"],
+            "spread_coverage_gate": spread_coverage_gate,
+            "research_track_status": {
+                "historical_candles": "COMPLETED",
+                "historical_bid_ask_spreads": "COMPLETED",
+                "all_11_pair_500_quote_gate": "PASSED",
+                "strategy_tournament": "COMPLETED",
+                "walk_forward_and_purged_oos": "COMPLETED",
+                "specialist_validation": "COMPLETED",
+                "conditional_strategy_switching_replay": "COMPLETED",
+                "supervised_model_evaluation": "COMPLETED",
+                "all_in_cost_qualification": "NOT_VALIDATED",
+                "cost_basis": "SPREAD_PROXY_ONLY",
+                "live_execution_authorized": False,
+            },
             "tournament": tournament_summary,
             "cost_warning": (
                 "Backtests use each pair's empirical 90th-percentile spread from "
